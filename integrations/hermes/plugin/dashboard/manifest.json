@@ -1,0 +1,4 @@
+{
+  "name": "llm-inspector",
+  "api": "plugin_api.py"
+}

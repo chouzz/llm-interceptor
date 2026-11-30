@@ -1,0 +1,36 @@
+name: llm-inspector
+version: 0.1.0
+description: >-
+  Record every LLM API request/response (sanitized observer payloads) to a
+  plugin-owned SQLite database and inspect them in a Hermes Desktop page.
+author: chouzz
+license: MIT
+homepage: https://github.com/chouzz/llm-interceptor
+tags: [observability, desktop]
+provides_hooks:
+  - pre_api_request
+  - post_api_request
+  - api_request_error
+  - pre_auxiliary_call
+  - post_auxiliary_call
+config_schema:
+  retention_days:
+    type: int
+    default: 7
+    label: Retention Days
+    description: Delete records older than this many days during background pruning
+  max_rows:
+    type: int
+    default: 100000
+    label: Max Rows
+    description: Keep at most this many most recent request rows in SQLite
+  record_auxiliary:
+    type: bool
+    default: false
+    label: Record Auxiliary Calls
+    description: Record auxiliary LLM calls such as title generation and compression
+  statusbar_chip:
+    type: bool
+    default: true
+    label: Statusbar Chip
+    description: Show 24h token usage summary chip in the Desktop status bar
