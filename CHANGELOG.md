@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Hermes Agent plugin (`integrations/hermes/`)** - Native `llm-interceptor` plugin for Hermes Agent (`v0.1.0`) recording observer hook payloads (`pre_api_request`, `post_api_request`, `api_request_error`, optional `pre/post_auxiliary_call`) to a plugin-owned SQLite WAL database, serving FastAPI inspection endpoints (`/health`, `/sessions`, `/requests`, `/requests/{id}`, `/stats`, `/data`), and bundling a native `@hermes/plugin-sdk` three-column Desktop UI + 24h statusbar chip (#99)
+
 ## [2.10.0] - 2026-09-07
 
 ### Added

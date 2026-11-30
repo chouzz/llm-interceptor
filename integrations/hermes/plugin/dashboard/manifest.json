@@ -1,0 +1,4 @@
+{
+  "name": "llm-interceptor",
+  "api": "plugin_api.py"
+}
