@@ -107,7 +107,7 @@ export function bindContext(ctx: PluginContext): () => void {
 
 export function getContext(): PluginContext {
   if (!activeCtx) {
-    throw new Error('llm-inspector plugin context is not bound')
+    throw new Error('llm-interceptor plugin context is not bound')
   }
   return activeCtx
 }

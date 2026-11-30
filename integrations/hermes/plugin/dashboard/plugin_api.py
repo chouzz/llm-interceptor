@@ -1,19 +1,40 @@
-"""FastAPI router for the Hermes llm-inspector dashboard backend."""
+"""FastAPI router for the Hermes llm-interceptor dashboard backend."""
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import sqlite3
+import sys
 import time
+from pathlib import Path
 from typing import Any, cast
 
 from fastapi import APIRouter, HTTPException, Query
 
-logger = logging.getLogger("llm-inspector")
 
-PLUGIN_ID = "llm-inspector"
-PLUGIN_VERSION = "0.1.0"
+def _load_storage() -> Any:
+    try:
+        from plugin import storage as pkg_storage
+
+        return pkg_storage
+    except ImportError:
+        storage_path = Path(__file__).resolve().parent.parent / "storage.py"
+        mod_name = "llm_interceptor_hermes_storage"
+        if mod_name in sys.modules:
+            return sys.modules[mod_name]
+        spec = importlib.util.spec_from_file_location(mod_name, storage_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"Cannot load storage module from {storage_path}") from None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+
+_storage = _load_storage()
+logger = logging.getLogger(_storage.PLUGIN_ID)
 
 router = APIRouter()
 
@@ -23,63 +44,23 @@ _WINDOW_SECONDS: dict[str, float] = {
     "30d": 30 * 86400.0,
 }
 
-_DDL = """
-CREATE TABLE IF NOT EXISTS requests (
-  id                        INTEGER PRIMARY KEY AUTOINCREMENT,
-  api_request_id            TEXT NOT NULL UNIQUE,
-  session_id                TEXT NOT NULL,
-  turn_id                   TEXT,
-  task_id                   TEXT,
-  platform                  TEXT,
-  provider                  TEXT,
-  model                     TEXT,
-  response_model            TEXT,
-  base_url                  TEXT,
-  api_mode                  TEXT,
-  status                    TEXT NOT NULL DEFAULT 'ok',
-  started_at                REAL,
-  ended_at                  REAL,
-  first_chunk_at            REAL,
-  duration_ms               REAL,
-  finish_reason             TEXT,
-  status_code               INTEGER,
-  retry_count               INTEGER,
-  error_json                TEXT,
-  usage_json                TEXT,
-  input_tokens              INTEGER,
-  output_tokens             INTEGER,
-  approx_input_tokens       INTEGER,
-  message_count             INTEGER,
-  tool_count                INTEGER,
-  api_call_count            INTEGER,
-  assistant_tool_call_count INTEGER,
-  assistant_content_chars   INTEGER,
-  is_auxiliary              INTEGER NOT NULL DEFAULT 0,
-  aux_task                  TEXT,
-  request_json              TEXT,
-  response_json             TEXT,
-  recorded_at               REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_req_session  ON requests(session_id, id DESC);
-CREATE INDEX IF NOT EXISTS idx_req_recorded ON requests(recorded_at DESC);
+_AGGREGATE_METRICS_SQL = """
+  COUNT(*) AS requests,
+  SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS errors,
+  SUM(COALESCE(input_tokens, 0)) AS input_tokens,
+  SUM(COALESCE(output_tokens, 0)) AS output_tokens,
+  AVG(CASE WHEN status = 'ok' THEN duration_ms ELSE NULL END) AS avg_duration_ms
 """
 
-_LIGHTWEIGHT_COLUMNS = (
-    "id, api_request_id, session_id, turn_id, task_id, platform, provider, "
-    "model, response_model, api_mode, status, started_at, ended_at, first_chunk_at, "
-    "duration_ms, finish_reason, status_code, retry_count, input_tokens, output_tokens, "
-    "approx_input_tokens, message_count, tool_count, api_call_count, "
-    "assistant_tool_call_count, assistant_content_chars, is_auxiliary, aux_task, recorded_at"
-)
+_schema_ready = False
 
 
 def _connect() -> sqlite3.Connection:
-    from plugins.plugin_storage import plugin_db
-
-    conn = cast(sqlite3.Connection, plugin_db(PLUGIN_ID))
-    conn.execute("PRAGMA busy_timeout=3000")
-    conn.row_factory = sqlite3.Row
-    conn.executescript(_DDL)
+    global _schema_ready
+    conn = cast(sqlite3.Connection, _storage.connect_plugin_db(row_factory=sqlite3.Row))
+    if not _schema_ready:
+        _storage.ensure_schema(conn)
+        _schema_ready = True
     return conn
 
 
@@ -89,32 +70,12 @@ def _read_statusbar_chip_setting() -> bool:
 
         cfg = load_config() or {}
         entries = (cfg.get("plugins") or {}).get("entries") or {}
-        settings = (entries.get(PLUGIN_ID) or {}).get("settings") or {}
+        settings = (entries.get(_storage.PLUGIN_ID) or {}).get("settings") or {}
         if "statusbar_chip" in settings:
             return bool(settings["statusbar_chip"])
     except Exception:
-        pass
+        logger.debug("failed to read statusbar_chip setting", exc_info=True)
     return True
-
-
-def _recorder_drop_counts() -> tuple[int, int]:
-    try:
-        import sys
-
-        for mod in list(sys.modules.values()):
-            if getattr(mod, "_PLUGIN_MARKER", None) != PLUGIN_ID:
-                continue
-            getter = getattr(mod, "get_recorder", None)
-            if callable(getter):
-                rec = getter()
-                if rec is not None:
-                    return (
-                        int(getattr(rec, "_dropped_pending", 0)),
-                        int(getattr(rec, "_dropped_rows", 0)),
-                    )
-    except Exception:
-        pass
-    return (0, 0)
 
 
 def _decode_json_field(raw: str | None) -> Any:
@@ -130,20 +91,29 @@ def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _broadcast_pruned(deleted: int) -> None:
-    if deleted <= 0:
-        return
-    try:
-        from hermes_cli.plugin_events import broadcast_plugin_event
-
-        broadcast_plugin_event(PLUGIN_ID, "data.pruned", {"deleted": deleted})
-    except Exception:
-        logger.debug("data.pruned broadcast skipped")
+def _row_to_aggregate(row: sqlite3.Row | None) -> dict[str, Any]:
+    if row is None:
+        return {
+            "requests": 0,
+            "errors": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "avg_duration_ms": None,
+        }
+    return {
+        "requests": int(row["requests"] or 0),
+        "errors": int(row["errors"] or 0),
+        "input_tokens": int(row["input_tokens"] or 0),
+        "output_tokens": int(row["output_tokens"] or 0),
+        "avg_duration_ms": float(row["avg_duration_ms"])
+        if row["avg_duration_ms"] is not None
+        else None,
+    }
 
 
 @router.get("/health")
 def get_health() -> dict[str, Any]:
-    """Return plugin health, storage size, row count, and drop counters."""
+    """Return plugin health, storage size, row count, and persisted drop counters."""
     conn = _connect()
     try:
         row = conn.execute(
@@ -151,13 +121,13 @@ def get_health() -> dict[str, Any]:
         ).fetchone()
         page_count = conn.execute("PRAGMA page_count").fetchone()[0]
         page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+        dropped_pending, dropped_rows = _storage.read_drop_counts(conn)
     finally:
         conn.close()
 
-    dropped_pending, dropped_rows = _recorder_drop_counts()
     return {
         "ok": True,
-        "version": PLUGIN_VERSION,
+        "version": _storage.PLUGIN_VERSION,
         "rows": int(row["cnt"] or 0) if row else 0,
         "db_bytes": int(page_count or 0) * int(page_size or 0),
         "dropped_pending": dropped_pending,
@@ -245,7 +215,7 @@ def get_requests(
         params.extend([pat, pat, pat, pat])
 
     sql = (
-        f"SELECT {_LIGHTWEIGHT_COLUMNS} FROM requests "
+        f"SELECT {_storage.LIGHTWEIGHT_COLUMNS} FROM requests "
         f"WHERE {' AND '.join(clauses)} "
         "ORDER BY id DESC LIMIT ?"
     )
@@ -291,27 +261,14 @@ def get_stats(window: str = Query(default="24h")) -> dict[str, Any]:
     conn = _connect()
     try:
         tot = conn.execute(
-            """
-            SELECT
-              COUNT(*) AS requests,
-              SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS errors,
-              SUM(COALESCE(input_tokens, 0)) AS input_tokens,
-              SUM(COALESCE(output_tokens, 0)) AS output_tokens,
-              AVG(CASE WHEN status = 'ok' THEN duration_ms ELSE NULL END) AS avg_duration_ms
-            FROM requests
-            WHERE recorded_at >= ?
-            """,
+            f"SELECT {_AGGREGATE_METRICS_SQL} FROM requests WHERE recorded_at >= ?",
             (since,),
         ).fetchone()
         by_model_rows = conn.execute(
-            """
+            f"""
             SELECT
               COALESCE(NULLIF(model, ''), 'unknown') AS model,
-              COUNT(*) AS requests,
-              SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS errors,
-              SUM(COALESCE(input_tokens, 0)) AS input_tokens,
-              SUM(COALESCE(output_tokens, 0)) AS output_tokens,
-              AVG(CASE WHEN status = 'ok' THEN duration_ms ELSE NULL END) AS avg_duration_ms
+              {_AGGREGATE_METRICS_SQL}
             FROM requests
             WHERE recorded_at >= ?
             GROUP BY COALESCE(NULLIF(model, ''), 'unknown')
@@ -325,28 +282,8 @@ def get_stats(window: str = Query(default="24h")) -> dict[str, Any]:
     return {
         "window": window,
         "since": since,
-        "totals": {
-            "requests": int(tot["requests"] or 0) if tot else 0,
-            "errors": int(tot["errors"] or 0) if tot else 0,
-            "input_tokens": int(tot["input_tokens"] or 0) if tot else 0,
-            "output_tokens": int(tot["output_tokens"] or 0) if tot else 0,
-            "avg_duration_ms": float(tot["avg_duration_ms"])
-            if tot and tot["avg_duration_ms"] is not None
-            else None,
-        },
-        "by_model": [
-            {
-                "model": r["model"],
-                "requests": int(r["requests"] or 0),
-                "errors": int(r["errors"] or 0),
-                "input_tokens": int(r["input_tokens"] or 0),
-                "output_tokens": int(r["output_tokens"] or 0),
-                "avg_duration_ms": float(r["avg_duration_ms"])
-                if r["avg_duration_ms"] is not None
-                else None,
-            }
-            for r in by_model_rows
-        ],
+        "totals": _row_to_aggregate(tot),
+        "by_model": [{"model": r["model"], **_row_to_aggregate(r)} for r in by_model_rows],
     }
 
 
@@ -366,5 +303,6 @@ def delete_data(session_id: str | None = Query(default=None)) -> dict[str, int]:
     finally:
         conn.close()
 
-    _broadcast_pruned(deleted)
+    if deleted > 0:
+        _storage.broadcast_event("data.pruned", {"deleted": deleted})
     return {"deleted": deleted}

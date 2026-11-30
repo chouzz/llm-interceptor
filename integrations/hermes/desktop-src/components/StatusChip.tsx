@@ -27,10 +27,10 @@ export function StatusChip({
   const out = formatTokens(stats.totals.output_tokens)
 
   return (
-    <Tip label={`LLM Inspector (24h): ${stats.totals.requests} requests, ${stats.totals.errors} errors`}>
+    <Tip label={`LLM Interceptor (24h): ${stats.totals.requests} requests, ${stats.totals.errors} errors`}>
       <button
         type="button"
-        onClick={() => host.navigate('/llm-inspector')}
+        onClick={() => host.navigate('/llm-interceptor')}
         className={cn(
           'inline-flex h-full items-center gap-1 rounded-none px-1.5 text-[0.6875rem] tabular-nums transition-colors',
           'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-(--ui-text-primary)'

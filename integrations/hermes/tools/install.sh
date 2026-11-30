@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd)/plugin"
-DST="$HOME/.hermes/plugins/llm-inspector"
+DST="$HOME/.hermes/plugins/llm-interceptor"
 
 case "${1:-link}" in
   link)
@@ -10,8 +10,8 @@ case "${1:-link}" in
     [ -L "$DST" ] && unlink "$DST"
     ln -s "$SRC" "$DST"
     echo "linked: $DST -> $SRC"
-    echo "next: hermes plugins enable llm-inspector"
-    echo "next: Desktop -> Capabilities -> Plugins -> enable llm-inspector"
+    echo "next: hermes plugins enable llm-interceptor"
+    echo "next: Desktop -> Capabilities -> Plugins -> enable llm-interceptor"
     ;;
   unlink)
     unlink "$DST" 2>/dev/null || rm -rf "$DST"

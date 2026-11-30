@@ -1,33 +1,20 @@
-"""Hermes Agent plugin entry point for llm-inspector."""
+"""Hermes Agent plugin entry point for llm-interceptor."""
 
 from __future__ import annotations
 
 import logging
-import sqlite3
-from collections.abc import Callable
-from typing import Any, cast
+from typing import Any
 
 from . import recorder as _rec
+from . import storage as _storage
 
-logger = logging.getLogger("llm-inspector")
-_PLUGIN_MARKER = _rec.PLUGIN_ID
+logger = logging.getLogger(_storage.PLUGIN_ID)
 _recorder: _rec.Recorder | None = None
 
 
 def get_recorder() -> _rec.Recorder | None:
     """Return the active in-process Recorder instance, if registered."""
     return _recorder
-
-
-def _connect_factory() -> Callable[[], sqlite3.Connection]:
-    from plugins.plugin_storage import plugin_db
-
-    def connect() -> sqlite3.Connection:
-        conn = cast(sqlite3.Connection, plugin_db(_rec.PLUGIN_ID))
-        conn.execute("PRAGMA busy_timeout=3000")
-        return conn
-
-    return connect
 
 
 def _read_config(ctx: Any) -> dict[str, Any]:
@@ -46,11 +33,11 @@ def register(ctx: Any) -> None:
         try:
             _recorder.close(timeout=1.0)
         except Exception:
-            pass
+            logger.debug("failed to close previous recorder on re-register", exc_info=True)
 
     cfg = _read_config(ctx)
     _recorder = _rec.Recorder(
-        _connect_factory(),
+        _storage.connect_plugin_db,
         config=cfg,
         config_refresh=lambda: _read_config(ctx),
     )
@@ -63,7 +50,8 @@ def register(ctx: Any) -> None:
     ctx.register_hook("post_auxiliary_call", _recorder.on_post_auxiliary_call)
 
     logger.info(
-        "llm-inspector recording (retention=%dd, max_rows=%d, aux=%s)",
+        "%s recording (retention=%dd, max_rows=%d, aux=%s)",
+        _storage.PLUGIN_ID,
         cfg["retention_days"],
         cfg["max_rows"],
         cfg["record_auxiliary"],

@@ -1,4 +1,4 @@
-name: llm-inspector
+name: llm-interceptor
 version: 0.1.0
 description: >-
   Record every LLM API request/response (sanitized observer payloads) to a

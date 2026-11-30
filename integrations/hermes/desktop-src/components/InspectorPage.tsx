@@ -81,8 +81,8 @@ export function InspectorPage() {
     return (
       <div className="flex h-full items-center justify-center p-6">
         <EmptyState
-          title="LLM Inspector backend not enabled"
-          description="Run 'hermes plugins enable llm-inspector' and restart the Hermes backend to start capturing requests."
+          title="LLM Interceptor backend not enabled"
+          description="Run 'hermes plugins enable llm-interceptor' and restart the Hermes backend to start capturing requests."
         />
       </div>
     )

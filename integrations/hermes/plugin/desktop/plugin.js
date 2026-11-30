@@ -23,7 +23,7 @@ function bindContext(ctx) {
 }
 function getContext() {
   if (!activeCtx) {
-    throw new Error("llm-inspector plugin context is not bound");
+    throw new Error("llm-interceptor plugin context is not bound");
   }
   return activeCtx;
 }
@@ -77,13 +77,13 @@ import { EmptyState as EmptyState3, GlyphSpinner, host, useQueryClient as useQue
 
 // queries.ts
 import { useMutation, useQuery, useQueryClient } from "@hermes/plugin-sdk";
-var INSPECTOR_ROOT_KEY = ["llm-inspector"];
+var INSPECTOR_ROOT_KEY = ["llm-interceptor"];
 var queryKeys = {
-  health: () => ["llm-inspector", "health"],
-  sessions: () => ["llm-inspector", "sessions"],
-  requests: (sessionId, filters) => ["llm-inspector", "requests", sessionId, filters],
-  request: (id) => ["llm-inspector", "request", id],
-  stats: (window) => ["llm-inspector", "stats", window]
+  health: () => ["llm-interceptor", "health"],
+  sessions: () => ["llm-interceptor", "sessions"],
+  requests: (sessionId, filters) => ["llm-interceptor", "requests", sessionId, filters],
+  request: (id) => ["llm-interceptor", "request", id],
+  stats: (window) => ["llm-interceptor", "stats", window]
 };
 function invalidateInspectorQueries(queryClient) {
   void queryClient.invalidateQueries({ queryKey: INSPECTOR_ROOT_KEY });
@@ -92,7 +92,7 @@ function useHealth() {
   return useQuery({
     queryKey: queryKeys.health(),
     queryFn: fetchHealth,
-    refetchInterval: 3e4
+    refetchInterval: 15e3
   });
 }
 function useSessions(enabled = true) {
@@ -115,7 +115,8 @@ function useRequestDetail(id) {
   return useQuery({
     queryKey: queryKeys.request(id ?? 0),
     queryFn: () => fetchRequestDetail(id),
-    enabled: id != null
+    enabled: id != null,
+    refetchInterval: 5e3
   });
 }
 function useStats(window = "24h", enabled = true) {
@@ -123,7 +124,7 @@ function useStats(window = "24h", enabled = true) {
     queryKey: queryKeys.stats(window),
     queryFn: () => fetchStats(window),
     enabled,
-    refetchInterval: 6e4
+    refetchInterval: 15e3
   });
 }
 function useClearData() {
@@ -1004,8 +1005,8 @@ function InspectorPage() {
     return /* @__PURE__ */ jsx7("div", { className: "flex h-full items-center justify-center p-6", children: /* @__PURE__ */ jsx7(
       EmptyState3,
       {
-        title: "LLM Inspector backend not enabled",
-        description: "Run 'hermes plugins enable llm-inspector' and restart the Hermes backend to start capturing requests."
+        title: "LLM Interceptor backend not enabled",
+        description: "Run 'hermes plugins enable llm-interceptor' and restart the Hermes backend to start capturing requests."
       }
     ) });
   }
@@ -1096,11 +1097,11 @@ function StatusChip({
   }
   const inp = formatTokens(stats.totals.input_tokens);
   const out = formatTokens(stats.totals.output_tokens);
-  return /* @__PURE__ */ jsx8(Tip, { label: `LLM Inspector (24h): ${stats.totals.requests} requests, ${stats.totals.errors} errors`, children: /* @__PURE__ */ jsx8(
+  return /* @__PURE__ */ jsx8(Tip, { label: `LLM Interceptor (24h): ${stats.totals.requests} requests, ${stats.totals.errors} errors`, children: /* @__PURE__ */ jsx8(
     "button",
     {
       type: "button",
-      onClick: () => host2.navigate("/llm-inspector"),
+      onClick: () => host2.navigate("/llm-interceptor"),
       className: cn4(
         "inline-flex h-full items-center gap-1 rounded-none px-1.5 text-[0.6875rem] tabular-nums transition-colors",
         "text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-(--ui-text-primary)"
@@ -1133,8 +1134,8 @@ function InspectorRoot({
   ] });
 }
 var plugin = {
-  id: "llm-inspector",
-  name: "LLM Inspector",
+  id: "llm-interceptor",
+  name: "LLM Interceptor",
   description: "Inspect recorded Hermes LLM API requests, prompts, responses, and token usage.",
   defaultEnabled: false,
   register(ctx) {
@@ -1143,8 +1144,8 @@ var plugin = {
     const notifyListeners = () => {
       for (const fn of listeners) fn();
     };
-    ctx.onEvent("plugin.llm-inspector.request.recorded", notifyListeners);
-    ctx.onEvent("plugin.llm-inspector.data.pruned", notifyListeners);
+    ctx.onEvent("plugin.llm-interceptor.request.recorded", notifyListeners);
+    ctx.onEvent("plugin.llm-interceptor.data.pruned", notifyListeners);
     const subscribe = (fn) => {
       listeners.add(fn);
       return () => {
@@ -1155,7 +1156,7 @@ var plugin = {
       {
         id: "page",
         area: ROUTES_AREA,
-        data: { path: "/llm-inspector" },
+        data: { path: "/llm-interceptor" },
         render: () => /* @__PURE__ */ jsx9(InspectorRoot, { subscribe })
       },
       {
@@ -1163,8 +1164,8 @@ var plugin = {
         area: SIDEBAR_NAV_AREA,
         order: 60,
         data: {
-          path: "/llm-inspector",
-          label: "LLM Inspector",
+          path: "/llm-interceptor",
+          label: "LLM Interceptor",
           codicon: "pulse"
         }
       },
@@ -1178,10 +1179,10 @@ var plugin = {
         id: "open",
         area: PALETTE_AREA,
         data: {
-          id: "llm-inspector.open",
-          label: "Open LLM Inspector",
-          keywords: ["llm", "inspector", "requests", "prompts", "tokens"],
-          run: () => host3.navigate("/llm-inspector")
+          id: "llm-interceptor.open",
+          label: "Open LLM Interceptor",
+          keywords: ["llm", "interceptor", "inspector", "requests", "prompts", "tokens"],
+          run: () => host3.navigate("/llm-interceptor")
         }
       }
     ]);

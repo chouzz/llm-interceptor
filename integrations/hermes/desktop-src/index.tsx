@@ -36,8 +36,8 @@ function InspectorRoot({
 }
 
 const plugin: HermesPlugin = {
-  id: 'llm-inspector',
-  name: 'LLM Inspector',
+  id: 'llm-interceptor',
+  name: 'LLM Interceptor',
   description: 'Inspect recorded Hermes LLM API requests, prompts, responses, and token usage.',
   defaultEnabled: false,
   register(ctx) {
@@ -48,8 +48,8 @@ const plugin: HermesPlugin = {
       for (const fn of listeners) fn()
     }
 
-    ctx.onEvent('plugin.llm-inspector.request.recorded', notifyListeners)
-    ctx.onEvent('plugin.llm-inspector.data.pruned', notifyListeners)
+    ctx.onEvent('plugin.llm-interceptor.request.recorded', notifyListeners)
+    ctx.onEvent('plugin.llm-interceptor.data.pruned', notifyListeners)
 
     const subscribe = (fn: () => void) => {
       listeners.add(fn)
@@ -62,7 +62,7 @@ const plugin: HermesPlugin = {
       {
         id: 'page',
         area: ROUTES_AREA,
-        data: { path: '/llm-inspector' },
+        data: { path: '/llm-interceptor' },
         render: () => <InspectorRoot subscribe={subscribe} />
       },
       {
@@ -70,8 +70,8 @@ const plugin: HermesPlugin = {
         area: SIDEBAR_NAV_AREA,
         order: 60,
         data: {
-          path: '/llm-inspector',
-          label: 'LLM Inspector',
+          path: '/llm-interceptor',
+          label: 'LLM Interceptor',
           codicon: 'pulse'
         }
       },
@@ -85,10 +85,10 @@ const plugin: HermesPlugin = {
         id: 'open',
         area: PALETTE_AREA,
         data: {
-          id: 'llm-inspector.open',
-          label: 'Open LLM Inspector',
-          keywords: ['llm', 'inspector', 'requests', 'prompts', 'tokens'],
-          run: () => host.navigate('/llm-inspector')
+          id: 'llm-interceptor.open',
+          label: 'Open LLM Interceptor',
+          keywords: ['llm', 'interceptor', 'inspector', 'requests', 'prompts', 'tokens'],
+          run: () => host.navigate('/llm-interceptor')
         }
       }
     ])

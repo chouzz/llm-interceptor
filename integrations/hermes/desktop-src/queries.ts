@@ -10,15 +10,15 @@ import {
   type RequestFilters
 } from './api'
 
-export const INSPECTOR_ROOT_KEY = ['llm-inspector'] as const
+export const INSPECTOR_ROOT_KEY = ['llm-interceptor'] as const
 
 export const queryKeys = {
-  health: () => ['llm-inspector', 'health'] as const,
-  sessions: () => ['llm-inspector', 'sessions'] as const,
+  health: () => ['llm-interceptor', 'health'] as const,
+  sessions: () => ['llm-interceptor', 'sessions'] as const,
   requests: (sessionId: string, filters: RequestFilters) =>
-    ['llm-inspector', 'requests', sessionId, filters] as const,
-  request: (id: number) => ['llm-inspector', 'request', id] as const,
-  stats: (window: '24h' | '7d' | '30d') => ['llm-inspector', 'stats', window] as const
+    ['llm-interceptor', 'requests', sessionId, filters] as const,
+  request: (id: number) => ['llm-interceptor', 'request', id] as const,
+  stats: (window: '24h' | '7d' | '30d') => ['llm-interceptor', 'stats', window] as const
 }
 
 export function invalidateInspectorQueries(queryClient: QueryClientLike): void {
@@ -29,7 +29,7 @@ export function useHealth() {
   return useQuery({
     queryKey: queryKeys.health(),
     queryFn: fetchHealth,
-    refetchInterval: 30_000
+    refetchInterval: 15_000
   })
 }
 
@@ -55,7 +55,8 @@ export function useRequestDetail(id: number | null) {
   return useQuery({
     queryKey: queryKeys.request(id ?? 0),
     queryFn: () => fetchRequestDetail(id!),
-    enabled: id != null
+    enabled: id != null,
+    refetchInterval: 5_000
   })
 }
 
@@ -64,7 +65,7 @@ export function useStats(window: '24h' | '7d' | '30d' = '24h', enabled = true) {
     queryKey: queryKeys.stats(window),
     queryFn: () => fetchStats(window),
     enabled,
-    refetchInterval: 60_000
+    refetchInterval: 15_000
   })
 }
 

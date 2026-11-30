@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
+import time
 import types
 from pathlib import Path
 from typing import Any
@@ -12,16 +13,16 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from plugin import storage
 from plugin.dashboard import plugin_api
-from plugin.recorder import COLUMNS, DDL
+from plugin.recorder import Recorder
 
 
 @pytest.fixture()
 def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, str]:
     db_path = str(tmp_path / "api_test.db")
     conn = sqlite3.connect(db_path, check_same_thread=False)
-    conn.executescript(DDL)
-    conn.commit()
+    storage.ensure_schema(conn)
     conn.close()
 
     def test_connect() -> sqlite3.Connection:
@@ -33,12 +34,12 @@ def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[TestCli
     monkeypatch.setattr(plugin_api, "_read_statusbar_chip_setting", lambda: True)
 
     app = FastAPI()
-    app.include_router(plugin_api.router, prefix="/api/plugins/llm-inspector")
+    app.include_router(plugin_api.router, prefix="/api/plugins/llm-interceptor")
     return TestClient(app), db_path
 
 
 def _seed_row(db_path: str, **overrides: Any) -> int:
-    now = 1_750_000_000.0
+    now = time.time()
     defaults: dict[str, Any] = {
         "api_request_id": f"req-{overrides.get('id_suffix', now)}",
         "session_id": "sess-1",
@@ -75,10 +76,10 @@ def _seed_row(db_path: str, **overrides: Any) -> int:
         "recorded_at": now,
     }
     defaults.pop("id_suffix", None)
-    defaults.update({k: v for k, v in overrides.items() if k in COLUMNS})
+    defaults.update({k: v for k, v in overrides.items() if k in storage.COLUMNS})
     sql = (
-        f"INSERT INTO requests ({', '.join(COLUMNS)}) "
-        f"VALUES ({', '.join(':' + c for c in COLUMNS)})"
+        f"INSERT INTO requests ({', '.join(storage.COLUMNS)}) "
+        f"VALUES ({', '.join(':' + c for c in storage.COLUMNS)})"
     )
     conn = sqlite3.connect(db_path)
     try:
@@ -89,23 +90,36 @@ def _seed_row(db_path: str, **overrides: Any) -> int:
         conn.close()
 
 
-def test_health_returns_counts(api_client: tuple[TestClient, str]) -> None:
+def test_health_returns_counts_and_cross_process_drops(api_client: tuple[TestClient, str]) -> None:
     client, db_path = api_client
     _seed_row(db_path, api_request_id="r1")
     _seed_row(db_path, api_request_id="r2")
 
-    resp = client.get("/api/plugins/llm-inspector/health")
+    # Simulate another process (e.g. hermes chat / gateway) flushing drop counts to SQLite
+    rec = Recorder(
+        lambda: sqlite3.connect(db_path, check_same_thread=False),
+        config={"retention_days": 7, "max_rows": 100, "record_auxiliary": False},
+    )
+    rec._dropped_pending = 3
+    rec._dropped_rows = 4
+    rec.start()
+    rec.on_post_api_request(api_request_id="r3", session_id="sess-1")
+    rec.close(timeout=2.0)
+
+    resp = client.get("/api/plugins/llm-interceptor/health")
     assert resp.status_code == 200
     body = resp.json()
     assert body["ok"] is True
-    assert body["rows"] == 2
+    assert body["rows"] == 3
     assert body["db_bytes"] > 0
+    assert body["dropped_pending"] == 3
+    assert body["dropped_rows"] == 4
     assert body["statusbar_chip"] is True
 
 
 def test_sessions_empty_and_aggregated(api_client: tuple[TestClient, str]) -> None:
     client, db_path = api_client
-    empty = client.get("/api/plugins/llm-inspector/sessions")
+    empty = client.get("/api/plugins/llm-interceptor/sessions")
     assert empty.status_code == 200
     assert empty.json() == {"sessions": []}
 
@@ -140,7 +154,7 @@ def test_sessions_empty_and_aggregated(api_client: tuple[TestClient, str]) -> No
         recorded_at=300.0,
     )
 
-    resp = client.get("/api/plugins/llm-inspector/sessions")
+    resp = client.get("/api/plugins/llm-interceptor/sessions")
     assert resp.status_code == 200
     sessions = resp.json()["sessions"]
     assert [s["session_id"] for s in sessions] == ["sess-new", "sess-old"]
@@ -157,10 +171,10 @@ def test_sessions_empty_and_aggregated(api_client: tuple[TestClient, str]) -> No
 
 def test_requests_filtering_pagination_and_validation(api_client: tuple[TestClient, str]) -> None:
     client, db_path = api_client
-    missing = client.get("/api/plugins/llm-inspector/requests")
+    missing = client.get("/api/plugins/llm-interceptor/requests")
     assert missing.status_code == 400
 
-    bad_status = client.get("/api/plugins/llm-inspector/requests?session_id=s1&status=bogus")
+    bad_status = client.get("/api/plugins/llm-interceptor/requests?session_id=s1&status=bogus")
     assert bad_status.status_code == 400
 
     id1 = _seed_row(db_path, api_request_id="r-1", session_id="s1", model="glm-5", status="ok")
@@ -169,20 +183,24 @@ def test_requests_filtering_pagination_and_validation(api_client: tuple[TestClie
     )
     id3 = _seed_row(db_path, api_request_id="r-3", session_id="s1", model="glm-5", status="ok")
 
-    page1 = client.get("/api/plugins/llm-inspector/requests?session_id=s1&limit=2")
+    page1 = client.get("/api/plugins/llm-interceptor/requests?session_id=s1&limit=2")
     assert page1.status_code == 200
     data1 = page1.json()
     assert [r["id"] for r in data1["requests"]] == [id3, id2]
     assert data1["has_more"] is True
     assert "request_json" not in data1["requests"][0]
 
-    page2 = client.get(f"/api/plugins/llm-inspector/requests?session_id=s1&limit=2&before_id={id2}")
+    page2 = client.get(
+        f"/api/plugins/llm-interceptor/requests?session_id=s1&limit=2&before_id={id2}"
+    )
     assert page2.status_code == 200
     data2 = page2.json()
     assert [r["id"] for r in data2["requests"]] == [id1]
     assert data2["has_more"] is False
 
-    filtered = client.get("/api/plugins/llm-inspector/requests?session_id=s1&status=error&q=claude")
+    filtered = client.get(
+        "/api/plugins/llm-interceptor/requests?session_id=s1&status=error&q=claude"
+    )
     assert [r["id"] for r in filtered.json()["requests"]] == [id2]
 
 
@@ -190,7 +208,7 @@ def test_request_detail_parses_json_and_handles_corrupt_and_404(
     api_client: tuple[TestClient, str],
 ) -> None:
     client, db_path = api_client
-    assert client.get("/api/plugins/llm-inspector/requests/999").status_code == 404
+    assert client.get("/api/plugins/llm-interceptor/requests/999").status_code == 404
 
     row_id = _seed_row(
         db_path,
@@ -198,7 +216,7 @@ def test_request_detail_parses_json_and_handles_corrupt_and_404(
         request_json="{not-valid-json",
         response_json=json.dumps({"model": "m1"}),
     )
-    resp = client.get(f"/api/plugins/llm-inspector/requests/{row_id}")
+    resp = client.get(f"/api/plugins/llm-interceptor/requests/{row_id}")
     assert resp.status_code == 200
     body = resp.json()
     assert body["request_json"] == {"__parse_error": True, "raw": "{not-valid-json"}
@@ -242,8 +260,8 @@ def test_stats_window_aggregation(
         recorded_at=1_000_000.0,
     )
 
-    assert client.get("/api/plugins/llm-inspector/stats?window=1y").status_code == 400
-    resp = client.get("/api/plugins/llm-inspector/stats?window=24h")
+    assert client.get("/api/plugins/llm-interceptor/stats?window=1y").status_code == 400
+    resp = client.get("/api/plugins/llm-interceptor/stats?window=24h")
     assert resp.status_code == 200
     stats = resp.json()
     assert stats["totals"]["requests"] == 2
@@ -261,20 +279,22 @@ def test_delete_data_by_session_and_all(
     client, db_path = api_client
     events: list[tuple[str, str, dict[str, Any]]] = []
     fake_mod = types.ModuleType("hermes_cli.plugin_events")
-    fake_mod.broadcast_plugin_event = lambda pid, ev, payload: events.append((pid, ev, payload))  # type: ignore[attr-defined]
+    fake_mod.broadcast_plugin_event = (  # type: ignore[attr-defined]
+        lambda pid, ev, payload: events.append((pid, ev, payload))
+    )
     monkeypatch.setitem(sys.modules, "hermes_cli.plugin_events", fake_mod)
 
     _seed_row(db_path, api_request_id="d1", session_id="s1")
     _seed_row(db_path, api_request_id="d2", session_id="s2")
 
-    res1 = client.delete("/api/plugins/llm-inspector/data?session_id=s1")
+    res1 = client.delete("/api/plugins/llm-interceptor/data?session_id=s1")
     assert res1.status_code == 200
     assert res1.json() == {"deleted": 1}
 
-    res2 = client.delete("/api/plugins/llm-inspector/data")
+    res2 = client.delete("/api/plugins/llm-interceptor/data")
     assert res2.status_code == 200
     assert res2.json() == {"deleted": 1}
     assert events == [
-        ("llm-inspector", "data.pruned", {"deleted": 1}),
-        ("llm-inspector", "data.pruned", {"deleted": 1}),
+        ("llm-interceptor", "data.pruned", {"deleted": 1}),
+        ("llm-interceptor", "data.pruned", {"deleted": 1}),
     ]

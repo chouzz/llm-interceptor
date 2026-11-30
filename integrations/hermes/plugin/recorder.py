@@ -1,111 +1,34 @@
-"""Observer hook recorder for Hermes llm-inspector.
+"""Observer hook recorder for Hermes llm-interceptor.
 
 Hooks perform zero I/O: they capture shallow references in memory and hand
-completed rows to a bounded queue drained by a single background writer thread.
+typed RequestRecord attempts to a bounded deque drained by a background
+writer thread with instant wakeup and atexit flushing.
 """
 
 from __future__ import annotations
 
+import atexit
 import contextvars
 import json
 import logging
-import queue
 import sqlite3
 import threading
 import time
+import weakref
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 
-logger = logging.getLogger("llm-inspector")
+from . import storage
 
-PLUGIN_ID = "llm-inspector"
+logger = logging.getLogger(storage.PLUGIN_ID)
+
 PENDING_MAX_SIZE = 512
 QUEUE_MAX_SIZE = 1000
 BATCH_SIZE = 50
+MAX_FLUSH_ATTEMPTS = 3
 PRUNE_ROW_INTERVAL = 200
 PRUNE_TIME_INTERVAL_SEC = 3600.0
-
-COLUMNS: tuple[str, ...] = (
-    "api_request_id",
-    "session_id",
-    "turn_id",
-    "task_id",
-    "platform",
-    "provider",
-    "model",
-    "response_model",
-    "base_url",
-    "api_mode",
-    "status",
-    "started_at",
-    "ended_at",
-    "first_chunk_at",
-    "duration_ms",
-    "finish_reason",
-    "status_code",
-    "retry_count",
-    "error_json",
-    "usage_json",
-    "input_tokens",
-    "output_tokens",
-    "approx_input_tokens",
-    "message_count",
-    "tool_count",
-    "api_call_count",
-    "assistant_tool_call_count",
-    "assistant_content_chars",
-    "is_auxiliary",
-    "aux_task",
-    "request_json",
-    "response_json",
-    "recorded_at",
-)
-
-DDL = """
-CREATE TABLE IF NOT EXISTS requests (
-  id                        INTEGER PRIMARY KEY AUTOINCREMENT,
-  api_request_id            TEXT NOT NULL UNIQUE,
-  session_id                TEXT NOT NULL,
-  turn_id                   TEXT,
-  task_id                   TEXT,
-  platform                  TEXT,
-  provider                  TEXT,
-  model                     TEXT,
-  response_model            TEXT,
-  base_url                  TEXT,
-  api_mode                  TEXT,
-  status                    TEXT NOT NULL DEFAULT 'ok',
-  started_at                REAL,
-  ended_at                  REAL,
-  first_chunk_at            REAL,
-  duration_ms               REAL,
-  finish_reason             TEXT,
-  status_code               INTEGER,
-  retry_count               INTEGER,
-  error_json                TEXT,
-  usage_json                TEXT,
-  input_tokens              INTEGER,
-  output_tokens             INTEGER,
-  approx_input_tokens       INTEGER,
-  message_count             INTEGER,
-  tool_count                INTEGER,
-  api_call_count            INTEGER,
-  assistant_tool_call_count INTEGER,
-  assistant_content_chars   INTEGER,
-  is_auxiliary              INTEGER NOT NULL DEFAULT 0,
-  aux_task                  TEXT,
-  request_json              TEXT,
-  response_json             TEXT,
-  recorded_at               REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_req_session  ON requests(session_id, id DESC);
-CREATE INDEX IF NOT EXISTS idx_req_recorded ON requests(recorded_at DESC);
-"""
-
-_INSERT_SQL = (
-    f"INSERT OR REPLACE INTO requests ({', '.join(COLUMNS)}) "
-    f"VALUES ({', '.join(':' + c for c in COLUMNS)})"
-)
 
 
 def _to_int(raw: Any) -> int | None:
@@ -124,21 +47,19 @@ def extract_tokens(usage: Any) -> tuple[int | None, int | None]:
 
 
 def to_json(value: Any) -> str | None:
-    """Serialize a payload to JSON string using default=str for SDK objects."""
+    """Serialize a payload to JSON string, falling back safely if an object resists default=str."""
     if value is None:
         return None
     if isinstance(value, str):
         return value
-    return json.dumps(value, ensure_ascii=False, default=str)
-
-
-def ensure_schema(conn: sqlite3.Connection) -> None:
-    """Create the requests table/indexes and migrate missing columns if needed."""
-    conn.executescript(DDL)
-    existing = {row[1] for row in conn.execute("PRAGMA table_info(requests)").fetchall()}
-    if "first_chunk_at" not in existing:
-        conn.execute("ALTER TABLE requests ADD COLUMN first_chunk_at REAL")
-    conn.commit()
+    try:
+        return json.dumps(value, ensure_ascii=False, default=str)
+    except Exception as exc:
+        try:
+            preview = repr(value)[:2000]
+        except Exception:
+            preview = f"<{type(value).__name__}>"
+        return json.dumps({"__serialization_error": str(exc), "repr": preview}, ensure_ascii=False)
 
 
 def resolve_db_path(factory: Callable[[], sqlite3.Connection]) -> str:
@@ -151,7 +72,7 @@ def resolve_db_path(factory: Callable[[], sqlite3.Connection]) -> str:
         try:
             conn.close()
         except Exception:
-            pass
+            logger.debug("failed to close probe connection", exc_info=True)
 
 
 def _compute_duration_ms(kw: dict[str, Any]) -> float | None:
@@ -168,6 +89,12 @@ def _compute_duration_ms(kw: dict[str, Any]) -> float | None:
     ):
         return max(0.0, (float(ended) - float(started)) * 1000.0)
     return None
+
+
+def _atexit_close(ref: weakref.ref[Recorder]) -> None:
+    rec = ref()
+    if rec is not None:
+        rec.close(timeout=3.0)
 
 
 class Recorder:
@@ -213,7 +140,7 @@ class Recorder:
         self._init_state(connect, config=config, config_refresh=config_refresh)
         conn = connect()
         try:
-            ensure_schema(conn)
+            storage.ensure_schema(conn)
         finally:
             conn.close()
 
@@ -231,31 +158,36 @@ class Recorder:
         self._plock = threading.Lock()
         self._dropped_pending = 0
         self._dropped_rows = 0
+        self._reported_dropped_pending = 0
+        self._reported_dropped_rows = 0
         self._rows_since_prune = 0
         self._last_prune = 0.0
         self._last_recorded_at = 0.0
-        self._q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=QUEUE_MAX_SIZE)
-        self._stop = threading.Event()
+        self._q: deque[storage.RequestRecord] = deque()
+        self._cv = threading.Condition()
+        self._stop = False
         self._thread: threading.Thread | None = None
+        self._atexit_cb: Callable[[], None] | None = None
 
     # ---- Hook callbacks (zero I/O, fail-open) ----
 
     def on_pre_api_request(self, **kwargs: Any) -> None:
-        """Buffer pre-request snapshot keyed by api_request_id."""
+        """Buffer pre-request snapshot keyed by (api_request_id, retry_count)."""
         try:
             rid = kwargs.get("api_request_id")
             if not rid:
                 return
-            rid_str = str(rid)
+            retry = int(kwargs.get("retry_count") or 0)
+            key = f"{rid}:{retry}"
             snap = {field: kwargs.get(field) for field in self.PRE_FIELDS}
             with self._plock:
-                if rid_str in self._pending:
+                if key in self._pending:
                     return
                 if len(self._pending) >= PENDING_MAX_SIZE:
                     oldest_key = next(iter(self._pending))
                     self._pending.pop(oldest_key, None)
                     self._dropped_pending += 1
-                self._pending[rid_str] = snap
+                self._pending[key] = snap
         except Exception:
             logger.debug("on_pre_api_request failed", exc_info=True)
 
@@ -267,7 +199,7 @@ class Recorder:
             logger.debug("on_post_api_request failed", exc_info=True)
 
     def on_api_request_error(self, **kwargs: Any) -> None:
-        """Record a failed main-loop LLM API request."""
+        """Record a failed main-loop LLM API attempt."""
         try:
             self._finish(kwargs, status="error", auxiliary=False)
         except Exception:
@@ -287,170 +219,263 @@ class Recorder:
         except Exception:
             logger.debug("on_post_auxiliary_call failed", exc_info=True)
 
+    def _pop_pending(self, rid_str: str, retry_count: int) -> dict[str, Any]:
+        if not rid_str:
+            return {}
+        with self._plock:
+            snap = self._pending.pop(f"{rid_str}:{retry_count}", None)
+            if snap is None:
+                snap = self._pending.pop(f"{rid_str}:0", None)
+            return snap if snap is not None else {}
+
     def _finish(self, kwargs: dict[str, Any], *, status: str, auxiliary: bool) -> None:
         if auxiliary and not self._cfg.get("record_auxiliary"):
             return
         rid = kwargs.get("api_request_id")
         rid_str = str(rid) if rid else ""
-        with self._plock:
-            pre = self._pending.pop(rid_str, {}) if rid_str else {}
+        retry_count = int(kwargs.get("retry_count") or 0)
+        pre = self._pop_pending(rid_str, retry_count)
 
-        row: dict[str, Any] = dict(pre)
+        merged: dict[str, Any] = dict(pre)
         for field in self.RUNTIME_FIELDS:
-            if row.get(field) is None:
-                row[field] = kwargs.get(field)
+            if merged.get(field) is None:
+                merged[field] = kwargs.get(field)
 
-        if not row.get("api_request_id"):
-            row["api_request_id"] = rid_str or f"anon-{time.time_ns()}"
-        if row.get("session_id") is None:
-            row["session_id"] = ""
-
-        row.update(
-            {
-                "status": status,
-                "started_at": kwargs.get("started_at"),
-                "ended_at": kwargs.get("ended_at"),
-                "first_chunk_at": kwargs.get("first_chunk_at"),
-                "duration_ms": _compute_duration_ms(kwargs),
-                "finish_reason": kwargs.get("finish_reason"),
-                "response_model": kwargs.get("response_model"),
-                "status_code": kwargs.get("status_code"),
-                "retry_count": kwargs.get("retry_count"),
-                "error": kwargs.get("error"),
-                "usage": kwargs.get("usage"),
-                "assistant_tool_call_count": kwargs.get("assistant_tool_call_count"),
-                "assistant_content_chars": kwargs.get("assistant_content_chars"),
-                "response": kwargs.get("response"),
-                "is_auxiliary": int(auxiliary),
-                "aux_task": kwargs.get("aux_task") if auxiliary else None,
-            }
-        )
-        if kwargs.get("request") is not None:
-            row["request"] = kwargs["request"]
+        request_payload = kwargs.get("request")
+        if request_payload is None:
+            request_payload = pre.get("request")
 
         inp, out = extract_tokens(kwargs.get("usage"))
-        row["input_tokens"] = inp
-        row["output_tokens"] = out
-        self._enqueue(row)
+        record = storage.RequestRecord(
+            api_request_id=rid_str or f"anon-{time.time_ns()}",
+            session_id=str(merged.get("session_id") or ""),
+            turn_id=merged.get("turn_id"),
+            task_id=merged.get("task_id"),
+            platform=merged.get("platform"),
+            provider=merged.get("provider"),
+            model=merged.get("model"),
+            response_model=kwargs.get("response_model"),
+            base_url=merged.get("base_url"),
+            api_mode=merged.get("api_mode"),
+            status=status,
+            started_at=kwargs.get("started_at"),
+            ended_at=kwargs.get("ended_at"),
+            first_chunk_at=kwargs.get("first_chunk_at"),
+            duration_ms=_compute_duration_ms(kwargs),
+            finish_reason=kwargs.get("finish_reason"),
+            status_code=kwargs.get("status_code"),
+            retry_count=retry_count,
+            error=kwargs.get("error"),
+            usage=kwargs.get("usage"),
+            input_tokens=inp,
+            output_tokens=out,
+            approx_input_tokens=merged.get("approx_input_tokens"),
+            message_count=merged.get("message_count"),
+            tool_count=merged.get("tool_count"),
+            api_call_count=merged.get("api_call_count"),
+            assistant_tool_call_count=kwargs.get("assistant_tool_call_count"),
+            assistant_content_chars=kwargs.get("assistant_content_chars"),
+            is_auxiliary=int(auxiliary),
+            aux_task=kwargs.get("aux_task") if auxiliary else None,
+            request=request_payload,
+            response=kwargs.get("response"),
+        )
+        self._enqueue(record)
 
-    def _enqueue(self, row: dict[str, Any]) -> None:
-        try:
-            self._q.put_nowait(row)
-        except queue.Full:
-            try:
-                self._q.get_nowait()
-            except queue.Empty:
-                pass
-            self._dropped_rows += 1
-            if self._dropped_rows == 1 or self._dropped_rows % 50 == 0:
-                logger.warning("llm-inspector queue full; dropped_rows=%d", self._dropped_rows)
-            try:
-                self._q.put_nowait(row)
-            except queue.Full:
-                pass
+    def _enqueue(self, record: storage.RequestRecord) -> None:
+        with self._cv:
+            if len(self._q) >= QUEUE_MAX_SIZE:
+                self._q.popleft()
+                self._dropped_rows += 1
+                if self._dropped_rows == 1 or self._dropped_rows % 50 == 0:
+                    logger.warning(
+                        "%s queue full; dropped_rows=%d", storage.PLUGIN_ID, self._dropped_rows
+                    )
+            self._q.append(record)
+            self._cv.notify()
+
+    def _requeue_front(self, batch: list[storage.RequestRecord]) -> None:
+        with self._cv:
+            for item in reversed(batch):
+                item.flush_attempts += 1
+                if item.flush_attempts >= MAX_FLUSH_ATTEMPTS:
+                    self._dropped_rows += 1
+                    logger.warning(
+                        "dropping record %s after %d failed flush attempts",
+                        item.api_request_id,
+                        item.flush_attempts,
+                    )
+                    continue
+                if len(self._q) >= QUEUE_MAX_SIZE:
+                    self._q.pop()
+                    self._dropped_rows += 1
+                self._q.appendleft(item)
 
     # ---- Background writer & lifecycle ----
 
     def start(self) -> None:
-        """Start the background SQLite writer thread."""
+        """Start the background SQLite writer thread and register an atexit flush hook."""
         if self._thread is not None and self._thread.is_alive():
             return
-        self._stop.clear()
+        with self._cv:
+            self._stop = False
         ctx = contextvars.copy_context()
         self._thread = threading.Thread(
             target=ctx.run,
             args=(self._writer_loop,),
-            name="llm-inspector-writer",
+            name=f"{storage.PLUGIN_ID}-writer",
             daemon=True,
         )
         self._thread.start()
+        if self._atexit_cb is None:
+            ref = weakref.ref(self)
+            cb = lambda: _atexit_close(ref)  # noqa: E731
+            self._atexit_cb = cb
+            atexit.register(cb)
 
     def close(self, timeout: float = 3.0) -> None:
-        """Signal the writer thread to drain queued rows and stop."""
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=timeout)
+        """Wake the writer thread, flush queued records, and stop cleanly."""
+        with self._cv:
+            self._stop = True
+            self._cv.notify_all()
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=timeout)
             self._thread = None
+        if self._atexit_cb is not None:
+            try:
+                atexit.unregister(self._atexit_cb)
+            except Exception:
+                logger.debug("atexit unregister skipped", exc_info=True)
+            self._atexit_cb = None
+
+    def _pop_batch(self) -> list[storage.RequestRecord]:
+        with self._cv:
+            while not self._q and not self._stop:
+                self._cv.wait(timeout=0.5)
+            if not self._q:
+                return []
+            batch: list[storage.RequestRecord] = []
+            while self._q and len(batch) < BATCH_SIZE:
+                batch.append(self._q.popleft())
+            return batch
 
     def _writer_loop(self) -> None:
         conn: sqlite3.Connection | None = None
         try:
-            while not self._stop.is_set() or not self._q.empty():
-                batch: list[dict[str, Any]] = []
-                try:
-                    first = self._q.get(timeout=0.5)
-                    batch.append(first)
-                except queue.Empty:
-                    continue
-
-                while len(batch) < BATCH_SIZE:
-                    try:
-                        batch.append(self._q.get_nowait())
-                    except queue.Empty:
-                        break
-
+            while True:
+                batch = self._pop_batch()
+                if not batch:
+                    break
                 try:
                     if conn is None:
                         conn = self._connect()
-                        ensure_schema(conn)
+                        storage.ensure_schema(conn)
                     self._flush(conn, batch)
                     self._rows_since_prune += len(batch)
-                    session_ids = sorted(
-                        {str(r.get("session_id") or "") for r in batch if r.get("session_id")}
-                    )
-                    self._broadcast(
+                    session_ids = sorted({r.session_id for r in batch if r.session_id})
+                    storage.broadcast_event(
                         "request.recorded",
                         {"count": len(batch), "session_ids": session_ids},
                     )
                     self._maybe_prune(conn)
                 except Exception:
-                    logger.warning("llm-inspector writer flush failed", exc_info=True)
+                    logger.warning(
+                        "%s writer flush failed; re-queuing", storage.PLUGIN_ID, exc_info=True
+                    )
                     if conn is not None:
                         try:
                             conn.close()
                         except Exception:
-                            pass
+                            logger.debug("failed to close broken writer connection", exc_info=True)
                         conn = None
+                    self._requeue_front(batch)
+                    with self._cv:
+                        if self._stop and not self._q:
+                            break
+                        self._cv.wait(timeout=0.2)
+
+            if self._unflushed_drop_deltas() != (0, 0):
+                try:
+                    if conn is None:
+                        conn = self._connect()
+                        storage.ensure_schema(conn)
+                    self._flush_drop_deltas(conn)
+                except Exception:
+                    logger.debug("failed to persist final drop counters", exc_info=True)
         finally:
             if conn is not None:
                 try:
                     conn.close()
                 except Exception:
-                    pass
+                    logger.debug("failed to close writer connection on exit", exc_info=True)
 
-    def _serialize_row(self, row: dict[str, Any], now: float) -> dict[str, Any]:
-        recorded_at = row.get("recorded_at")
-        ts = float(recorded_at) if isinstance(recorded_at, (int, float)) else now
-        params: dict[str, Any] = {col: row.get(col) for col in COLUMNS}
-        params["session_id"] = str(params["session_id"] or "")
-        params["status"] = str(params["status"] or "ok")
-        params["is_auxiliary"] = int(bool(params["is_auxiliary"]))
-        params["error_json"] = (
-            row["error_json"] if row.get("error_json") is not None else to_json(row.get("error"))
-        )
-        params["usage_json"] = (
-            row["usage_json"] if row.get("usage_json") is not None else to_json(row.get("usage"))
-        )
-        params["request_json"] = (
-            row["request_json"]
-            if row.get("request_json") is not None
-            else to_json(row.get("request"))
-        )
-        params["response_json"] = (
-            row["response_json"]
-            if row.get("response_json") is not None
-            else to_json(row.get("response"))
-        )
-        params["recorded_at"] = ts
-        return params
+    def _unflushed_drop_deltas(self) -> tuple[int, int]:
+        with self._plock:
+            dp = max(0, self._dropped_pending - self._reported_dropped_pending)
+        with self._cv:
+            dr = max(0, self._dropped_rows - self._reported_dropped_rows)
+        return dp, dr
 
-    def _flush(self, conn: sqlite3.Connection, batch: list[dict[str, Any]]) -> None:
+    def _flush_drop_deltas(self, conn: sqlite3.Connection) -> None:
+        dp, dr = self._unflushed_drop_deltas()
+        if dp == 0 and dr == 0:
+            return
+        with conn:
+            storage.add_drop_counts(conn, dp, dr)
+        self._reported_dropped_pending += dp
+        self._reported_dropped_rows += dr
+
+    def _serialize_row(self, row: storage.RequestRecord, now: float) -> dict[str, Any]:
+        ts = float(row.recorded_at) if row.recorded_at is not None else now
+        return {
+            "api_request_id": row.api_request_id,
+            "session_id": row.session_id,
+            "turn_id": row.turn_id,
+            "task_id": row.task_id,
+            "platform": row.platform,
+            "provider": row.provider,
+            "model": row.model,
+            "response_model": row.response_model,
+            "base_url": row.base_url,
+            "api_mode": row.api_mode,
+            "status": row.status,
+            "started_at": row.started_at,
+            "ended_at": row.ended_at,
+            "first_chunk_at": row.first_chunk_at,
+            "duration_ms": row.duration_ms,
+            "finish_reason": row.finish_reason,
+            "status_code": row.status_code,
+            "retry_count": int(row.retry_count or 0),
+            "error_json": to_json(row.error),
+            "usage_json": to_json(row.usage),
+            "input_tokens": row.input_tokens,
+            "output_tokens": row.output_tokens,
+            "approx_input_tokens": row.approx_input_tokens,
+            "message_count": row.message_count,
+            "tool_count": row.tool_count,
+            "api_call_count": row.api_call_count,
+            "assistant_tool_call_count": row.assistant_tool_call_count,
+            "assistant_content_chars": row.assistant_content_chars,
+            "is_auxiliary": int(bool(row.is_auxiliary)),
+            "aux_task": row.aux_task,
+            "request_json": to_json(row.request),
+            "response_json": to_json(row.response),
+            "recorded_at": ts,
+        }
+
+    def _flush(self, conn: sqlite3.Connection, batch: list[storage.RequestRecord]) -> None:
         if not batch:
             return
         now = time.time()
         payload = [self._serialize_row(row, now) for row in batch]
+        dp, dr = self._unflushed_drop_deltas()
         with conn:
-            conn.executemany(_INSERT_SQL, payload)
+            conn.executemany(storage.UPSERT_SQL, payload)
+            if dp > 0 or dr > 0:
+                storage.add_drop_counts(conn, dp, dr)
+        self._reported_dropped_pending += dp
+        self._reported_dropped_rows += dr
         self._last_recorded_at = max(float(p["recorded_at"]) for p in payload)
 
     def _maybe_prune(self, conn: sqlite3.Connection) -> None:
@@ -469,7 +494,7 @@ class Recorder:
         self._rows_since_prune = 0
         self._last_prune = now
         if deleted > 0:
-            self._broadcast("data.pruned", {"deleted": deleted})
+            storage.broadcast_event("data.pruned", {"deleted": deleted})
 
     def _prune(self, conn: sqlite3.Connection) -> int:
         max_rows = int(self._cfg.get("max_rows", 100000) or 0)
@@ -489,19 +514,11 @@ class Recorder:
                 deleted += max(0, cur.rowcount)
         return deleted
 
-    def _broadcast(self, event: str, payload: dict[str, Any]) -> None:
-        try:
-            from hermes_cli.plugin_events import broadcast_plugin_event
-        except Exception:
-            return
-        try:
-            broadcast_plugin_event(PLUGIN_ID, event, payload)
-        except Exception:
-            logger.debug("broadcast failed for %s (expected outside serve)", event)
-
     def stats(self) -> dict[str, Any]:
-        """Return recorder queue/drop counters and current persisted row count."""
+        """Return persisted + pending drop counters and current row count."""
         rows = 0
+        db_dp = 0
+        db_dr = 0
         last_recorded = self._last_recorded_at
         try:
             conn = self._connect()
@@ -511,13 +528,15 @@ class Recorder:
                     rows = int(row[0] or 0)
                     if row[1] is not None:
                         last_recorded = float(row[1])
+                db_dp, db_dr = storage.read_drop_counts(conn)
             finally:
                 conn.close()
         except Exception:
             logger.debug("stats query failed", exc_info=True)
+        unflushed_dp, unflushed_dr = self._unflushed_drop_deltas()
         return {
-            "dropped_pending": self._dropped_pending,
-            "dropped_rows": self._dropped_rows,
+            "dropped_pending": db_dp + unflushed_dp,
+            "dropped_rows": db_dr + unflushed_dr,
             "rows": rows,
             "last_recorded_at": last_recorded or None,
         }
