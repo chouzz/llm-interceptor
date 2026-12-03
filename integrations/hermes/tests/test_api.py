@@ -384,6 +384,37 @@ def test_session_titles_from_hermes_store_and_truncated_fallback(
         ),
         recorded_at=100.0,
     )
+    _seed_row(
+        db_path,
+        api_request_id="t-4",
+        session_id="sess-large-payload",
+        request_json=json.dumps(
+            {
+                "body": {
+                    "system": "A" * 70000,
+                    "messages": [{"role": "user", "content": "Title after 70k system prompt"}],
+                }
+            }
+        ),
+        recorded_at=90.0,
+    )
+    _seed_row(
+        db_path,
+        api_request_id="t-5",
+        session_id="sess-text-block-preview",
+        request_json=json.dumps(
+            {
+                "_truncated": True,
+                "original_type": "dict",
+                "preview": (
+                    '{"method": "POST", "body": {"messages": ['
+                    '{"role": "user", "content": [{"type": "image"}, '
+                    '{"type": "text", "text": "Explain this image block'
+                ),
+            }
+        ),
+        recorded_at=80.0,
+    )
 
     monkeypatch.setattr(
         plugin_api,
@@ -397,3 +428,5 @@ def test_session_titles_from_hermes_store_and_truncated_fallback(
     assert by_id["sess-hermes-title"] == "Title from Hermes StateDB"
     assert by_id["sess-truncated-user"] == "Help debug Windows plugin truncation"
     assert by_id["sess-normal-user"] == "Explain Hermes hook architecture"
+    assert by_id["sess-large-payload"] == "Title after 70k system prompt"
+    assert by_id["sess-text-block-preview"] == "Explain this image block"

@@ -35,9 +35,11 @@ hermes plugins enable llm-interceptor
 hermes plugins doctor ./integrations/hermes/plugin --ci
 ```
 
-## Full-Prompt Study Mode (Un-truncated Payloads)
+## Full Tool Schema & Raw JSON Mode (Optional)
 
-By default, Hermes truncates observer hook payloads at `50000` characters (`HERMES_PLUGIN_PAYLOAD_MAX_CHARS`). To inspect full system prompts and tool schemas inside Desktop without truncation, add to `~/.hermes/.env`:
+Out of the box (with Hermes's default settings), the plugin captures untruncated `System` prompts, `Chat` messages, and `assistant_message` responses via Hermes's direct observer passthroughs (`system_prompt`, `request_messages`, `assistant_message`).
+
+However, Hermes truncates the outer `request` dict (including the full `tools` JSON schemas array) at `50000` characters (`HERMES_PLUGIN_PAYLOAD_MAX_CHARS`). If you also want complete **Tool Definitions (`Tools` tab)** and untruncated `Raw JSON` without Hermes's 50k cap, add to `~/.hermes/.env` (Windows: `%USERPROFILE%\.hermes\.env`) and restart Hermes:
 
 ```env
 HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000

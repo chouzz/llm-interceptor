@@ -770,6 +770,12 @@ function normalizeWireMessage(raw, source) {
 }
 function extractResponseMessage(responseJson) {
   if (!isRecord(responseJson)) return null;
+  if (isRecord(responseJson._hermes_observer_assistant)) {
+    return normalizeWireMessage(
+      { role: "assistant", ...responseJson._hermes_observer_assistant },
+      "response"
+    );
+  }
   if (isRecord(responseJson.assistant_message)) {
     return normalizeWireMessage({ role: "assistant", ...responseJson.assistant_message }, "response");
   }
@@ -805,27 +811,42 @@ function extractTools(rawTools) {
 }
 function normalizeConversation(requestJson, responseJson) {
   const { body, truncated, previewRecovered } = extractBody(requestJson);
-  if (!body) {
+  const observer = isRecord(requestJson) && isRecord(requestJson._hermes_observer) ? requestJson._hermes_observer : null;
+  let observerSystem = null;
+  if (observer) {
+    if (typeof observer.system_prompt === "string") {
+      observerSystem = observer.system_prompt;
+    } else if (Array.isArray(observer.system_prompt)) {
+      observerSystem = parseContentBlocks(observer.system_prompt).text || null;
+    }
+  }
+  const observerMessages = observer && Array.isArray(observer.messages) ? observer.messages : null;
+  if (!body && !observerSystem && !observerMessages) {
     const respMsg2 = extractResponseMessage(responseJson);
     return {
       recognized: Boolean(respMsg2),
       truncated,
       previewRecovered,
+      systemTruncated: truncated,
+      messagesTruncated: truncated,
+      toolsTruncated: truncated,
       systemPrompt: null,
       messages: respMsg2 ? [respMsg2] : [],
       tools: [],
       toolCount: 0
     };
   }
-  let systemPrompt = null;
-  if (typeof body.system === "string") {
-    systemPrompt = body.system;
-  } else if (Array.isArray(body.system)) {
-    systemPrompt = parseContentBlocks(body.system).text || null;
-  } else if (typeof body.instructions === "string") {
-    systemPrompt = body.instructions;
+  let systemPrompt = observerSystem;
+  if (!systemPrompt && body) {
+    if (typeof body.system === "string") {
+      systemPrompt = body.system;
+    } else if (Array.isArray(body.system)) {
+      systemPrompt = parseContentBlocks(body.system).text || null;
+    } else if (typeof body.instructions === "string") {
+      systemPrompt = body.instructions;
+    }
   }
-  const rawMessages = Array.isArray(body.messages) ? body.messages : Array.isArray(body.input) ? body.input : typeof body.input === "string" ? [{ role: "user", content: body.input }] : null;
+  const rawMessages = observerMessages ? observerMessages : body ? Array.isArray(body.messages) ? body.messages : Array.isArray(body.input) ? body.input : typeof body.input === "string" ? [{ role: "user", content: body.input }] : null : null;
   const normalized = [];
   let recognized = false;
   if (rawMessages) {
@@ -833,8 +854,8 @@ function normalizeConversation(requestJson, responseJson) {
     for (const item of rawMessages) {
       const msg = normalizeWireMessage(item, "request");
       if (!msg) continue;
-      if (msg.role === "system" && !systemPrompt && msg.text) {
-        systemPrompt = msg.text;
+      if (msg.role === "system" && msg.text) {
+        if (!systemPrompt) systemPrompt = msg.text;
         continue;
       }
       normalized.push(msg);
@@ -845,11 +866,14 @@ function normalizeConversation(requestJson, responseJson) {
     recognized = true;
     normalized.push(respMsg);
   }
-  const tools = extractTools(body.tools);
+  const tools = body ? extractTools(body.tools) : [];
   return {
     recognized,
     truncated,
     previewRecovered,
+    systemTruncated: Boolean(truncated && !observerSystem),
+    messagesTruncated: Boolean(truncated && !observerMessages),
+    toolsTruncated: truncated,
     systemPrompt,
     messages: normalized,
     tools,
@@ -1251,7 +1275,7 @@ function MessageCard({ msg }) {
 }
 function MessageView({ conversation, requestJson, responseJson }) {
   return /* @__PURE__ */ jsxs3("div", { style: { display: "flex", flexDirection: "column", gap: 10 }, children: [
-    conversation.truncated && /* @__PURE__ */ jsx3(
+    conversation.messagesTruncated && /* @__PURE__ */ jsx3(
       "div",
       {
         style: {
@@ -1915,7 +1939,7 @@ function RequestDetail({ requestId, tab, onTabChange }) {
               SystemView,
               {
                 systemPrompt: conversation.systemPrompt,
-                truncated: conversation.truncated,
+                truncated: conversation.systemTruncated,
                 previewRecovered: conversation.previewRecovered
               }
             ),
@@ -1924,7 +1948,7 @@ function RequestDetail({ requestId, tab, onTabChange }) {
               {
                 tools: conversation.tools,
                 toolCount: toolDisplayCount,
-                truncated: conversation.truncated,
+                truncated: conversation.toolsTruncated,
                 previewRecovered: conversation.previewRecovered
               }
             ),

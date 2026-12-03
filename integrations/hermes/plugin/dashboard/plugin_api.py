@@ -179,38 +179,69 @@ def _extract_user_text_from_messages(messages: Any) -> str | None:
     return None
 
 
+def _decode_json_string_or_prefix(rest: str, decoder: json.JSONDecoder) -> str | None:
+    if not rest.startswith('"'):
+        return None
+    try:
+        val, _ = decoder.raw_decode(rest)
+        if isinstance(val, str):
+            return _compact_title(val)
+    except Exception:
+        raw_slice = rest[1:256]
+        raw_slice = raw_slice.replace("\\n", " ").replace('\\"', '"')
+        return _compact_title(raw_slice)
+    return None
+
+
+def _scan_user_snippet(text: str) -> str | None:
+    """Scan partial JSON text for the first user message (string or text-block list)."""
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        idx = text.find('"role": "user"', pos)
+        alt = text.find('"role":"user"', pos)
+        if idx == -1 or (alt != -1 and alt < idx):
+            idx = alt
+        if idx == -1:
+            return None
+
+        next_role = text.find('"role":', idx + 10)
+        search_end = next_role if next_role != -1 else len(text)
+        content_key = text.find('"content":', idx, search_end)
+        if content_key == -1:
+            pos = idx + 12
+            continue
+
+        rest = text[content_key + len('"content":') :].lstrip()
+        if rest.startswith('"'):
+            snippet = _decode_json_string_or_prefix(rest, decoder)
+            if snippet:
+                return snippet
+        elif rest.startswith("["):
+            array_region = text[content_key + len('"content":') : search_end]
+            text_key = array_region.find('"text":')
+            if text_key != -1:
+                text_rest = array_region[text_key + len('"text":') :].lstrip()
+                snippet = _decode_json_string_or_prefix(text_rest, decoder)
+                if snippet:
+                    return snippet
+        pos = idx + 12
+
+
 def _extract_first_user_snippet(raw_request_json: str | None) -> str | None:
     if not raw_request_json:
         return None
     try:
         parsed = json.loads(raw_request_json)
     except Exception:
-        parsed = None
+        return _scan_user_snippet(raw_request_json)
 
     if isinstance(parsed, dict):
-        if parsed.get("_truncated") is True and isinstance(parsed.get("preview"), str):
-            preview = parsed["preview"]
-            # Fast scan for the first user message string inside truncated JSON preview
-            decoder = json.JSONDecoder()
-            marker = '"role": "user"'
-            idx = preview.find(marker)
-            if idx == -1:
-                idx = preview.find('"role":"user"')
-            if idx != -1:
-                content_key = preview.find('"content":', idx)
-                if content_key != -1:
-                    rest = preview[content_key + len('"content":') :].lstrip()
-                    if rest.startswith('"'):
-                        try:
-                            val, _ = decoder.raw_decode(rest)
-                            if isinstance(val, str):
-                                return _compact_title(val)
-                        except Exception:
-                            # Preview cut mid-string; unescape safe prefix cleanly
-                            raw_slice = rest[1:200]
-                            raw_slice = raw_slice.replace("\\n", " ").replace('\\"', '"')
-                            return _compact_title(raw_slice)
-            return None
+        observer = parsed.get("_hermes_observer")
+        if isinstance(observer, dict):
+            snippet = _extract_user_text_from_messages(observer.get("messages"))
+            if snippet:
+                return snippet
 
         body = parsed.get("body") if isinstance(parsed.get("body"), dict) else parsed
         if isinstance(body, dict):
@@ -219,6 +250,15 @@ def _extract_first_user_snippet(raw_request_json: str | None) -> str | None:
                 return snippet
             if isinstance(body.get("input"), str):
                 return _compact_title(body["input"])
+
+        if parsed.get("_truncated") is True and isinstance(parsed.get("preview"), str):
+            return _scan_user_snippet(parsed["preview"])
+        if (
+            isinstance(body, dict)
+            and body.get("_truncated") is True
+            and isinstance(body.get("preview"), str)
+        ):
+            return _scan_user_snippet(body["preview"])
     return None
 
 
@@ -265,7 +305,7 @@ def _resolve_session_titles(conn: sqlite3.Connection, session_ids: list[str]) ->
         placeholders = ",".join("?" for _ in chunk)
         rows = conn.execute(
             f"""
-            SELECT session_id, SUBSTR(request_json, 1, 65536) AS request_prefix
+            SELECT session_id, request_json
             FROM requests
             WHERE id IN (
                 SELECT MIN(id) FROM requests
@@ -279,7 +319,7 @@ def _resolve_session_titles(conn: sqlite3.Connection, session_ids: list[str]) ->
             sid = row["session_id"]
             if sid in titles:
                 continue
-            snippet = _extract_first_user_snippet(row["request_prefix"])
+            snippet = _extract_first_user_snippet(row["request_json"])
             if snippet:
                 titles[sid] = snippet
     return titles

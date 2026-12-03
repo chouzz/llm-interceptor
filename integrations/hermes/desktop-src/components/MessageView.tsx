@@ -267,7 +267,7 @@ function MessageCard({ msg }: { msg: NormalizedMessage }) {
 export function MessageView({ conversation, requestJson, responseJson }: MessageViewProps) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      {conversation.truncated && (
+      {conversation.messagesTruncated && (
         <div
           style={{
             borderRadius: 6,

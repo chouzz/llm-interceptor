@@ -30,6 +30,9 @@ export interface NormalizedConversation {
   recognized: boolean
   truncated: boolean
   previewRecovered: boolean
+  systemTruncated: boolean
+  messagesTruncated: boolean
+  toolsTruncated: boolean
   systemPrompt: string | null
   messages: NormalizedMessage[]
   tools: NormalizedTool[]
@@ -421,6 +424,12 @@ function normalizeWireMessage(raw: unknown, source: 'request' | 'response'): Nor
 
 function extractResponseMessage(responseJson: unknown): NormalizedMessage | null {
   if (!isRecord(responseJson)) return null
+  if (isRecord(responseJson._hermes_observer_assistant)) {
+    return normalizeWireMessage(
+      { role: 'assistant', ...responseJson._hermes_observer_assistant },
+      'response'
+    )
+  }
   if (isRecord(responseJson.assistant_message)) {
     return normalizeWireMessage({ role: 'assistant', ...responseJson.assistant_message }, 'response')
   }
@@ -461,12 +470,30 @@ export function normalizeConversation(
   responseJson: unknown
 ): NormalizedConversation {
   const { body, truncated, previewRecovered } = extractBody(requestJson)
-  if (!body) {
+  const observer =
+    isRecord(requestJson) && isRecord(requestJson._hermes_observer)
+      ? requestJson._hermes_observer
+      : null
+
+  let observerSystem: string | null = null
+  if (observer) {
+    if (typeof observer.system_prompt === 'string') {
+      observerSystem = observer.system_prompt
+    } else if (Array.isArray(observer.system_prompt)) {
+      observerSystem = parseContentBlocks(observer.system_prompt).text || null
+    }
+  }
+  const observerMessages = observer && Array.isArray(observer.messages) ? observer.messages : null
+
+  if (!body && !observerSystem && !observerMessages) {
     const respMsg = extractResponseMessage(responseJson)
     return {
       recognized: Boolean(respMsg),
       truncated,
       previewRecovered,
+      systemTruncated: truncated,
+      messagesTruncated: truncated,
+      toolsTruncated: truncated,
       systemPrompt: null,
       messages: respMsg ? [respMsg] : [],
       tools: [],
@@ -474,22 +501,28 @@ export function normalizeConversation(
     }
   }
 
-  let systemPrompt: string | null = null
-  if (typeof body.system === 'string') {
-    systemPrompt = body.system
-  } else if (Array.isArray(body.system)) {
-    systemPrompt = parseContentBlocks(body.system).text || null
-  } else if (typeof body.instructions === 'string') {
-    systemPrompt = body.instructions
+  let systemPrompt: string | null = observerSystem
+  if (!systemPrompt && body) {
+    if (typeof body.system === 'string') {
+      systemPrompt = body.system
+    } else if (Array.isArray(body.system)) {
+      systemPrompt = parseContentBlocks(body.system).text || null
+    } else if (typeof body.instructions === 'string') {
+      systemPrompt = body.instructions
+    }
   }
 
-  const rawMessages = Array.isArray(body.messages)
-    ? body.messages
-    : Array.isArray(body.input)
-      ? body.input
-      : typeof body.input === 'string'
-        ? [{ role: 'user', content: body.input }]
-        : null
+  const rawMessages = observerMessages
+    ? observerMessages
+    : body
+      ? Array.isArray(body.messages)
+        ? body.messages
+        : Array.isArray(body.input)
+          ? body.input
+          : typeof body.input === 'string'
+            ? [{ role: 'user', content: body.input }]
+            : null
+      : null
 
   const normalized: NormalizedMessage[] = []
   let recognized = false
@@ -499,8 +532,8 @@ export function normalizeConversation(
     for (const item of rawMessages) {
       const msg = normalizeWireMessage(item, 'request')
       if (!msg) continue
-      if (msg.role === 'system' && !systemPrompt && msg.text) {
-        systemPrompt = msg.text
+      if (msg.role === 'system' && msg.text) {
+        if (!systemPrompt) systemPrompt = msg.text
         continue
       }
       normalized.push(msg)
@@ -513,12 +546,15 @@ export function normalizeConversation(
     normalized.push(respMsg)
   }
 
-  const tools = extractTools(body.tools)
+  const tools = body ? extractTools(body.tools) : []
 
   return {
     recognized,
     truncated,
     previewRecovered,
+    systemTruncated: Boolean(truncated && !observerSystem),
+    messagesTruncated: Boolean(truncated && !observerMessages),
+    toolsTruncated: truncated,
     systemPrompt,
     messages: normalized,
     tools,

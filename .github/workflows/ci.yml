@@ -82,6 +82,7 @@ jobs:
       - name: Verify Hermes plugin Desktop UI bundle
         run: |
           npm ci
+          npm test
           npm run typecheck
           npm run build
           git diff --exit-code ../plugin/desktop/plugin.js
