@@ -29,30 +29,39 @@ def _read_config(ctx: Any) -> dict[str, Any]:
 def register(ctx: Any) -> None:
     """Register observer hooks and start the background SQLite recorder."""
     global _recorder
+    log_path = _storage.configure_plugin_logging()
     if _recorder is not None:
         try:
             _recorder.close(timeout=1.0)
         except Exception:
             logger.debug("failed to close previous recorder on re-register", exc_info=True)
 
-    cfg = _read_config(ctx)
-    _recorder = _rec.Recorder(
-        _storage.connect_plugin_db,
-        config=cfg,
-        config_refresh=lambda: _read_config(ctx),
-    )
-    _recorder.start()
+    try:
+        cfg = _read_config(ctx)
+        _recorder = _rec.Recorder(
+            _storage.connect_plugin_db,
+            config=cfg,
+            config_refresh=lambda: _read_config(ctx),
+        )
+        _recorder.start()
 
-    ctx.register_hook("pre_api_request", _recorder.on_pre_api_request)
-    ctx.register_hook("post_api_request", _recorder.on_post_api_request)
-    ctx.register_hook("api_request_error", _recorder.on_api_request_error)
-    ctx.register_hook("pre_auxiliary_call", _recorder.on_pre_auxiliary_call)
-    ctx.register_hook("post_auxiliary_call", _recorder.on_post_auxiliary_call)
+        ctx.register_hook("pre_api_request", _recorder.on_pre_api_request)
+        ctx.register_hook("post_api_request", _recorder.on_post_api_request)
+        ctx.register_hook("api_request_error", _recorder.on_api_request_error)
+        ctx.register_hook("pre_auxiliary_call", _recorder.on_pre_auxiliary_call)
+        ctx.register_hook("post_auxiliary_call", _recorder.on_post_auxiliary_call)
 
-    logger.info(
-        "%s recording (retention=%dd, max_rows=%d, aux=%s)",
-        _storage.PLUGIN_ID,
-        cfg["retention_days"],
-        cfg["max_rows"],
-        cfg["record_auxiliary"],
-    )
+        paths = _storage.resolve_plugin_paths()
+        logger.info(
+            "%s registered hooks (retention=%dd, max_rows=%d, aux=%s, db=%s, log=%s)",
+            _storage.PLUGIN_ID,
+            cfg["retention_days"],
+            cfg["max_rows"],
+            cfg["record_auxiliary"],
+            paths.get("db_path") or "custom",
+            str(log_path or ""),
+        )
+    except Exception as exc:
+        _storage.record_last_error(f"register: {exc}")
+        logger.exception("%s failed during register()", _storage.PLUGIN_ID)
+        raise

@@ -20,11 +20,18 @@ export interface NormalizedMessage {
   source: 'request' | 'response'
 }
 
+export interface NormalizedTool {
+  name: string
+  description?: string
+  parameters?: unknown
+}
+
 export interface NormalizedConversation {
   recognized: boolean
   truncated: boolean
   systemPrompt: string | null
   messages: NormalizedMessage[]
+  tools: NormalizedTool[]
   toolCount: number
 }
 
@@ -217,6 +224,28 @@ function extractResponseMessage(responseJson: unknown): NormalizedMessage | null
   return null
 }
 
+function extractTools(rawTools: unknown): NormalizedTool[] {
+  if (!Array.isArray(rawTools)) return []
+  const out: NormalizedTool[] = []
+  for (const item of rawTools) {
+    if (!isRecord(item)) continue
+    if (isRecord(item.function)) {
+      const fn = item.function
+      out.push({
+        name: typeof fn.name === 'string' && fn.name ? fn.name : 'tool',
+        description: typeof fn.description === 'string' ? fn.description : undefined,
+        parameters: fn.parameters
+      })
+      continue
+    }
+    const name = typeof item.name === 'string' && item.name ? item.name : typeof item.type === 'string' ? item.type : 'tool'
+    const description = typeof item.description === 'string' ? item.description : undefined
+    const parameters = item.input_schema ?? item.parameters
+    out.push({ name, description, parameters })
+  }
+  return out
+}
+
 export function normalizeConversation(
   requestJson: unknown,
   responseJson: unknown
@@ -229,6 +258,7 @@ export function normalizeConversation(
       truncated,
       systemPrompt: null,
       messages: respMsg ? [respMsg] : [],
+      tools: [],
       toolCount: 0
     }
   }
@@ -272,13 +302,14 @@ export function normalizeConversation(
     normalized.push(respMsg)
   }
 
-  const toolCount = Array.isArray(body.tools) ? body.tools.length : 0
+  const tools = extractTools(body.tools)
 
   return {
     recognized,
     truncated,
     systemPrompt,
     messages: normalized,
-    toolCount
+    tools,
+    toolCount: tools.length
   }
 }

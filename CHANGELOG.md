@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Hermes Agent plugin (`integrations/hermes/`)** - Native `llm-interceptor` plugin for Hermes Agent (`v0.1.0`) recording observer hook payloads (`pre_api_request`, `post_api_request`, `api_request_error`, optional `pre/post_auxiliary_call`) to a plugin-owned SQLite WAL database, serving FastAPI inspection endpoints (`/health`, `/sessions`, `/requests`, `/requests/{id}`, `/stats`, `/data`), and bundling a native `@hermes/plugin-sdk` three-column Desktop UI + 24h statusbar chip (#99)
+- **Hermes Agent plugin (`integrations/hermes/`)** - Native `llm-interceptor` plugin for Hermes Agent (`v0.1.0`) recording observer hook payloads (`pre_api_request`, `post_api_request`, `api_request_error`, optional `pre/post_auxiliary_call`) to a plugin-owned SQLite WAL database, serving FastAPI inspection endpoints (`/health`, `/diagnostics`, `/sessions`, `/requests`, `/requests/{id}`, `/stats`, `/data`), rotating `plugin.log` + persisted hook-invocation counters, and bundling a native `@hermes/plugin-sdk` three-column Desktop UI + 24h statusbar chip (#99)
+
+### Fixed
+
+- **Hermes Desktop plugin UI layout & scrolling** - Replaced uncompiled Tailwind arbitrary grid/utility classes with explicit inline flex/scroll styles across the three-column layout (collapsible Sessions and Requests panes, independent vertical scrolling, auto-selecting the newest request per session), split `System` and `Tools` into dedicated detail tabs matching `lli` Web UI (`Chat`, `System`, `Tools`, `Usage`, `Raw JSON`), and added an in-UI Diagnostics panel for `plugin.log` and runtime path inspection
 
 ## [2.10.0] - 2026-09-07
 

@@ -160,6 +160,8 @@ class Recorder:
         self._dropped_rows = 0
         self._reported_dropped_pending = 0
         self._reported_dropped_rows = 0
+        self._hook_counts: dict[str, int] = dict.fromkeys(storage.HOOK_NAMES, 0)
+        self._reported_hook_counts: dict[str, int] = dict.fromkeys(storage.HOOK_NAMES, 0)
         self._rows_since_prune = 0
         self._last_prune = 0.0
         self._last_recorded_at = 0.0
@@ -169,54 +171,74 @@ class Recorder:
         self._thread: threading.Thread | None = None
         self._atexit_cb: Callable[[], None] | None = None
 
+    def _bump_hook(self, hook_name: str) -> None:
+        with self._plock:
+            self._hook_counts[hook_name] = self._hook_counts.get(hook_name, 0) + 1
+
+    def _buffer_pre_request(self, kwargs: dict[str, Any]) -> None:
+        rid = kwargs.get("api_request_id")
+        if not rid:
+            return
+        retry = int(kwargs.get("retry_count") or 0)
+        key = f"{rid}:{retry}"
+        snap = {field: kwargs.get(field) for field in self.PRE_FIELDS}
+        with self._plock:
+            if key in self._pending:
+                return
+            if len(self._pending) >= PENDING_MAX_SIZE:
+                oldest_key = next(iter(self._pending))
+                self._pending.pop(oldest_key, None)
+                self._dropped_pending += 1
+            self._pending[key] = snap
+
     # ---- Hook callbacks (zero I/O, fail-open) ----
 
     def on_pre_api_request(self, **kwargs: Any) -> None:
         """Buffer pre-request snapshot keyed by (api_request_id, retry_count)."""
         try:
-            rid = kwargs.get("api_request_id")
-            if not rid:
-                return
-            retry = int(kwargs.get("retry_count") or 0)
-            key = f"{rid}:{retry}"
-            snap = {field: kwargs.get(field) for field in self.PRE_FIELDS}
-            with self._plock:
-                if key in self._pending:
-                    return
-                if len(self._pending) >= PENDING_MAX_SIZE:
-                    oldest_key = next(iter(self._pending))
-                    self._pending.pop(oldest_key, None)
-                    self._dropped_pending += 1
-                self._pending[key] = snap
-        except Exception:
+            self._bump_hook("pre_api_request")
+            self._buffer_pre_request(kwargs)
+        except Exception as exc:
+            storage.record_last_error(f"on_pre_api_request: {exc}")
             logger.debug("on_pre_api_request failed", exc_info=True)
 
     def on_post_api_request(self, **kwargs: Any) -> None:
         """Record a successful main-loop LLM API request."""
         try:
+            self._bump_hook("post_api_request")
             self._finish(kwargs, status="ok", auxiliary=False)
-        except Exception:
+        except Exception as exc:
+            storage.record_last_error(f"on_post_api_request: {exc}")
             logger.debug("on_post_api_request failed", exc_info=True)
 
     def on_api_request_error(self, **kwargs: Any) -> None:
         """Record a failed main-loop LLM API attempt."""
         try:
+            self._bump_hook("api_request_error")
             self._finish(kwargs, status="error", auxiliary=False)
-        except Exception:
+        except Exception as exc:
+            storage.record_last_error(f"on_api_request_error: {exc}")
             logger.debug("on_api_request_error failed", exc_info=True)
 
     def on_pre_auxiliary_call(self, **kwargs: Any) -> None:
         """Buffer pre-request snapshot for an auxiliary LLM call."""
-        if not self._cfg.get("record_auxiliary"):
-            return
-        self.on_pre_api_request(**kwargs)
+        try:
+            self._bump_hook("pre_auxiliary_call")
+            if not self._cfg.get("record_auxiliary"):
+                return
+            self._buffer_pre_request(kwargs)
+        except Exception as exc:
+            storage.record_last_error(f"on_pre_auxiliary_call: {exc}")
+            logger.debug("on_pre_auxiliary_call failed", exc_info=True)
 
     def on_post_auxiliary_call(self, **kwargs: Any) -> None:
         """Record a completed auxiliary LLM call when enabled."""
         try:
+            self._bump_hook("post_auxiliary_call")
             err = kwargs.get("error") or kwargs.get("error_type")
             self._finish(kwargs, status="error" if err else "ok", auxiliary=True)
-        except Exception:
+        except Exception as exc:
+            storage.record_last_error(f"on_post_auxiliary_call: {exc}")
             logger.debug("on_post_auxiliary_call failed", exc_info=True)
 
     def _pop_pending(self, rid_str: str, retry_count: int) -> dict[str, Any]:
@@ -379,7 +401,8 @@ class Recorder:
                         {"count": len(batch), "session_ids": session_ids},
                     )
                     self._maybe_prune(conn)
-                except Exception:
+                except Exception as exc:
+                    storage.record_last_error(f"writer flush: {exc}")
                     logger.warning(
                         "%s writer flush failed; re-queuing", storage.PLUGIN_ID, exc_info=True
                     )
@@ -395,14 +418,17 @@ class Recorder:
                             break
                         self._cv.wait(timeout=0.2)
 
-            if self._unflushed_drop_deltas() != (0, 0):
+            if self._unflushed_drop_deltas() != (0, 0) or any(
+                v > 0 for v in self._unflushed_hook_deltas().values()
+            ):
                 try:
                     if conn is None:
                         conn = self._connect()
                         storage.ensure_schema(conn)
-                    self._flush_drop_deltas(conn)
-                except Exception:
-                    logger.debug("failed to persist final drop counters", exc_info=True)
+                    self._flush_meta_deltas(conn)
+                except Exception as exc:
+                    storage.record_last_error(f"final meta flush: {exc}")
+                    logger.debug("failed to persist final counters", exc_info=True)
         finally:
             if conn is not None:
                 try:
@@ -417,14 +443,25 @@ class Recorder:
             dr = max(0, self._dropped_rows - self._reported_dropped_rows)
         return dp, dr
 
-    def _flush_drop_deltas(self, conn: sqlite3.Connection) -> None:
+    def _unflushed_hook_deltas(self) -> dict[str, int]:
+        with self._plock:
+            return {
+                name: max(0, count - self._reported_hook_counts.get(name, 0))
+                for name, count in self._hook_counts.items()
+            }
+
+    def _flush_meta_deltas(self, conn: sqlite3.Connection) -> None:
         dp, dr = self._unflushed_drop_deltas()
-        if dp == 0 and dr == 0:
+        hook_deltas = self._unflushed_hook_deltas()
+        if dp == 0 and dr == 0 and not any(v > 0 for v in hook_deltas.values()):
             return
         with conn:
             storage.add_drop_counts(conn, dp, dr)
+            storage.add_hook_counts(conn, hook_deltas)
         self._reported_dropped_pending += dp
         self._reported_dropped_rows += dr
+        for name, delta in hook_deltas.items():
+            self._reported_hook_counts[name] = self._reported_hook_counts.get(name, 0) + delta
 
     def _serialize_row(self, row: storage.RequestRecord, now: float) -> dict[str, Any]:
         ts = float(row.recorded_at) if row.recorded_at is not None else now
@@ -470,13 +507,19 @@ class Recorder:
         now = time.time()
         payload = [self._serialize_row(row, now) for row in batch]
         dp, dr = self._unflushed_drop_deltas()
+        hook_deltas = self._unflushed_hook_deltas()
         with conn:
             conn.executemany(storage.UPSERT_SQL, payload)
             if dp > 0 or dr > 0:
                 storage.add_drop_counts(conn, dp, dr)
+            if any(v > 0 for v in hook_deltas.values()):
+                storage.add_hook_counts(conn, hook_deltas)
         self._reported_dropped_pending += dp
         self._reported_dropped_rows += dr
+        for name, delta in hook_deltas.items():
+            self._reported_hook_counts[name] = self._reported_hook_counts.get(name, 0) + delta
         self._last_recorded_at = max(float(p["recorded_at"]) for p in payload)
+        logger.info("flushed %d request row(s) to SQLite", len(batch))
 
     def _maybe_prune(self, conn: sqlite3.Connection) -> None:
         now = time.time()
@@ -515,10 +558,11 @@ class Recorder:
         return deleted
 
     def stats(self) -> dict[str, Any]:
-        """Return persisted + pending drop counters and current row count."""
+        """Return persisted + pending drop counters, hook counts, and current row count."""
         rows = 0
         db_dp = 0
         db_dr = 0
+        db_hooks: dict[str, int] = dict.fromkeys(storage.HOOK_NAMES, 0)
         last_recorded = self._last_recorded_at
         try:
             conn = self._connect()
@@ -529,14 +573,21 @@ class Recorder:
                     if row[1] is not None:
                         last_recorded = float(row[1])
                 db_dp, db_dr = storage.read_drop_counts(conn)
+                db_hooks = storage.read_hook_counts(conn)
             finally:
                 conn.close()
         except Exception:
             logger.debug("stats query failed", exc_info=True)
         unflushed_dp, unflushed_dr = self._unflushed_drop_deltas()
+        unflushed_hooks = self._unflushed_hook_deltas()
+        hook_counts = {
+            name: db_hooks.get(name, 0) + unflushed_hooks.get(name, 0)
+            for name in storage.HOOK_NAMES
+        }
         return {
             "dropped_pending": db_dp + unflushed_dp,
             "dropped_rows": db_dr + unflushed_dr,
             "rows": rows,
             "last_recorded_at": last_recorded or None,
+            "hook_counts": hook_counts,
         }

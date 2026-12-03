@@ -26,19 +26,26 @@ function JsonNode({ name, value, depth = 0 }: JsonNodeProps) {
         : value === null
           ? 'null'
           : String(value)
-    const colorClass =
+    const color =
       typeof value === 'string'
-        ? 'text-emerald-600 dark:text-emerald-300'
+        ? '#10b981'
         : typeof value === 'number'
-          ? 'text-sky-600 dark:text-sky-300'
+          ? '#0ea5e9'
           : typeof value === 'boolean'
-            ? 'text-amber-600 dark:text-amber-300'
-            : 'text-(--ui-text-tertiary)'
+            ? '#f59e0b'
+            : 'var(--ui-text-tertiary)'
 
     return (
-      <div className="pl-3 font-mono text-[0.6875rem] leading-5">
-        {name !== undefined && <span className="text-(--ui-text-secondary)">"{name}": </span>}
-        <span className={`break-all ${colorClass}`}>{formatted}</span>
+      <div
+        style={{
+          paddingLeft: 12,
+          fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+          fontSize: 11,
+          lineHeight: '20px'
+        }}
+      >
+        {name !== undefined && <span style={{ color: 'var(--ui-text-secondary)' }}>"{name}": </span>}
+        <span style={{ overflowWrap: 'anywhere', color }}>{formatted}</span>
       </div>
     )
   }
@@ -47,26 +54,42 @@ function JsonNode({ name, value, depth = 0 }: JsonNodeProps) {
   const closeBracket = isArray ? ']' : '}'
 
   return (
-    <div className="pl-3 font-mono text-[0.6875rem] leading-5">
+    <div
+      style={{
+        paddingLeft: 12,
+        fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+        fontSize: 11,
+        lineHeight: '20px'
+      }}
+    >
       <button
         type="button"
-        className="inline-flex items-center gap-1 text-left hover:underline"
         onClick={() => setOpen(prev => !prev)}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 4,
+          background: 'none',
+          border: 'none',
+          padding: 0,
+          cursor: 'pointer',
+          textAlign: 'left'
+        }}
       >
-        <span className="text-(--ui-text-tertiary)">{open ? '▾' : '▸'}</span>
-        {name !== undefined && <span className="text-(--ui-text-secondary)">"{name}": </span>}
-        <span className="text-(--ui-text-tertiary)">
+        <span style={{ color: 'var(--ui-text-tertiary)' }}>{open ? '▾' : '▸'}</span>
+        {name !== undefined && <span style={{ color: 'var(--ui-text-secondary)' }}>"{name}": </span>}
+        <span style={{ color: 'var(--ui-text-tertiary)' }}>
           {open
             ? openBracket
             : `${openBracket} ${entries.length} ${isArray ? 'items' : 'keys'} ${closeBracket}`}
         </span>
       </button>
       {open && (
-        <div className="border-l border-(--ui-stroke-secondary) pl-2">
+        <div style={{ borderLeft: '1px solid var(--ui-stroke-secondary)', paddingLeft: 8 }}>
           {entries.map(([k, v]) => (
             <JsonNode key={k} name={isArray ? undefined : k} value={v} depth={depth + 1} />
           ))}
-          <div className="pl-3 text-(--ui-text-tertiary)">{closeBracket}</div>
+          <div style={{ paddingLeft: 12, color: 'var(--ui-text-tertiary)' }}>{closeBracket}</div>
         </div>
       )}
     </div>
@@ -80,17 +103,34 @@ function JsonSection({ title, data }: { title: string; data: unknown }) {
     typeof data === 'object' && data !== null ? Object.keys(data as Record<string, unknown>).length : 0
 
   return (
-    <div className="rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-secondary) p-2.5">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <span className="text-xs font-semibold text-(--ui-text-primary)">{title}</span>
+    <div
+      style={{
+        borderRadius: 6,
+        border: '1px solid var(--ui-stroke-secondary)',
+        backgroundColor: 'var(--ui-bg-secondary)',
+        padding: 10
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          marginBottom: 8
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ui-text-primary)' }}>
+            {title}
+          </span>
           <Badge variant="muted" size="xs">
             {keyCount} keys
           </Badge>
         </div>
         <CopyButton text={raw} label="Copy JSON" showLabel appearance="inline" />
       </div>
-      <div className="overflow-x-auto">
+      <div className="lli-scroll" style={{ overflowX: 'auto' }}>
         <JsonNode value={data} depth={0} />
       </div>
     </div>
@@ -106,7 +146,7 @@ interface JsonViewProps {
 
 export function JsonView({ requestJson, responseJson, usageJson, errorJson }: JsonViewProps) {
   return (
-    <div className="flex flex-col gap-3">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <JsonSection title="Error" data={errorJson} />
       <JsonSection title="Request" data={requestJson} />
       <JsonSection title="Response" data={responseJson} />

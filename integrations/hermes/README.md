@@ -7,19 +7,25 @@ Native observability plugin for [Hermes Agent](https://github.com/NousResearch/h
 - **Zero-proxy capture**: Records every turn LLM request/response/error attempt across Desktop, Telegram/Discord gateway, cron, and CLI sessions using Hermes Observer Hooks (`pre_api_request`, `post_api_request`, `api_request_error`, plus optional `pre_auxiliary_call` / `post_auxiliary_call`).
 - **Retry-preserving storage**: Keys attempts by `(api_request_id, retry_count)` so failed retries are preserved alongside the eventual successful attempt.
 - **Non-blocking SQLite storage**: Hook callbacks perform zero I/O (in-memory pending buffer + bounded deque drained by a background writer thread with WAL mode, instant `atexit`/close flush, retry re-queueing, and automatic pruning).
-- **FastAPI backend**: Exposes `/api/plugins/llm-interceptor/{health,sessions,requests,requests/{id},stats,data}`.
-- **Native Desktop UI**: Three-column layout (Sessions → Requests → Chat / Raw JSON / Usage + TTFT) + 24h status bar token chip + live event invalidation (`plugin.llm-interceptor.*`) with polling fallback across all views.
+- **FastAPI backend**: Exposes `/api/plugins/llm-interceptor/{health,diagnostics,sessions,requests,requests/{id},stats,data}` plus rotating `plugin.log` diagnostics (`pid`, `db_path`, `log_path`, `hook_counts`, `last_error`).
+- **Native Desktop UI**: Three-column horizontal layout with collapsible panes (Sessions → Requests → Chat / System / Tools / Usage / Raw JSON) + in-UI Diagnostics panel + 24h status bar token chip + live event invalidation (`plugin.llm-interceptor.*`).
 
 ## Installation
 
 ### Remote install (Hermes CLI)
 
 ```bash
-hermes plugins install chouzz/llm-interceptor#integrations/hermes/plugin
-hermes plugins enable llm-interceptor
+hermes plugins install chouzz/llm-interceptor#integrations/hermes/plugin --enable
 ```
 
-Then open Hermes Desktop → **Capabilities → Plugins** and enable **LLM Interceptor** (disabled by default via `defaultEnabled: false`).
+If already installed previously, upgrade in place or reinstall cleanly via:
+
+```bash
+hermes plugins install chouzz/llm-interceptor#integrations/hermes/plugin --enable
+hermes gateway restart
+```
+
+Then open Hermes Desktop → **Plugins** (or Sidebar → **LLM Interceptor**) to verify **LLM Interceptor** is enabled (`defaultEnabled: false`). Use the **Diag** button in the Sessions header to inspect resolved Windows/Linux SQLite/log paths, hook fire counts, and recent `plugin.log` lines.
 
 ### Local development (symlink)
 

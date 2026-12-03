@@ -1,33 +1,46 @@
-import { useState } from 'react'
-import { Badge, Button, cn } from '@hermes/plugin-sdk'
+import { useState, type CSSProperties } from 'react'
+import { Badge, Button, EmptyState } from '@hermes/plugin-sdk'
 
-import { normalizeConversation, type NormalizedMessage } from '../normalize'
+import type { NormalizedConversation, NormalizedMessage } from '../normalize'
 
 const COLLAPSE_THRESHOLD = 2000
 
 interface MessageViewProps {
+  conversation: NormalizedConversation
   requestJson: unknown
   responseJson: unknown
 }
 
-function CollapsibleText({ text, className }: { text: string; className?: string }) {
+function CollapsibleText({ text, mono, style }: { text: string; mono?: boolean; style?: CSSProperties }) {
   const [expanded, setExpanded] = useState(false)
   const needsFold = text.length > COLLAPSE_THRESHOLD
   const shown = needsFold && !expanded ? `${text.slice(0, COLLAPSE_THRESHOLD)}...` : text
 
   return (
     <div>
-      <div className={cn('text-xs leading-relaxed break-words whitespace-pre-wrap', className)}>
+      <div
+        style={{
+          fontSize: mono ? 11 : 12,
+          lineHeight: 1.55,
+          overflowWrap: 'anywhere',
+          whiteSpace: 'pre-wrap',
+          fontFamily: mono
+            ? 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)'
+            : undefined,
+          color: 'var(--ui-text-primary)',
+          ...style
+        }}
+      >
         {shown}
       </div>
       {needsFold && (
         <Button
           variant="ghost"
           size="xs"
-          className="mt-1 h-5 px-1.5 text-[0.6875rem]"
+          style={{ marginTop: 4, height: 22, padding: '0 6px', fontSize: 11 }}
           onClick={() => setExpanded(prev => !prev)}
         >
-          {expanded ? 'Collapse' : `Show all (${text.length} chars)`}
+          {expanded ? 'Collapse' : `Show all (${text.length.toLocaleString()} chars)`}
         </Button>
       )}
     </div>
@@ -38,22 +51,53 @@ function MessageCard({ msg }: { msg: NormalizedMessage }) {
   const [openToolArgs, setOpenToolArgs] = useState<Record<number, boolean>>({})
   const [openThinking, setOpenThinking] = useState(false)
 
-  const roleStyle =
+  const cardStyle: CSSProperties =
     msg.role === 'user'
-      ? 'ml-6 border-(--ui-accent)/35 bg-(--ui-accent)/8'
+      ? {
+          marginLeft: 24,
+          borderRadius: 6,
+          border: '1px solid var(--ui-accent)',
+          backgroundColor: 'var(--ui-bg-quaternary, rgba(59, 130, 246, 0.08))',
+          padding: 10
+        }
       : msg.role === 'tool'
-        ? 'border-(--ui-stroke-secondary) bg-(--ui-bg-quaternary)/50'
-        : 'mr-6 border-(--ui-stroke-secondary) bg-(--ui-bg-secondary)'
+        ? {
+            borderRadius: 6,
+            border: '1px solid var(--ui-stroke-secondary)',
+            backgroundColor: 'var(--ui-bg-quaternary, rgba(128, 128, 128, 0.06))',
+            padding: 10
+          }
+        : {
+            marginRight: 24,
+            borderRadius: 6,
+            border: '1px solid var(--ui-stroke-secondary)',
+            backgroundColor: 'var(--ui-bg-secondary)',
+            padding: 10
+          }
 
   return (
-    <div className={cn('rounded-md border p-2.5', roleStyle)}>
-      <div className="mb-1.5 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+    <div style={cardStyle}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          marginBottom: 6
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <Badge variant={msg.role === 'user' ? 'default' : 'muted'} size="xs">
             {msg.role}
           </Badge>
           {msg.toolCallId && (
-            <span className="font-mono text-[0.65rem] text-(--ui-text-tertiary)">
+            <span
+              style={{
+                fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+                fontSize: 10,
+                color: 'var(--ui-text-tertiary)'
+              }}
+            >
               {msg.toolCallId}
             </span>
           )}
@@ -66,47 +110,107 @@ function MessageCard({ msg }: { msg: NormalizedMessage }) {
       </div>
 
       {msg.thinking && (
-        <div className="mb-2 rounded border border-(--ui-stroke-secondary) bg-(--ui-bg-quaternary)/40 px-2 py-1.5">
+        <div
+          style={{
+            marginBottom: 8,
+            borderRadius: 4,
+            border: '1px solid var(--ui-stroke-secondary)',
+            backgroundColor: 'var(--ui-bg-quaternary, rgba(128, 128, 128, 0.06))',
+            padding: '6px 8px'
+          }}
+        >
           <button
             type="button"
-            className="text-[0.6875rem] font-medium text-(--ui-text-tertiary) hover:text-(--ui-text-primary)"
             onClick={() => setOpenThinking(prev => !prev)}
+            style={{
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              cursor: 'pointer',
+              fontSize: 11,
+              fontWeight: 500,
+              color: 'var(--ui-text-tertiary)'
+            }}
           >
-            {openThinking ? '▾ Thinking' : `▸ Thinking (${msg.thinking.length} chars)`}
+            {openThinking
+              ? '▾ Thinking'
+              : `▸ Thinking (${msg.thinking.length.toLocaleString()} chars)`}
           </button>
           {openThinking && (
-            <CollapsibleText text={msg.thinking} className="mt-1 text-(--ui-text-secondary)" />
+            <CollapsibleText
+              text={msg.thinking}
+              style={{ marginTop: 6, color: 'var(--ui-text-secondary)' }}
+            />
           )}
         </div>
       )}
 
-      {msg.text && <CollapsibleText text={msg.text} className="text-(--ui-text-primary)" />}
+      {msg.text && <CollapsibleText text={msg.text} />}
 
       {msg.toolCalls && msg.toolCalls.length > 0 && (
-        <div className="mt-2 flex flex-col gap-1.5">
+        <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
           {msg.toolCalls.map((tc, idx) => {
             const isOpen = Boolean(openToolArgs[idx])
             return (
               <div
                 key={`${tc.name}-${idx}`}
-                className="rounded border border-(--ui-stroke-secondary) bg-(--ui-bg-quaternary)/40 px-2 py-1.5"
+                style={{
+                  borderRadius: 4,
+                  border: '1px solid var(--ui-stroke-secondary)',
+                  backgroundColor: 'var(--ui-bg-quaternary, rgba(128, 128, 128, 0.06))',
+                  padding: '6px 8px'
+                }}
               >
                 <button
                   type="button"
-                  className="flex w-full items-center justify-between text-left text-xs font-medium text-(--ui-text-primary)"
                   onClick={() => setOpenToolArgs(prev => ({ ...prev, [idx]: !prev[idx] }))}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    width: '100%',
+                    background: 'none',
+                    border: 'none',
+                    padding: 0,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    fontSize: 12,
+                    fontWeight: 500,
+                    color: 'var(--ui-text-primary)'
+                  }}
                 >
-                  <span className="font-mono">
+                  <span
+                    style={{
+                      fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)'
+                    }}
+                  >
                     {isOpen ? '▾' : '▸'} {tc.name}
                   </span>
                   {tc.id && (
-                    <span className="font-mono text-[0.65rem] text-(--ui-text-tertiary)">
+                    <span
+                      style={{
+                        fontFamily:
+                          'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+                        fontSize: 10,
+                        color: 'var(--ui-text-tertiary)'
+                      }}
+                    >
                       {tc.id}
                     </span>
                   )}
                 </button>
                 {isOpen && (
-                  <pre className="mt-1.5 overflow-x-auto font-mono text-[0.6875rem] text-(--ui-text-secondary)">
+                  <pre
+                    className="lli-scroll"
+                    style={{
+                      margin: '6px 0 0 0',
+                      overflowX: 'auto',
+                      fontFamily:
+                        'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+                      fontSize: 11,
+                      color: 'var(--ui-text-secondary)'
+                    }}
+                  >
                     {typeof tc.args === 'string' ? tc.args : JSON.stringify(tc.args, null, 2)}
                   </pre>
                 )}
@@ -117,19 +221,41 @@ function MessageCard({ msg }: { msg: NormalizedMessage }) {
       )}
 
       {msg.toolResults && msg.toolResults.length > 0 && (
-        <div className="mt-2 flex flex-col gap-1.5">
+        <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
           {msg.toolResults.map((tr, idx) => (
             <div
               key={`${tr.toolUseId ?? 'res'}-${idx}`}
-              className="rounded border border-(--ui-stroke-secondary) bg-(--ui-bg-quaternary)/30 px-2 py-1.5"
+              style={{
+                borderRadius: 4,
+                border: '1px solid var(--ui-stroke-secondary)',
+                backgroundColor: 'var(--ui-bg-quaternary, rgba(128, 128, 128, 0.05))',
+                padding: '6px 8px'
+              }}
             >
-              <div className="mb-1 flex items-center gap-1.5 text-[0.6875rem] text-(--ui-text-tertiary)">
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  marginBottom: 4,
+                  fontSize: 11,
+                  color: 'var(--ui-text-tertiary)'
+                }}
+              >
                 <Badge variant={tr.isError ? 'destructive' : 'outline'} size="xs">
                   tool_result
                 </Badge>
-                {tr.toolUseId && <span className="font-mono">{tr.toolUseId}</span>}
+                {tr.toolUseId && (
+                  <span
+                    style={{
+                      fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)'
+                    }}
+                  >
+                    {tr.toolUseId}
+                  </span>
+                )}
               </div>
-              <CollapsibleText text={tr.content} className="font-mono text-[0.6875rem]" />
+              <CollapsibleText text={tr.content} mono />
             </div>
           ))}
         </div>
@@ -138,52 +264,64 @@ function MessageCard({ msg }: { msg: NormalizedMessage }) {
   )
 }
 
-export function MessageView({ requestJson, responseJson }: MessageViewProps) {
-  const [showSystem, setShowSystem] = useState(false)
-  const parsed = normalizeConversation(requestJson, responseJson)
-
+export function MessageView({ conversation, requestJson, responseJson }: MessageViewProps) {
   return (
-    <div className="flex flex-col gap-2.5">
-      {parsed.truncated && (
-        <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-(--ui-text-primary)">
-          Payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Check Raw tab
-          for the truncated preview or increase HERMES_PLUGIN_PAYLOAD_MAX_CHARS in ~/.hermes/.env.
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {conversation.truncated && (
+        <div
+          style={{
+            borderRadius: 6,
+            border: '1px solid rgba(245, 158, 11, 0.45)',
+            backgroundColor: 'rgba(245, 158, 11, 0.1)',
+            padding: '8px 10px',
+            fontSize: 12,
+            color: 'var(--ui-text-primary)'
+          }}
+        >
+          Payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Check Raw
+          JSON tab for the truncated preview or increase HERMES_PLUGIN_PAYLOAD_MAX_CHARS in
+          ~/.hermes/.env.
         </div>
       )}
 
-      {parsed.systemPrompt && (
-        <div className="rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-quaternary)/50 px-3 py-2">
-          <button
-            type="button"
-            className="flex w-full items-center justify-between text-left text-xs font-medium text-(--ui-text-secondary)"
-            onClick={() => setShowSystem(prev => !prev)}
-          >
-            <span>{showSystem ? '▾ System Prompt' : '▸ System Prompt'}</span>
-            <span className="text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)">
-              {parsed.systemPrompt.length} chars · {parsed.toolCount} tools
-            </span>
-          </button>
-          {showSystem && (
-            <CollapsibleText
-              text={parsed.systemPrompt}
-              className="mt-2 text-(--ui-text-primary)"
-            />
-          )}
-        </div>
-      )}
-
-      {!parsed.recognized && (
-        <div className="rounded-md border border-(--ui-stroke-secondary) p-3 text-xs text-(--ui-text-secondary)">
-          <div className="mb-2 font-medium">
-            Unrecognized message payload shape — inspect the Raw tab for full JSON.
+      {!conversation.recognized && (
+        <div
+          style={{
+            borderRadius: 6,
+            border: '1px solid var(--ui-stroke-secondary)',
+            padding: 12,
+            fontSize: 12,
+            color: 'var(--ui-text-secondary)'
+          }}
+        >
+          <div style={{ marginBottom: 8, fontWeight: 500 }}>
+            Unrecognized message payload shape — inspect the Raw JSON tab for full payload.
           </div>
-          <pre className="overflow-x-auto font-mono text-[0.6875rem] text-(--ui-text-tertiary)">
+          <pre
+            className="lli-scroll"
+            style={{
+              margin: 0,
+              overflowX: 'auto',
+              fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+              fontSize: 11,
+              color: 'var(--ui-text-tertiary)'
+            }}
+          >
             {JSON.stringify({ request: requestJson, response: responseJson }, null, 2)}
           </pre>
         </div>
       )}
 
-      {parsed.messages.map((msg, idx) => (
+      {conversation.recognized && conversation.messages.length === 0 && (
+        <div style={{ padding: 16 }}>
+          <EmptyState
+            title="No non-system messages"
+            description="Check the System, Tools, or Raw JSON tabs for request details."
+          />
+        </div>
+      )}
+
+      {conversation.messages.map((msg, idx) => (
         <MessageCard key={idx} msg={msg} />
       ))}
     </div>

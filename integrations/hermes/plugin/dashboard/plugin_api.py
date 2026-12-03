@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import os
 import sqlite3
 import sys
 import time
@@ -34,6 +35,7 @@ def _load_storage() -> Any:
 
 
 _storage = _load_storage()
+_storage.configure_plugin_logging()
 logger = logging.getLogger(_storage.PLUGIN_ID)
 
 router = APIRouter()
@@ -113,7 +115,7 @@ def _row_to_aggregate(row: sqlite3.Row | None) -> dict[str, Any]:
 
 @router.get("/health")
 def get_health() -> dict[str, Any]:
-    """Return plugin health, storage size, row count, and persisted drop counters."""
+    """Return plugin health, paths, hook activity, drop counters, and last error."""
     conn = _connect()
     try:
         row = conn.execute(
@@ -122,16 +124,24 @@ def get_health() -> dict[str, Any]:
         page_count = conn.execute("PRAGMA page_count").fetchone()[0]
         page_size = conn.execute("PRAGMA page_size").fetchone()[0]
         dropped_pending, dropped_rows = _storage.read_drop_counts(conn)
+        hook_counts = _storage.read_hook_counts(conn)
     finally:
         conn.close()
 
+    paths = _storage.resolve_plugin_paths()
     return {
         "ok": True,
         "version": _storage.PLUGIN_VERSION,
+        "pid": os.getpid(),
+        "data_dir": paths["data_dir"],
+        "db_path": paths["db_path"],
+        "log_path": paths["log_path"],
         "rows": int(row["cnt"] or 0) if row else 0,
         "db_bytes": int(page_count or 0) * int(page_size or 0),
         "dropped_pending": dropped_pending,
         "dropped_rows": dropped_rows,
+        "hook_counts": hook_counts,
+        "last_error": _storage.get_last_error(),
         "last_recorded_at": row["last_at"] if row else None,
         "statusbar_chip": _read_statusbar_chip_setting(),
     }
@@ -306,3 +316,14 @@ def delete_data(session_id: str | None = Query(default=None)) -> dict[str, int]:
     if deleted > 0:
         _storage.broadcast_event("data.pruned", {"deleted": deleted})
     return {"deleted": deleted}
+
+
+@router.get("/diagnostics")
+def get_diagnostics(lines: int = Query(default=80, ge=1, le=500)) -> dict[str, Any]:
+    """Return full health snapshot plus the tail of the plugin log file."""
+    health = get_health()
+    log_tail = _storage.read_log_tail(health["log_path"], lines=lines)
+    return {
+        "health": health,
+        "log_tail": log_tail,
+    }
