@@ -3,7 +3,6 @@ import {
   Button,
   EmptyState,
   RowButton,
-  SearchField,
   Select,
   SelectContent,
   SelectItem,
@@ -29,11 +28,9 @@ interface RequestListProps {
   isLoadingMore: boolean
   selectedId: number | null
   statusFilter: 'all' | 'ok' | 'error'
-  searchQuery: string
   collapsed: boolean
   onToggleCollapse: () => void
   onStatusChange: (status: 'all' | 'ok' | 'error') => void
-  onSearchChange: (q: string) => void
   onSelect: (id: number) => void
   onRefresh: () => void
   onLoadMore: () => void
@@ -49,11 +46,9 @@ export function RequestList({
   isLoadingMore,
   selectedId,
   statusFilter,
-  searchQuery,
   collapsed,
   onToggleCollapse,
   onStatusChange,
-  onSearchChange,
   onSelect,
   onRefresh,
   onLoadMore,
@@ -178,17 +173,6 @@ export function RequestList({
             </Badge>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <Button variant="outline" size="xs" onClick={onRefresh}>
-              Refresh
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={isClearing || requests.length === 0}
-              onClick={onClearSession}
-            >
-              Clear
-            </Button>
             <Button
               variant="ghost"
               size="xs"
@@ -201,21 +185,12 @@ export function RequestList({
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <SearchField
-              placeholder="Filter model / id..."
-              value={searchQuery}
-              onChange={onSearchChange}
-              onClear={() => onSearchChange('')}
-              variant="box"
-            />
-          </div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
           <Select
             value={statusFilter}
             onValueChange={val => onStatusChange(val as 'all' | 'ok' | 'error')}
           >
-            <SelectTrigger style={{ height: 28, width: 76, fontSize: 11 }}>
+            <SelectTrigger style={{ height: 26, width: 92, fontSize: 11 }}>
               <SelectValue placeholder="Status" />
             </SelectTrigger>
             <SelectContent>
@@ -224,6 +199,19 @@ export function RequestList({
               <SelectItem value="error">Error</SelectItem>
             </SelectContent>
           </Select>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <Button variant="outline" size="xs" onClick={onRefresh}>
+              Refresh
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={isClearing || requests.length === 0}
+              onClick={onClearSession}
+            >
+              Clear
+            </Button>
+          </div>
         </div>
       </div>
 
