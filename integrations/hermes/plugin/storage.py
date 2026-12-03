@@ -168,6 +168,10 @@ class RequestRecord:
     response: Any = None
     recorded_at: float | None = None
     flush_attempts: int = 0
+    # Transient untruncated observer passthroughs (serialized in background writer thread)
+    system_prompt: Any = None
+    request_messages: Any = None
+    assistant_message: Any = None
 
 
 def record_last_error(message: str) -> None:

@@ -1,5 +1,7 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Badge, CopyButton } from '@hermes/plugin-sdk'
+
+import { recoverTruncatedJson } from '../normalize'
 
 interface JsonNodeProps {
   name?: string
@@ -145,9 +147,32 @@ interface JsonViewProps {
 }
 
 export function JsonView({ requestJson, responseJson, usageJson, errorJson }: JsonViewProps) {
+  const recoveredPreview = useMemo(() => {
+    if (
+      typeof requestJson === 'object' &&
+      requestJson !== null &&
+      !Array.isArray(requestJson)
+    ) {
+      const rec = requestJson as Record<string, unknown>
+      if (rec._truncated === true && typeof rec.preview === 'string') {
+        return recoverTruncatedJson(rec.preview)
+      }
+      if (typeof rec.body === 'object' && rec.body !== null && !Array.isArray(rec.body)) {
+        const body = rec.body as Record<string, unknown>
+        if (body._truncated === true && typeof body.preview === 'string') {
+          return recoverTruncatedJson(body.preview)
+        }
+      }
+    }
+    return null
+  }, [requestJson])
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <JsonSection title="Error" data={errorJson} />
+      {recoveredPreview != null && (
+        <JsonSection title="Request Preview (Parsed Partial JSON)" data={recoveredPreview} />
+      )}
       <JsonSection title="Request" data={requestJson} />
       <JsonSection title="Response" data={responseJson} />
       <JsonSection title="Usage" data={usageJson} />

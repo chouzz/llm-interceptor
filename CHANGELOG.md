@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Hermes Desktop plugin UI layout & scrolling** - Replaced uncompiled Tailwind arbitrary grid/utility classes with explicit inline flex/scroll styles across the three-column layout (collapsible Sessions and Requests panes, independent vertical scrolling, auto-selecting the newest request per session), split `System` and `Tools` into dedicated detail tabs matching `lli` Web UI (`Chat`, `System`, `Tools`, `Usage`, `Raw JSON`), and added an in-UI Diagnostics panel for `plugin.log` and runtime path inspection
+- **Hermes Desktop plugin session titles, search, text selection, and truncated preview recovery** - Enriched `/sessions` with Hermes session titles (falling back to the first captured user message), added title/ID search filtering in `SessionList`, enabled `user-select: text` across all inspection tabs so content can be dragged and copied, recovered partial JSON from Hermes `_truncated.preview` blobs into `System` / `Chat` / `Tools` / `Raw JSON`, and surfaced active `HERMES_PLUGIN_PAYLOAD_MAX_CHARS` in Diagnostics
 
 ## [2.10.0] - 2026-09-07
 

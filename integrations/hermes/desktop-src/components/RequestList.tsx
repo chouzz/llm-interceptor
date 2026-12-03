@@ -62,7 +62,7 @@ export function RequestList({
 }: RequestListProps) {
   if (collapsed) {
     return (
-      <div style={COLLAPSED_PANE_STYLE}>
+      <div className="lli-nosel" style={COLLAPSED_PANE_STYLE}>
         <Button
           variant="ghost"
           size="xs"

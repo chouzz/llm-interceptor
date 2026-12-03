@@ -336,4 +336,97 @@ def test_health_diagnostics_fields_and_diagnostics_route(
     assert diag_resp.status_code == 200
     diag = diag_resp.json()
     assert diag["health"]["rows"] == 1
+    assert diag["health"]["payload_max_chars"]
     assert diag["log_tail"] == ["2026-01-01 INFO second"]
+
+
+def test_session_titles_from_hermes_store_and_truncated_fallback(
+    api_client: tuple[TestClient, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, db_path = api_client
+    _seed_row(
+        db_path,
+        api_request_id="t-1",
+        session_id="sess-hermes-title",
+        request_json=json.dumps({"body": {"messages": [{"role": "user", "content": "ignored"}]}}),
+        recorded_at=300.0,
+    )
+    _seed_row(
+        db_path,
+        api_request_id="t-2",
+        session_id="sess-truncated-user",
+        request_json=json.dumps(
+            {
+                "_truncated": True,
+                "original_type": "dict",
+                "preview": (
+                    '{"method": "POST", "body": {"messages": ['
+                    '{"role": "system", "content": "sys"}, '
+                    '{"role": "user", "content": "Help debug Windows plugin truncation'
+                ),
+            }
+        ),
+        recorded_at=200.0,
+    )
+    _seed_row(
+        db_path,
+        api_request_id="t-3",
+        session_id="sess-normal-user",
+        request_json=json.dumps(
+            {
+                "body": {
+                    "messages": [
+                        {"role": "system", "content": "sys"},
+                        {"role": "user", "content": "Explain Hermes hook architecture"},
+                    ]
+                }
+            }
+        ),
+        recorded_at=100.0,
+    )
+    _seed_row(
+        db_path,
+        api_request_id="t-4",
+        session_id="sess-large-payload",
+        request_json=json.dumps(
+            {
+                "body": {
+                    "system": "A" * 70000,
+                    "messages": [{"role": "user", "content": "Title after 70k system prompt"}],
+                }
+            }
+        ),
+        recorded_at=90.0,
+    )
+    _seed_row(
+        db_path,
+        api_request_id="t-5",
+        session_id="sess-text-block-preview",
+        request_json=json.dumps(
+            {
+                "_truncated": True,
+                "original_type": "dict",
+                "preview": (
+                    '{"method": "POST", "body": {"messages": ['
+                    '{"role": "user", "content": [{"type": "image"}, '
+                    '{"type": "text", "text": "Explain this image block'
+                ),
+            }
+        ),
+        recorded_at=80.0,
+    )
+
+    monkeypatch.setattr(
+        plugin_api,
+        "_read_hermes_session_titles",
+        lambda _ids: {"sess-hermes-title": "Title from Hermes StateDB"},
+    )
+
+    resp = client.get("/api/plugins/llm-interceptor/sessions")
+    assert resp.status_code == 200
+    by_id = {s["session_id"]: s["title"] for s in resp.json()["sessions"]}
+    assert by_id["sess-hermes-title"] == "Title from Hermes StateDB"
+    assert by_id["sess-truncated-user"] == "Help debug Windows plugin truncation"
+    assert by_id["sess-normal-user"] == "Explain Hermes hook architecture"
+    assert by_id["sess-large-payload"] == "Title after 70k system prompt"
+    assert by_id["sess-text-block-preview"] == "Explain this image block"

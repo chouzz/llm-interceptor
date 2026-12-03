@@ -75,7 +75,7 @@ function formatTimeClock(epochSec) {
 }
 
 // components/InspectorPage.tsx
-import { useEffect, useMemo as useMemo3, useState as useState4 } from "react";
+import { useEffect, useMemo as useMemo5, useState as useState5 } from "react";
 import { EmptyState as EmptyState7, GlyphSpinner, host, useQueryClient as useQueryClient2 } from "@hermes/plugin-sdk";
 
 // queries.ts
@@ -178,6 +178,17 @@ var PLUGIN_CSS = `
 }
 .lli-row:hover {
   background-color: var(--chrome-action-hover, rgba(128, 128, 128, 0.08)) !important;
+}
+/* Hermes Desktop sets user-select: none globally; opt plugin content back in */
+.lli-selectable,
+.lli-selectable * {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+}
+.lli-nosel,
+.lli-nosel * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
 }
 `;
 function ensureInspectorStyles() {
@@ -336,7 +347,8 @@ function DiagnosticsView({ onClose }) {
           /* @__PURE__ */ jsx("div", { style: { display: "flex", flexDirection: "column", gap: 6, fontSize: 11 }, children: [
             ["Data Dir", health.data_dir],
             ["SQLite DB", health.db_path],
-            ["Log File", health.log_path]
+            ["Log File", health.log_path],
+            ["Payload Cap", health.payload_max_chars ?? "50000 (default)"]
           ].map(([label, value]) => /* @__PURE__ */ jsxs(
             "div",
             {
@@ -431,7 +443,7 @@ function DiagnosticsView({ onClose }) {
 }
 
 // components/RequestDetail.tsx
-import { useMemo as useMemo2 } from "react";
+import { useMemo as useMemo3 } from "react";
 import {
   Badge as Badge6,
   EmptyState as EmptyState5,
@@ -463,16 +475,191 @@ function safeParseJson(raw) {
     return raw;
   }
 }
+function stripTrailingBrokenEscape(strPrefix) {
+  let backslashes = 0;
+  for (let i = strPrefix.length - 1; i >= 0 && strPrefix[i] === "\\"; i--) {
+    backslashes++;
+  }
+  let out = backslashes % 2 === 1 ? strPrefix.slice(0, -1) : strPrefix;
+  const uMatch = out.match(/\\u[0-9a-fA-F]{0,3}$/);
+  if (uMatch && uMatch.index !== void 0) {
+    let prevBs = 0;
+    for (let i = uMatch.index - 1; i >= 0 && out[i] === "\\"; i--) {
+      prevBs++;
+    }
+    if (prevBs % 2 === 0) {
+      out = out.slice(0, uMatch.index);
+    }
+  }
+  return out;
+}
+function recoverTruncatedJson(preview) {
+  const trimmedStart = preview.trimStart();
+  if (!trimmedStart || trimmedStart[0] !== "{" && trimmedStart[0] !== "[") {
+    return null;
+  }
+  try {
+    return JSON.parse(trimmedStart);
+  } catch {
+  }
+  const stack = [];
+  let i = 0;
+  const n = trimmedStart.length;
+  let inString = false;
+  let escaped = false;
+  let strStart = -1;
+  const markValueDone = (posAfter) => {
+    const top2 = stack[stack.length - 1];
+    if (top2) {
+      top2.stage = "comma_or_end";
+      top2.lastContainerEdge = posAfter;
+    }
+  };
+  while (i < n) {
+    const ch = trimmedStart[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+        i++;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        inString = false;
+        const top2 = stack[stack.length - 1];
+        if (top2 && (top2.stage === "key_or_end" || top2.stage === "key")) {
+          top2.stage = "colon";
+        } else {
+          markValueDone(i + 1);
+        }
+      }
+      i++;
+      continue;
+    }
+    if (ch === " " || ch === "	" || ch === "\n" || ch === "\r") {
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      strStart = i;
+      i++;
+      continue;
+    }
+    if (ch === "{") {
+      stack.push({ kind: "{", stage: "key_or_end", lastContainerEdge: i + 1 });
+      i++;
+      continue;
+    }
+    if (ch === "[") {
+      stack.push({ kind: "[", stage: "value_or_end", lastContainerEdge: i + 1 });
+      i++;
+      continue;
+    }
+    if (ch === "}" || ch === "]") {
+      stack.pop();
+      markValueDone(i + 1);
+      i++;
+      continue;
+    }
+    if (ch === ":") {
+      const top2 = stack[stack.length - 1];
+      if (top2 && top2.kind === "{") {
+        top2.stage = "value";
+      }
+      i++;
+      continue;
+    }
+    if (ch === ",") {
+      const top2 = stack[stack.length - 1];
+      if (top2) {
+        top2.stage = top2.kind === "{" ? "key" : "value";
+        top2.lastContainerEdge = i;
+      }
+      i++;
+      continue;
+    }
+    const primStart = i;
+    while (i < n && !" 	\n\r,]}:{}".includes(trimmedStart[i])) {
+      i++;
+    }
+    if (i < n) {
+      markValueDone(i);
+    } else {
+      const rawPrim = trimmedStart.slice(primStart);
+      const isCompleteNumber = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/.test(rawPrim);
+      const isCompleteKeyword = rawPrim === "true" || rawPrim === "false" || rawPrim === "null";
+      const prefix = trimmedStart.slice(0, primStart);
+      let repaired = isCompleteNumber || isCompleteKeyword ? trimmedStart : `${prefix}null`;
+      for (let sIdx = stack.length - 1; sIdx >= 0; sIdx--) {
+        repaired += stack[sIdx].kind === "{" ? "}" : "]";
+      }
+      try {
+        return JSON.parse(repaired);
+      } catch {
+        return null;
+      }
+    }
+  }
+  let out = trimmedStart;
+  const top = stack[stack.length - 1];
+  if (inString) {
+    if (top && (top.stage === "key_or_end" || top.stage === "key")) {
+      out = trimmedStart.slice(0, Math.min(strStart, top.lastContainerEdge));
+      if (out.endsWith(",")) out = out.slice(0, -1);
+    } else {
+      out = stripTrailingBrokenEscape(trimmedStart) + '"';
+    }
+  } else if (top) {
+    if (top.stage === "colon") {
+      out += ": null";
+    } else if (top.stage === "value") {
+      if (top.kind === "{") {
+        out += "null";
+      } else {
+        out = trimmedStart.slice(0, top.lastContainerEdge);
+      }
+    } else if (top.stage === "key") {
+      out = trimmedStart.slice(0, top.lastContainerEdge);
+    }
+  }
+  for (let sIdx = stack.length - 1; sIdx >= 0; sIdx--) {
+    out += stack[sIdx].kind === "{" ? "}" : "]";
+  }
+  try {
+    return JSON.parse(out);
+  } catch {
+    return null;
+  }
+}
 function extractBody(requestJson) {
-  if (!isRecord(requestJson)) return { body: null, truncated: false };
+  if (!isRecord(requestJson)) return { body: null, truncated: false, previewRecovered: false };
+  const unwrapTruncated = (node) => {
+    if (typeof node.preview === "string") {
+      const recovered = recoverTruncatedJson(node.preview);
+      if (isRecord(recovered)) {
+        if (isRecord(recovered.body)) {
+          return { body: recovered.body, previewRecovered: true };
+        }
+        return { body: recovered, previewRecovered: true };
+      }
+    }
+    return { body: null, previewRecovered: false };
+  };
   if (requestJson._truncated === true) {
-    return { body: null, truncated: true };
+    return { truncated: true, ...unwrapTruncated(requestJson) };
   }
   if (isRecord(requestJson.body)) {
-    const truncated = requestJson.body._truncated === true;
-    return { body: requestJson.body, truncated };
+    if (requestJson.body._truncated === true) {
+      return { truncated: true, ...unwrapTruncated(requestJson.body) };
+    }
+    return { body: requestJson.body, truncated: false, previewRecovered: false };
   }
-  return { body: requestJson, truncated: false };
+  return { body: requestJson, truncated: false, previewRecovered: false };
 }
 function parseContentBlocks(rawContent) {
   if (typeof rawContent === "string") {
@@ -583,6 +770,12 @@ function normalizeWireMessage(raw, source) {
 }
 function extractResponseMessage(responseJson) {
   if (!isRecord(responseJson)) return null;
+  if (isRecord(responseJson._hermes_observer_assistant)) {
+    return normalizeWireMessage(
+      { role: "assistant", ...responseJson._hermes_observer_assistant },
+      "response"
+    );
+  }
   if (isRecord(responseJson.assistant_message)) {
     return normalizeWireMessage({ role: "assistant", ...responseJson.assistant_message }, "response");
   }
@@ -617,27 +810,43 @@ function extractTools(rawTools) {
   return out;
 }
 function normalizeConversation(requestJson, responseJson) {
-  const { body, truncated } = extractBody(requestJson);
-  if (!body) {
+  const { body, truncated, previewRecovered } = extractBody(requestJson);
+  const observer = isRecord(requestJson) && isRecord(requestJson._hermes_observer) ? requestJson._hermes_observer : null;
+  let observerSystem = null;
+  if (observer) {
+    if (typeof observer.system_prompt === "string") {
+      observerSystem = observer.system_prompt;
+    } else if (Array.isArray(observer.system_prompt)) {
+      observerSystem = parseContentBlocks(observer.system_prompt).text || null;
+    }
+  }
+  const observerMessages = observer && Array.isArray(observer.messages) ? observer.messages : null;
+  if (!body && !observerSystem && !observerMessages) {
     const respMsg2 = extractResponseMessage(responseJson);
     return {
       recognized: Boolean(respMsg2),
       truncated,
+      previewRecovered,
+      systemTruncated: truncated,
+      messagesTruncated: truncated,
+      toolsTruncated: truncated,
       systemPrompt: null,
       messages: respMsg2 ? [respMsg2] : [],
       tools: [],
       toolCount: 0
     };
   }
-  let systemPrompt = null;
-  if (typeof body.system === "string") {
-    systemPrompt = body.system;
-  } else if (Array.isArray(body.system)) {
-    systemPrompt = parseContentBlocks(body.system).text || null;
-  } else if (typeof body.instructions === "string") {
-    systemPrompt = body.instructions;
+  let systemPrompt = observerSystem;
+  if (!systemPrompt && body) {
+    if (typeof body.system === "string") {
+      systemPrompt = body.system;
+    } else if (Array.isArray(body.system)) {
+      systemPrompt = parseContentBlocks(body.system).text || null;
+    } else if (typeof body.instructions === "string") {
+      systemPrompt = body.instructions;
+    }
   }
-  const rawMessages = Array.isArray(body.messages) ? body.messages : Array.isArray(body.input) ? body.input : typeof body.input === "string" ? [{ role: "user", content: body.input }] : null;
+  const rawMessages = observerMessages ? observerMessages : body ? Array.isArray(body.messages) ? body.messages : Array.isArray(body.input) ? body.input : typeof body.input === "string" ? [{ role: "user", content: body.input }] : null : null;
   const normalized = [];
   let recognized = false;
   if (rawMessages) {
@@ -645,8 +854,8 @@ function normalizeConversation(requestJson, responseJson) {
     for (const item of rawMessages) {
       const msg = normalizeWireMessage(item, "request");
       if (!msg) continue;
-      if (msg.role === "system" && !systemPrompt && msg.text) {
-        systemPrompt = msg.text;
+      if (msg.role === "system" && msg.text) {
+        if (!systemPrompt) systemPrompt = msg.text;
         continue;
       }
       normalized.push(msg);
@@ -657,10 +866,14 @@ function normalizeConversation(requestJson, responseJson) {
     recognized = true;
     normalized.push(respMsg);
   }
-  const tools = extractTools(body.tools);
+  const tools = body ? extractTools(body.tools) : [];
   return {
     recognized,
     truncated,
+    previewRecovered,
+    systemTruncated: Boolean(truncated && !observerSystem),
+    messagesTruncated: Boolean(truncated && !observerMessages),
+    toolsTruncated: truncated,
     systemPrompt,
     messages: normalized,
     tools,
@@ -669,7 +882,7 @@ function normalizeConversation(requestJson, responseJson) {
 }
 
 // components/JsonView.tsx
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Badge as Badge2, CopyButton as CopyButton2 } from "@hermes/plugin-sdk";
 import { jsx as jsx2, jsxs as jsxs2 } from "react/jsx-runtime";
 function JsonNode({ name, value, depth = 0 }) {
@@ -789,8 +1002,24 @@ function JsonSection({ title, data }) {
   );
 }
 function JsonView({ requestJson, responseJson, usageJson, errorJson }) {
+  const recoveredPreview = useMemo(() => {
+    if (typeof requestJson === "object" && requestJson !== null && !Array.isArray(requestJson)) {
+      const rec = requestJson;
+      if (rec._truncated === true && typeof rec.preview === "string") {
+        return recoverTruncatedJson(rec.preview);
+      }
+      if (typeof rec.body === "object" && rec.body !== null && !Array.isArray(rec.body)) {
+        const body = rec.body;
+        if (body._truncated === true && typeof body.preview === "string") {
+          return recoverTruncatedJson(body.preview);
+        }
+      }
+    }
+    return null;
+  }, [requestJson]);
   return /* @__PURE__ */ jsxs2("div", { style: { display: "flex", flexDirection: "column", gap: 12 }, children: [
     /* @__PURE__ */ jsx2(JsonSection, { title: "Error", data: errorJson }),
+    recoveredPreview != null && /* @__PURE__ */ jsx2(JsonSection, { title: "Request Preview (Parsed Partial JSON)", data: recoveredPreview }),
     /* @__PURE__ */ jsx2(JsonSection, { title: "Request", data: requestJson }),
     /* @__PURE__ */ jsx2(JsonSection, { title: "Response", data: responseJson }),
     /* @__PURE__ */ jsx2(JsonSection, { title: "Usage", data: usageJson })
@@ -1046,7 +1275,7 @@ function MessageCard({ msg }) {
 }
 function MessageView({ conversation, requestJson, responseJson }) {
   return /* @__PURE__ */ jsxs3("div", { style: { display: "flex", flexDirection: "column", gap: 10 }, children: [
-    conversation.truncated && /* @__PURE__ */ jsx3(
+    conversation.messagesTruncated && /* @__PURE__ */ jsx3(
       "div",
       {
         style: {
@@ -1057,7 +1286,7 @@ function MessageView({ conversation, requestJson, responseJson }) {
           fontSize: 12,
           color: "var(--ui-text-primary)"
         },
-        children: "Payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Check Raw JSON tab for the truncated preview or increase HERMES_PLUGIN_PAYLOAD_MAX_CHARS in ~/.hermes/.env."
+        children: conversation.previewRecovered ? "Recovered partial messages from Hermes truncated preview (strings capped at 1,000 chars, total at HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 in ~/.hermes/.env and restart Hermes for full payloads." : "Payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Check Raw JSON tab for the truncated preview or set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 in ~/.hermes/.env."
       }
     ),
     !conversation.recognized && /* @__PURE__ */ jsxs3(
@@ -1103,13 +1332,13 @@ function MessageView({ conversation, requestJson, responseJson }) {
 // components/SystemView.tsx
 import { Badge as Badge4, CopyButton as CopyButton3, EmptyState as EmptyState3 } from "@hermes/plugin-sdk";
 import { jsx as jsx4, jsxs as jsxs4 } from "react/jsx-runtime";
-function SystemView({ systemPrompt, truncated }) {
+function SystemView({ systemPrompt, truncated, previewRecovered }) {
   if (!systemPrompt) {
     return /* @__PURE__ */ jsx4("div", { style: { padding: 24 }, children: /* @__PURE__ */ jsx4(
       EmptyState3,
       {
         title: "No system prompt",
-        description: truncated ? "Request payload was truncated upstream by Hermes before the system prompt could be preserved." : "This request did not include a top-level system or instructions field."
+        description: truncated ? "Request payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS) before any system prompt appeared in preview. Set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 in ~/.hermes/.env and restart Hermes." : "This request did not include a top-level system or instructions field."
       }
     ) });
   }
@@ -1126,7 +1355,7 @@ function SystemView({ systemPrompt, truncated }) {
           fontSize: 12,
           color: "var(--ui-text-primary)"
         },
-        children: "Payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). The text below may be incomplete."
+        children: previewRecovered ? "Recovered partial system prompt from Hermes truncated preview (Hermes caps strings at 1,000 chars and JSON at HERMES_PLUGIN_PAYLOAD_MAX_CHARS, default 50,000). Set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 in ~/.hermes/.env and restart Hermes to capture full prompts." : "Payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). The text below may be incomplete."
       }
     ),
     /* @__PURE__ */ jsxs4(
@@ -1195,13 +1424,13 @@ function SystemView({ systemPrompt, truncated }) {
 }
 
 // components/ToolsView.tsx
-import { useMemo, useState as useState3 } from "react";
+import { useMemo as useMemo2, useState as useState3 } from "react";
 import { Badge as Badge5, Button as Button3, CopyButton as CopyButton4, EmptyState as EmptyState4, SearchField } from "@hermes/plugin-sdk";
 import { jsx as jsx5, jsxs as jsxs5 } from "react/jsx-runtime";
-function ToolsView({ tools, toolCount, truncated }) {
+function ToolsView({ tools, toolCount, truncated, previewRecovered }) {
   const [filter, setFilter] = useState3("");
   const [expandedMap, setExpandedMap] = useState3({});
-  const filtered = useMemo(() => {
+  const filtered = useMemo2(() => {
     const q = filter.trim().toLowerCase();
     if (!q) return tools;
     return tools.filter(
@@ -1212,8 +1441,8 @@ function ToolsView({ tools, toolCount, truncated }) {
     return /* @__PURE__ */ jsx5("div", { style: { padding: 24 }, children: /* @__PURE__ */ jsx5(
       EmptyState4,
       {
-        title: "No tools attached",
-        description: truncated && toolCount > 0 ? `Payload was truncated upstream (${toolCount} tool count recorded in metadata). Check Raw JSON.` : "This LLM request did not declare any function or tool definitions."
+        title: "No tools captured in payload",
+        description: truncated ? previewRecovered ? `Payload was truncated by Hermes at HERMES_PLUGIN_PAYLOAD_MAX_CHARS (${toolCount} tool(s) reported in metadata) before the tools array in preview. Set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 in ~/.hermes/.env and restart Hermes.` : `Payload was truncated upstream (${toolCount} tool count recorded in metadata). Set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 in ~/.hermes/.env and restart Hermes.` : "This LLM request did not declare any function or tool definitions."
       }
     ) });
   }
@@ -1539,7 +1768,7 @@ function parseDetailTab(value) {
 }
 function RequestDetail({ requestId, tab, onTabChange }) {
   const { data, isLoading, error } = useRequestDetail(requestId);
-  const conversation = useMemo2(
+  const conversation = useMemo3(
     () => data ? normalizeConversation(data.request_json, data.response_json) : null,
     [data]
   );
@@ -1710,7 +1939,8 @@ function RequestDetail({ requestId, tab, onTabChange }) {
               SystemView,
               {
                 systemPrompt: conversation.systemPrompt,
-                truncated: conversation.truncated
+                truncated: conversation.systemTruncated,
+                previewRecovered: conversation.previewRecovered
               }
             ),
             tab === "tools" && /* @__PURE__ */ jsx7(
@@ -1718,7 +1948,8 @@ function RequestDetail({ requestId, tab, onTabChange }) {
               {
                 tools: conversation.tools,
                 toolCount: toolDisplayCount,
-                truncated: conversation.truncated
+                truncated: conversation.toolsTruncated,
+                previewRecovered: conversation.previewRecovered
               }
             ),
             tab === "usage" && /* @__PURE__ */ jsx7(UsageView, { detail: data }),
@@ -1774,7 +2005,7 @@ function RequestList({
   isClearing
 }) {
   if (collapsed) {
-    return /* @__PURE__ */ jsxs8("div", { style: COLLAPSED_PANE_STYLE, children: [
+    return /* @__PURE__ */ jsxs8("div", { className: "lli-nosel", style: COLLAPSED_PANE_STYLE, children: [
       /* @__PURE__ */ jsx8(
         Button4,
         {
@@ -2096,7 +2327,16 @@ function RequestList({
 }
 
 // components/SessionList.tsx
-import { Badge as Badge8, Button as Button5, RowButton as RowButton2, Skeleton as Skeleton4, StatusDot as StatusDot4, relativeTime } from "@hermes/plugin-sdk";
+import { useMemo as useMemo4, useState as useState4 } from "react";
+import {
+  Badge as Badge8,
+  Button as Button5,
+  RowButton as RowButton2,
+  SearchField as SearchField3,
+  Skeleton as Skeleton4,
+  StatusDot as StatusDot4,
+  relativeTime
+} from "@hermes/plugin-sdk";
 import { jsx as jsx9, jsxs as jsxs9 } from "react/jsx-runtime";
 function SessionList({
   sessions,
@@ -2108,8 +2348,18 @@ function SessionList({
   onToggleDiagnostics,
   onSelect
 }) {
+  const [searchQuery, setSearchQuery] = useState4("");
+  const filteredSessions = useMemo4(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter((s) => {
+      const idMatch = (s.session_id || "").toLowerCase().includes(q);
+      const titleMatch = (s.title || "").toLowerCase().includes(q);
+      return idMatch || titleMatch;
+    });
+  }, [sessions, searchQuery]);
   if (collapsed) {
-    return /* @__PURE__ */ jsxs9("div", { style: COLLAPSED_PANE_STYLE, children: [
+    return /* @__PURE__ */ jsxs9("div", { className: "lli-nosel", style: COLLAPSED_PANE_STYLE, children: [
       /* @__PURE__ */ jsx9(
         Button5,
         {
@@ -2153,60 +2403,97 @@ function SessionList({
       )
     ] });
   }
+  const isFiltered = searchQuery.trim().length > 0;
   return /* @__PURE__ */ jsxs9(
     "div",
     {
       style: {
         ...PANE_COLUMN_STYLE,
-        width: 220,
+        width: 240,
         flexShrink: 0,
         borderRight: "1px solid var(--ui-stroke-secondary)"
       },
       children: [
-        /* @__PURE__ */ jsxs9("div", { style: PANE_HEADER_STYLE, children: [
-          /* @__PURE__ */ jsxs9("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 }, children: [
-            /* @__PURE__ */ jsx9(
-              "span",
-              {
-                style: {
-                  fontSize: 11,
-                  fontWeight: 600,
-                  letterSpacing: "0.05em",
-                  textTransform: "uppercase",
-                  color: "var(--ui-text-secondary)"
-                },
-                children: "Sessions"
-              }
-            ),
-            /* @__PURE__ */ jsx9(Badge8, { variant: "muted", size: "xs", children: sessions.length })
-          ] }),
-          /* @__PURE__ */ jsxs9("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
-            /* @__PURE__ */ jsx9(
-              Button5,
-              {
-                variant: showDiagnostics ? "secondary" : "ghost",
-                size: "xs",
-                title: "Plugin Diagnostics & Logs",
-                onClick: onToggleDiagnostics,
-                children: "Diag"
-              }
-            ),
-            /* @__PURE__ */ jsx9(
-              Button5,
-              {
-                variant: "ghost",
-                size: "xs",
-                title: "Collapse Sessions",
-                onClick: onToggleCollapse,
-                style: { width: 22, padding: 0 },
-                children: "\xAB"
-              }
-            )
-          ] })
-        ] }),
+        /* @__PURE__ */ jsxs9(
+          "div",
+          {
+            style: {
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              padding: "8px 10px",
+              borderBottom: "1px solid var(--ui-stroke-secondary)",
+              flexShrink: 0
+            },
+            children: [
+              /* @__PURE__ */ jsxs9(
+                "div",
+                {
+                  style: {
+                    ...PANE_HEADER_STYLE,
+                    padding: 0,
+                    borderBottom: "none"
+                  },
+                  children: [
+                    /* @__PURE__ */ jsxs9("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 }, children: [
+                      /* @__PURE__ */ jsx9(
+                        "span",
+                        {
+                          className: "lli-nosel",
+                          style: {
+                            fontSize: 11,
+                            fontWeight: 600,
+                            letterSpacing: "0.05em",
+                            textTransform: "uppercase",
+                            color: "var(--ui-text-secondary)"
+                          },
+                          children: "Sessions"
+                        }
+                      ),
+                      /* @__PURE__ */ jsx9(Badge8, { variant: "muted", size: "xs", children: isFiltered ? `${filteredSessions.length}/${sessions.length}` : sessions.length })
+                    ] }),
+                    /* @__PURE__ */ jsxs9("div", { className: "lli-nosel", style: { display: "flex", alignItems: "center", gap: 4 }, children: [
+                      /* @__PURE__ */ jsx9(
+                        Button5,
+                        {
+                          variant: showDiagnostics ? "secondary" : "ghost",
+                          size: "xs",
+                          title: "Plugin Diagnostics & Logs",
+                          onClick: onToggleDiagnostics,
+                          children: "Diag"
+                        }
+                      ),
+                      /* @__PURE__ */ jsx9(
+                        Button5,
+                        {
+                          variant: "ghost",
+                          size: "xs",
+                          title: "Collapse Sessions",
+                          onClick: onToggleCollapse,
+                          style: { width: 22, padding: 0 },
+                          children: "\xAB"
+                        }
+                      )
+                    ] })
+                  ]
+                }
+              ),
+              /* @__PURE__ */ jsx9(
+                SearchField3,
+                {
+                  placeholder: "Search title / session ID...",
+                  value: searchQuery,
+                  onChange: setSearchQuery,
+                  onClear: () => setSearchQuery(""),
+                  variant: "box"
+                }
+              )
+            ]
+          }
+        ),
         /* @__PURE__ */ jsx9("div", { className: "lli-scroll", style: { ...PANE_SCROLL_BODY_STYLE, padding: 8 }, children: /* @__PURE__ */ jsxs9("div", { style: { display: "flex", flexDirection: "column", gap: 6 }, children: [
           isLoading && Array.from({ length: 6 }).map((_, idx) => /* @__PURE__ */ jsx9(Skeleton4, { className: "h-14 w-full rounded-md" }, idx)),
-          !isLoading && sessions.length === 0 && /* @__PURE__ */ jsx9(
+          !isLoading && filteredSessions.length === 0 && /* @__PURE__ */ jsx9(
             "div",
             {
               style: {
@@ -2215,12 +2502,14 @@ function SessionList({
                 fontSize: 12,
                 color: "var(--ui-text-tertiary)"
               },
-              children: "No captured sessions yet. Send a message in Hermes to record requests."
+              children: isFiltered ? "No sessions match your search." : "No captured sessions yet. Send a message in Hermes to record requests."
             }
           ),
-          sessions.map((session) => {
+          filteredSessions.map((session) => {
             const active = selectedId === session.session_id;
-            const label = session.session_id ? session.session_id.slice(0, 14) : "(no session)";
+            const shortId = session.session_id ? session.session_id.slice(0, 14) : "(no session)";
+            const displayTitle = session.title?.trim() || shortId;
+            const hasDistinctTitle = Boolean(session.title?.trim());
             return /* @__PURE__ */ jsxs9(
               RowButton2,
               {
@@ -2255,22 +2544,37 @@ function SessionList({
                           /* @__PURE__ */ jsx9(
                             "span",
                             {
-                              title: session.session_id,
+                              title: hasDistinctTitle ? `${session.title} (${session.session_id})` : session.session_id,
                               style: {
                                 overflow: "hidden",
                                 textOverflow: "ellipsis",
                                 whiteSpace: "nowrap",
-                                fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
                                 fontSize: 12,
-                                fontWeight: 500,
-                                color: "var(--ui-text-primary)"
+                                fontWeight: 600,
+                                color: "var(--ui-text-primary)",
+                                fontFamily: hasDistinctTitle ? void 0 : "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)"
                               },
-                              children: label
+                              children: displayTitle
                             }
                           )
                         ] }),
                         session.platform && /* @__PURE__ */ jsx9(Badge8, { variant: "outline", size: "xs", children: session.platform })
                       ]
+                    }
+                  ),
+                  hasDistinctTitle && /* @__PURE__ */ jsx9(
+                    "div",
+                    {
+                      title: session.session_id,
+                      style: {
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                        fontSize: 10,
+                        color: "var(--ui-text-tertiary)"
+                      },
+                      children: shortId
                     }
                   ),
                   session.models.length > 0 && /* @__PURE__ */ jsxs9("div", { style: { display: "flex", flexWrap: "wrap", gap: 4 }, children: [
@@ -2343,29 +2647,29 @@ function InspectorPage() {
   useEffect(() => {
     ensureInspectorStyles();
   }, []);
-  const [selectedSessionId, setSelectedSessionId] = useState4(() => {
+  const [selectedSessionId, setSelectedSessionId] = useState5(() => {
     try {
       return getContext().storage.get("lastSessionId", null);
     } catch {
       return null;
     }
   });
-  const [selectedRequestId, setSelectedRequestId] = useState4(null);
-  const [detailTab, setDetailTab] = useState4(() => {
+  const [selectedRequestId, setSelectedRequestId] = useState5(null);
+  const [detailTab, setDetailTab] = useState5(() => {
     try {
       return parseDetailTab(getContext().storage.get("lastDetailTab", "chat"));
     } catch {
       return "chat";
     }
   });
-  const [sessionsCollapsed, setSessionsCollapsed] = useState4(false);
-  const [requestsCollapsed, setRequestsCollapsed] = useState4(false);
-  const [showDiagnostics, setShowDiagnostics] = useState4(false);
-  const [statusFilter, setStatusFilter] = useState4("all");
-  const [searchQuery, setSearchQuery] = useState4("");
-  const [extraRequests, setExtraRequests] = useState4([]);
-  const [extraHasMore, setExtraHasMore] = useState4(null);
-  const [loadingMore, setLoadingMore] = useState4(false);
+  const [sessionsCollapsed, setSessionsCollapsed] = useState5(false);
+  const [requestsCollapsed, setRequestsCollapsed] = useState5(false);
+  const [showDiagnostics, setShowDiagnostics] = useState5(false);
+  const [statusFilter, setStatusFilter] = useState5("all");
+  const [searchQuery, setSearchQuery] = useState5("");
+  const [extraRequests, setExtraRequests] = useState5([]);
+  const [extraHasMore, setExtraHasMore] = useState5(null);
+  const [loadingMore, setLoadingMore] = useState5(false);
   const backendReady = Boolean(health?.ok);
   const sessionsQuery = useSessions(backendReady);
   const sessions = sessionsQuery.data?.sessions ?? [];
@@ -2374,7 +2678,7 @@ function InspectorPage() {
       setSelectedSessionId(sessions[0].session_id);
     }
   }, [selectedSessionId, sessions]);
-  const filters = useMemo3(
+  const filters = useMemo5(
     () => ({
       status: statusFilter === "all" ? void 0 : statusFilter,
       q: searchQuery.trim() || void 0,
@@ -2388,7 +2692,7 @@ function InspectorPage() {
   }, [selectedSessionId, statusFilter, searchQuery]);
   const requestsQuery = useRequests(selectedSessionId, filters, backendReady);
   const clearMutation = useClearData();
-  const mergedRequests = useMemo3(() => {
+  const mergedRequests = useMemo5(() => {
     const head = requestsQuery.data?.requests ?? [];
     if (extraRequests.length === 0) return head;
     const seen = new Set(head.map((r) => r.id));
@@ -2483,6 +2787,7 @@ function InspectorPage() {
   return /* @__PURE__ */ jsxs10(
     "div",
     {
+      className: "lli-selectable",
       style: {
         display: "flex",
         flexDirection: "row",

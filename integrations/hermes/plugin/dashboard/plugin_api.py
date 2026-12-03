@@ -136,6 +136,7 @@ def get_health() -> dict[str, Any]:
         "data_dir": paths["data_dir"],
         "db_path": paths["db_path"],
         "log_path": paths["log_path"],
+        "payload_max_chars": os.getenv("HERMES_PLUGIN_PAYLOAD_MAX_CHARS") or "50000 (default)",
         "rows": int(row["cnt"] or 0) if row else 0,
         "db_bytes": int(page_count or 0) * int(page_size or 0),
         "dropped_pending": dropped_pending,
@@ -145,6 +146,183 @@ def get_health() -> dict[str, Any]:
         "last_recorded_at": row["last_at"] if row else None,
         "statusbar_chip": _read_statusbar_chip_setting(),
     }
+
+
+def _compact_title(text: str | None, max_len: int = 64) -> str | None:
+    if not text:
+        return None
+    cleaned = " ".join(text.split())
+    if not cleaned:
+        return None
+    if len(cleaned) > max_len:
+        return cleaned[: max_len - 1].rstrip() + "…"
+    return cleaned
+
+
+def _extract_user_text_from_messages(messages: Any) -> str | None:
+    if not isinstance(messages, list):
+        return None
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            return _compact_title(content)
+        if isinstance(content, list):
+            parts = [
+                part.get("text", "")
+                for part in content
+                if isinstance(part, dict) and isinstance(part.get("text"), str)
+            ]
+            if parts:
+                return _compact_title("\n".join(parts))
+    return None
+
+
+def _decode_json_string_or_prefix(rest: str, decoder: json.JSONDecoder) -> str | None:
+    if not rest.startswith('"'):
+        return None
+    try:
+        val, _ = decoder.raw_decode(rest)
+        if isinstance(val, str):
+            return _compact_title(val)
+    except Exception:
+        raw_slice = rest[1:256]
+        raw_slice = raw_slice.replace("\\n", " ").replace('\\"', '"')
+        return _compact_title(raw_slice)
+    return None
+
+
+def _scan_user_snippet(text: str) -> str | None:
+    """Scan partial JSON text for the first user message (string or text-block list)."""
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        idx = text.find('"role": "user"', pos)
+        alt = text.find('"role":"user"', pos)
+        if idx == -1 or (alt != -1 and alt < idx):
+            idx = alt
+        if idx == -1:
+            return None
+
+        next_role = text.find('"role":', idx + 10)
+        search_end = next_role if next_role != -1 else len(text)
+        content_key = text.find('"content":', idx, search_end)
+        if content_key == -1:
+            pos = idx + 12
+            continue
+
+        rest = text[content_key + len('"content":') :].lstrip()
+        if rest.startswith('"'):
+            snippet = _decode_json_string_or_prefix(rest, decoder)
+            if snippet:
+                return snippet
+        elif rest.startswith("["):
+            array_region = text[content_key + len('"content":') : search_end]
+            text_key = array_region.find('"text":')
+            if text_key != -1:
+                text_rest = array_region[text_key + len('"text":') :].lstrip()
+                snippet = _decode_json_string_or_prefix(text_rest, decoder)
+                if snippet:
+                    return snippet
+        pos = idx + 12
+
+
+def _extract_first_user_snippet(raw_request_json: str | None) -> str | None:
+    if not raw_request_json:
+        return None
+    try:
+        parsed = json.loads(raw_request_json)
+    except Exception:
+        return _scan_user_snippet(raw_request_json)
+
+    if isinstance(parsed, dict):
+        observer = parsed.get("_hermes_observer")
+        if isinstance(observer, dict):
+            snippet = _extract_user_text_from_messages(observer.get("messages"))
+            if snippet:
+                return snippet
+
+        body = parsed.get("body") if isinstance(parsed.get("body"), dict) else parsed
+        if isinstance(body, dict):
+            snippet = _extract_user_text_from_messages(body.get("messages") or body.get("input"))
+            if snippet:
+                return snippet
+            if isinstance(body.get("input"), str):
+                return _compact_title(body["input"])
+
+        if parsed.get("_truncated") is True and isinstance(parsed.get("preview"), str):
+            return _scan_user_snippet(parsed["preview"])
+        if (
+            isinstance(body, dict)
+            and body.get("_truncated") is True
+            and isinstance(body.get("preview"), str)
+        ):
+            return _scan_user_snippet(body["preview"])
+    return None
+
+
+def _read_hermes_session_titles(target_ids: set[str]) -> dict[str, str]:
+    """Read session titles/previews from Hermes state.db via read-only persistence API."""
+    if not target_ids:
+        return {}
+    try:
+        from persistence.conversation.sessions import SessionQuery, SessionWindow
+        from persistence_assembly import open_persistence_reader, profile_scope
+    except Exception:
+        return {}
+
+    titles: dict[str, str] = {}
+    try:
+        with open_persistence_reader(profile_scope().profile_dir) as store:
+            entries = store.sessions.list_sessions(
+                SessionQuery(include_children=True, project_compression_tips=False),
+                SessionWindow(limit=1000),
+            )
+            for entry in entries:
+                row = entry.session
+                sid = getattr(row, "session_id", None)
+                if sid not in target_ids:
+                    continue
+                raw_title = getattr(row, "title", None) or getattr(entry, "preview", None)
+                title = _compact_title(str(raw_title) if raw_title else None)
+                if title:
+                    titles[sid] = title
+    except Exception:
+        logger.debug("failed to read session titles from Hermes store", exc_info=True)
+    return titles
+
+
+def _resolve_session_titles(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, str]:
+    titles = _read_hermes_session_titles(set(session_ids))
+    missing = [sid for sid in session_ids if sid and sid not in titles]
+    if not missing:
+        return titles
+
+    chunk_size = 200
+    for i in range(0, len(missing), chunk_size):
+        chunk = missing[i : i + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT session_id, request_json
+            FROM requests
+            WHERE id IN (
+                SELECT MIN(id) FROM requests
+                WHERE session_id IN ({placeholders})
+                GROUP BY session_id
+            )
+            """,
+            chunk,
+        ).fetchall()
+        for row in rows:
+            sid = row["session_id"]
+            if sid in titles:
+                continue
+            snippet = _extract_first_user_snippet(row["request_json"])
+            if snippet:
+                titles[sid] = snippet
+    return titles
 
 
 @router.get("/sessions")
@@ -171,6 +349,8 @@ def get_sessions(limit: int = Query(default=200, ge=1, le=1000)) -> dict[str, An
             """,
             (limit,),
         ).fetchall()
+        session_ids = [str(r["session_id"]) for r in rows if r["session_id"]]
+        titles = _resolve_session_titles(conn, session_ids)
     finally:
         conn.close()
 
@@ -178,9 +358,11 @@ def get_sessions(limit: int = Query(default=200, ge=1, le=1000)) -> dict[str, An
     for r in rows:
         models_csv = r["models_csv"] or ""
         models = sorted({m for m in models_csv.split(",") if m})
+        sid = r["session_id"]
         sessions.append(
             {
-                "session_id": r["session_id"],
+                "session_id": sid,
+                "title": titles.get(sid),
                 "platform": r["platform"],
                 "models": models,
                 "request_count": int(r["request_count"] or 0),

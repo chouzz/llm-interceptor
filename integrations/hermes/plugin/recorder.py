@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 import contextvars
+import dataclasses
 import json
 import logging
 import sqlite3
@@ -91,6 +92,105 @@ def _compute_duration_ms(kw: dict[str, Any]) -> float | None:
     return None
 
 
+_SENSITIVE_PASSTHROUGH_KEYS = frozenset(
+    {"api_key", "authorization", "proxy_authorization", "cookie", "set_cookie"}
+)
+
+
+def _is_sensitive_key(key: str) -> bool:
+    lowered = key.lower().replace("-", "_")
+    return lowered in _SENSITIVE_PASSTHROUGH_KEYS or lowered.endswith("_api_key")
+
+
+def _coerce_observer_value(value: Any, *, depth: int = 0) -> Any:
+    """Convert raw Hermes hook passthrough objects to JSON-safe structures without 50k capping."""
+    if depth > 10 or value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        return f"<{len(value)} bytes>"
+    if isinstance(value, dict):
+        return {
+            str(k): "<redacted>"
+            if _is_sensitive_key(str(k))
+            else _coerce_observer_value(v, depth=depth + 1)
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_coerce_observer_value(item, depth=depth + 1) for item in value]
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return _coerce_observer_value(dataclasses.asdict(value), depth=depth + 1)
+    for method in ("model_dump", "to_dict"):
+        fn = getattr(value, method, None)
+        if callable(fn):
+            try:
+                return _coerce_observer_value(fn(), depth=depth + 1)
+            except Exception:
+                pass
+    raw_dict = getattr(value, "__dict__", None)
+    if isinstance(raw_dict, dict):
+        return _coerce_observer_value(
+            {k: v for k, v in raw_dict.items() if not str(k).startswith("_")},
+            depth=depth + 1,
+        )
+    return str(value)
+
+
+def _has_truncated_string_marker(value: Any, *, depth: int = 0) -> bool:
+    if depth > 6:
+        return False
+    if isinstance(value, str):
+        return "...[truncated " in value
+    if isinstance(value, dict):
+        if value.get("_truncated") is True or "_truncated_items" in value:
+            return True
+        return any(_has_truncated_string_marker(v, depth=depth + 1) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_truncated_string_marker(v, depth=depth + 1) for v in value[:50])
+    return False
+
+
+def _enrich_request_payload(row: storage.RequestRecord) -> Any:
+    req = row.request
+    has_observer = row.system_prompt is not None or row.request_messages is not None
+    if not has_observer:
+        return req
+
+    sys_text = _coerce_observer_value(row.system_prompt) if row.system_prompt is not None else None
+    needs_observer = (
+        req is None
+        or _has_truncated_string_marker(req)
+        or (isinstance(sys_text, str) and len(sys_text) > 900)
+    )
+    if not needs_observer:
+        return req
+
+    observer: dict[str, Any] = {}
+    if sys_text is not None:
+        observer["system_prompt"] = sys_text
+    if row.request_messages is not None:
+        observer["messages"] = _coerce_observer_value(row.request_messages)
+
+    if isinstance(req, dict):
+        return {**req, "_hermes_observer": observer}
+    return {"_hermes_observer": observer, **({"_raw_request": req} if req is not None else {})}
+
+
+def _enrich_response_payload(row: storage.RequestRecord) -> Any:
+    resp = row.response
+    if row.assistant_message is None:
+        return resp
+    if resp is not None and not _has_truncated_string_marker(resp):
+        return resp
+
+    assistant_val = _coerce_observer_value(row.assistant_message)
+    if isinstance(resp, dict):
+        return {**resp, "_hermes_observer_assistant": assistant_val}
+    return {
+        "_hermes_observer_assistant": assistant_val,
+        **({"_raw_response": resp} if resp is not None else {}),
+    }
+
+
 def _atexit_close(ref: weakref.ref[Recorder]) -> None:
     rec = ref()
     if rec is not None:
@@ -115,6 +215,8 @@ class Recorder:
         "tool_count",
         "approx_input_tokens",
         "request",
+        "system_prompt",
+        "request_messages",
     )
     RUNTIME_FIELDS: tuple[str, ...] = (
         "session_id",
@@ -301,6 +403,9 @@ class Recorder:
             aux_task=kwargs.get("aux_task") if auxiliary else None,
             request=request_payload,
             response=kwargs.get("response"),
+            system_prompt=merged.get("system_prompt"),
+            request_messages=merged.get("request_messages"),
+            assistant_message=kwargs.get("assistant_message"),
         )
         self._enqueue(record)
 
@@ -496,8 +601,8 @@ class Recorder:
             "assistant_content_chars": row.assistant_content_chars,
             "is_auxiliary": int(bool(row.is_auxiliary)),
             "aux_task": row.aux_task,
-            "request_json": to_json(row.request),
-            "response_json": to_json(row.response),
+            "request_json": to_json(_enrich_request_payload(row)),
+            "response_json": to_json(_enrich_response_payload(row)),
             "recorded_at": ts,
         }
 

@@ -465,3 +465,68 @@ def test_logging_tail_and_last_error(tmp_path: Path) -> None:
 
     storage.record_last_error("sample failure")
     assert storage.get_last_error() == "sample failure"
+
+
+def test_observer_passthrough_preserves_untruncated_prompt_messages_and_assistant(
+    db: sqlite3.Connection,
+) -> None:
+    rec = _make_recorder(db)
+    full_system = "S" * 3500
+    full_messages = [
+        {"role": "system", "content": full_system},
+        {"role": "user", "content": "Inspect tool payload"},
+    ]
+
+    class FakeAssistantMsg:
+        def __init__(self) -> None:
+            self.role = "assistant"
+            self.content = "Complete untruncated reply"
+            self.tool_calls = [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": "{}"},
+                }
+            ]
+
+    rec.on_pre_api_request(
+        **_pre(
+            "r-obs",
+            request={"_truncated": True, "original_type": "dict", "preview": '{"method": "POST"'},
+        ),
+        system_prompt=full_system,
+        request_messages=full_messages,
+    )
+    rec.on_post_api_request(
+        **_post(
+            "r-obs",
+            response={"_truncated": True, "original_type": "dict", "preview": '{"model": "m1"'},
+        ),
+        assistant_message=FakeAssistantMsg(),
+    )
+
+    row = rec._q[0]
+    serialized = rec._serialize_row(row, 1234.0)
+    req = json.loads(serialized["request_json"])
+    resp = json.loads(serialized["response_json"])
+    assert req["_truncated"] is True
+    assert req["_hermes_observer"]["system_prompt"] == full_system
+    assert req["_hermes_observer"]["messages"][1]["content"] == "Inspect tool payload"
+    assert resp["_truncated"] is True
+    assert resp["_hermes_observer_assistant"]["content"] == "Complete untruncated reply"
+    assert resp["_hermes_observer_assistant"]["tool_calls"][0]["function"]["name"] == "read_file"
+
+
+def test_observer_passthrough_skips_duplication_when_request_is_small_and_untruncated(
+    db: sqlite3.Connection,
+) -> None:
+    rec = _make_recorder(db)
+    rec.on_pre_api_request(
+        **_pre("r-small", request={"body": {"messages": [{"role": "user", "content": "hi"}]}}),
+        system_prompt="short sys",
+        request_messages=[{"role": "user", "content": "hi"}],
+    )
+    rec.on_post_api_request(**_post("r-small"))
+    serialized = rec._serialize_row(rec._q[0], 1234.0)
+    req = json.loads(serialized["request_json"])
+    assert "_hermes_observer" not in req

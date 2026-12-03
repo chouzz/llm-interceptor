@@ -267,7 +267,7 @@ function MessageCard({ msg }: { msg: NormalizedMessage }) {
 export function MessageView({ conversation, requestJson, responseJson }: MessageViewProps) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      {conversation.truncated && (
+      {conversation.messagesTruncated && (
         <div
           style={{
             borderRadius: 6,
@@ -278,9 +278,9 @@ export function MessageView({ conversation, requestJson, responseJson }: Message
             color: 'var(--ui-text-primary)'
           }}
         >
-          Payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Check Raw
-          JSON tab for the truncated preview or increase HERMES_PLUGIN_PAYLOAD_MAX_CHARS in
-          ~/.hermes/.env.
+          {conversation.previewRecovered
+            ? 'Recovered partial messages from Hermes truncated preview (strings capped at 1,000 chars, total at HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 in ~/.hermes/.env and restart Hermes for full payloads.'
+            : 'Payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Check Raw JSON tab for the truncated preview or set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 in ~/.hermes/.env.'}
         </div>
       )}
 

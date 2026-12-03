@@ -7,6 +7,7 @@ export interface HealthResponse {
   data_dir?: string
   db_path?: string
   log_path?: string
+  payload_max_chars?: string
   rows: number
   db_bytes: number
   dropped_pending: number
@@ -24,6 +25,7 @@ export interface DiagnosticsResponse {
 
 export interface SessionSummary {
   session_id: string
+  title?: string | null
   platform: string | null
   models: string[]
   request_count: number

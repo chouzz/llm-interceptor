@@ -171,6 +171,7 @@ export function InspectorPage() {
 
   return (
     <div
+      className="lli-selectable"
       style={{
         display: 'flex',
         flexDirection: 'row',

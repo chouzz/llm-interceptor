@@ -27,6 +27,17 @@ const PLUGIN_CSS = `
 .lli-row:hover {
   background-color: var(--chrome-action-hover, rgba(128, 128, 128, 0.08)) !important;
 }
+/* Hermes Desktop sets user-select: none globally; opt plugin content back in */
+.lli-selectable,
+.lli-selectable * {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+}
+.lli-nosel,
+.lli-nosel * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
 `
 
 export function ensureInspectorStyles(): void {

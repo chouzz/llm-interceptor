@@ -1,4 +1,13 @@
-import { Badge, Button, RowButton, Skeleton, StatusDot, relativeTime } from '@hermes/plugin-sdk'
+import { useMemo, useState } from 'react'
+import {
+  Badge,
+  Button,
+  RowButton,
+  SearchField,
+  Skeleton,
+  StatusDot,
+  relativeTime
+} from '@hermes/plugin-sdk'
 
 import { formatTokens, type SessionSummary } from '../api'
 import {
@@ -29,9 +38,21 @@ export function SessionList({
   onToggleDiagnostics,
   onSelect
 }: SessionListProps) {
+  const [searchQuery, setSearchQuery] = useState('')
+
+  const filteredSessions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return sessions
+    return sessions.filter(s => {
+      const idMatch = (s.session_id || '').toLowerCase().includes(q)
+      const titleMatch = (s.title || '').toLowerCase().includes(q)
+      return idMatch || titleMatch
+    })
+  }, [sessions, searchQuery])
+
   if (collapsed) {
     return (
-      <div style={COLLAPSED_PANE_STYLE}>
+      <div className="lli-nosel" style={COLLAPSED_PANE_STYLE}>
         <Button
           variant="ghost"
           size="xs"
@@ -67,51 +88,79 @@ export function SessionList({
     )
   }
 
+  const isFiltered = searchQuery.trim().length > 0
+
   return (
     <div
       style={{
         ...PANE_COLUMN_STYLE,
-        width: 220,
+        width: 240,
         flexShrink: 0,
         borderRight: '1px solid var(--ui-stroke-secondary)'
       }}
     >
-      <div style={PANE_HEADER_STYLE}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-          <span
-            style={{
-              fontSize: 11,
-              fontWeight: 600,
-              letterSpacing: '0.05em',
-              textTransform: 'uppercase',
-              color: 'var(--ui-text-secondary)'
-            }}
-          >
-            Sessions
-          </span>
-          <Badge variant="muted" size="xs">
-            {sessions.length}
-          </Badge>
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+          padding: '8px 10px',
+          borderBottom: '1px solid var(--ui-stroke-secondary)',
+          flexShrink: 0
+        }}
+      >
+        <div
+          style={{
+            ...PANE_HEADER_STYLE,
+            padding: 0,
+            borderBottom: 'none'
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <span
+              className="lli-nosel"
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                letterSpacing: '0.05em',
+                textTransform: 'uppercase',
+                color: 'var(--ui-text-secondary)'
+              }}
+            >
+              Sessions
+            </span>
+            <Badge variant="muted" size="xs">
+              {isFiltered ? `${filteredSessions.length}/${sessions.length}` : sessions.length}
+            </Badge>
+          </div>
+          <div className="lli-nosel" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <Button
+              variant={showDiagnostics ? 'secondary' : 'ghost'}
+              size="xs"
+              title="Plugin Diagnostics & Logs"
+              onClick={onToggleDiagnostics}
+            >
+              Diag
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              title="Collapse Sessions"
+              onClick={onToggleCollapse}
+              style={{ width: 22, padding: 0 }}
+            >
+              «
+            </Button>
+          </div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          <Button
-            variant={showDiagnostics ? 'secondary' : 'ghost'}
-            size="xs"
-            title="Plugin Diagnostics & Logs"
-            onClick={onToggleDiagnostics}
-          >
-            Diag
-          </Button>
-          <Button
-            variant="ghost"
-            size="xs"
-            title="Collapse Sessions"
-            onClick={onToggleCollapse}
-            style={{ width: 22, padding: 0 }}
-          >
-            «
-          </Button>
-        </div>
+
+        <SearchField
+          placeholder="Search title / session ID..."
+          value={searchQuery}
+          onChange={setSearchQuery}
+          onClear={() => setSearchQuery('')}
+          variant="box"
+        />
       </div>
 
       <div className="lli-scroll" style={{ ...PANE_SCROLL_BODY_STYLE, padding: 8 }}>
@@ -120,7 +169,7 @@ export function SessionList({
             Array.from({ length: 6 }).map((_, idx) => (
               <Skeleton key={idx} className="h-14 w-full rounded-md" />
             ))}
-          {!isLoading && sessions.length === 0 && (
+          {!isLoading && filteredSessions.length === 0 && (
             <div
               style={{
                 padding: '24px 8px',
@@ -129,12 +178,17 @@ export function SessionList({
                 color: 'var(--ui-text-tertiary)'
               }}
             >
-              No captured sessions yet. Send a message in Hermes to record requests.
+              {isFiltered
+                ? 'No sessions match your search.'
+                : 'No captured sessions yet. Send a message in Hermes to record requests.'}
             </div>
           )}
-          {sessions.map(session => {
+          {filteredSessions.map(session => {
             const active = selectedId === session.session_id
-            const label = session.session_id ? session.session_id.slice(0, 14) : '(no session)'
+            const shortId = session.session_id ? session.session_id.slice(0, 14) : '(no session)'
+            const displayTitle = session.title?.trim() || shortId
+            const hasDistinctTitle = Boolean(session.title?.trim())
+
             return (
               <RowButton
                 key={session.session_id}
@@ -167,19 +221,20 @@ export function SessionList({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                     <StatusDot tone={session.error_count > 0 ? 'bad' : 'good'} />
                     <span
-                      title={session.session_id}
+                      title={hasDistinctTitle ? `${session.title} (${session.session_id})` : session.session_id}
                       style={{
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
-                        fontFamily:
-                          'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
                         fontSize: 12,
-                        fontWeight: 500,
-                        color: 'var(--ui-text-primary)'
+                        fontWeight: 600,
+                        color: 'var(--ui-text-primary)',
+                        fontFamily: hasDistinctTitle
+                          ? undefined
+                          : 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)'
                       }}
                     >
-                      {label}
+                      {displayTitle}
                     </span>
                   </div>
                   {session.platform && (
@@ -188,6 +243,23 @@ export function SessionList({
                     </Badge>
                   )}
                 </div>
+
+                {hasDistinctTitle && (
+                  <div
+                    title={session.session_id}
+                    style={{
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      fontFamily:
+                        'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+                      fontSize: 10,
+                      color: 'var(--ui-text-tertiary)'
+                    }}
+                  >
+                    {shortId}
+                  </div>
+                )}
 
                 {session.models.length > 0 && (
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
