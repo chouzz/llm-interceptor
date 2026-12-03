@@ -16,6 +16,7 @@
 
 - **Watch Mode** - Interactive continuous capture with session management
 - **One-Shot Capture (`lli run`)** - Wrap any command (`claude -p`, `codex exec`, ...) with fully automated, non-interactive capture — ideal for scripted agent experiments
+- **Hermes Agent Plugin (`integrations/hermes/`)** - Native zero-proxy observer plugin for [Hermes Agent](https://github.com/NousResearch/hermes-agent) to inspect its full system prompts, tool schemas, multi-turn calls, and token usage directly in Hermes Desktop
 - **Transparent Inspection** - See exactly what prompts are sent and what responses are received
 - **Streaming Support** - Captures both streaming (SSE) and non-streaming API responses
 - **Multi-Provider** - Works with Anthropic, OpenAI (Chat Completions and Responses API), Google, Groq, Together, Mistral, and more
@@ -288,6 +289,35 @@ Once installed, just ask your agent to e.g. *"summarize token usage in
 the skill handles the rest (including installing lli if needed). Alternatively,
 copy the [`.agents/skills/lli-trace-analysis/`](.agents/skills/lli-trace-analysis/)
 directory into your project's `.agents/skills/` manually.
+
+## 🪶 Native Hermes Agent Plugin (Zero-Proxy Prompt Inspection)
+
+Want to see the exact **system prompts**, **tool definitions**, **multi-turn reasoning/messages**, and **token/latency breakdowns** behind [Hermes Agent](https://github.com/NousResearch/hermes-agent)? Instead of routing traffic through an HTTPS MITM proxy, LLI now ships a native plugin at [`integrations/hermes/`](integrations/hermes/README.md) that hooks directly into Hermes's observer lifecycle (`pre_api_request`, `post_api_request`, `api_request_error`, plus optional auxiliary calls) and renders a three-column inspection UI inside **Hermes Desktop**.
+
+### Install & Enable (Linux / macOS / Windows)
+
+```bash
+hermes plugins install chouzz/llm-interceptor#integrations/hermes/plugin --enable
+hermes gateway restart
+```
+
+> Use the same command later to update an existing installation cleanly (then restart Hermes Desktop to load the updated frontend bundle).
+
+Once enabled:
+
+1. Run any task in Hermes (Desktop, CLI, gateway, or cron) — requests are recorded asynchronously to a plugin-owned SQLite database without needing `HTTP_PROXY` or MITM certificates.
+2. Open **Hermes Desktop** → **LLM Interceptor** in the sidebar (or press `Ctrl+K` / command palette → `Open LLM Interceptor`).
+3. Browse **Sessions** → **Requests** → **Request Detail** (`Chat`, `System`, `Tools`, `Usage`, `Raw JSON`), or click **`Diag`** in the Sessions header to inspect resolved storage paths, hook counters, and `plugin.log`.
+
+### Full-Prompt Study Mode
+
+By default, Hermes truncates observer hook payloads at `50000` characters (`HERMES_PLUGIN_PAYLOAD_MAX_CHARS`). To capture complete system prompts and full tool schemas without truncation, add to `~/.hermes/.env` (or `%USERPROFILE%\.hermes\.env` on Windows) and restart the Hermes backend/gateway:
+
+```env
+HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000
+```
+
+See [`integrations/hermes/README.md`](integrations/hermes/README.md) for plugin settings (`retention_days`, `max_rows`, `record_auxiliary`, `statusbar_chip`) and local symlink development instructions.
 
 ## 🎬 How Watch Mode Works
 
