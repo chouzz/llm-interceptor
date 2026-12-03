@@ -421,3 +421,47 @@ def test_resolve_db_path(tmp_path: Path) -> None:
     target = tmp_path / "resolved.db"
     resolved = resolve_db_path(lambda: sqlite3.connect(str(target)))
     assert Path(resolved) == target
+
+
+def test_hook_counts_persisted_and_reported_in_stats(tmp_path: Path) -> None:
+    db_path = str(tmp_path / "hooks.db")
+    rec = Recorder(
+        lambda: sqlite3.connect(db_path, check_same_thread=False),
+        config={"retention_days": 7, "max_rows": 100, "record_auxiliary": False},
+    )
+    rec.start()
+    rec.on_pre_api_request(**_pre("r-h1"))
+    rec.on_post_api_request(**_post("r-h1"))
+    rec.on_api_request_error(**_pre("r-h2"), error="boom")
+    rec.close(timeout=2.0)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        counts = storage.read_hook_counts(conn)
+    finally:
+        conn.close()
+    assert counts["pre_api_request"] == 1
+    assert counts["post_api_request"] == 1
+    assert counts["api_request_error"] == 1
+    assert rec.stats()["hook_counts"]["post_api_request"] == 1
+
+
+def test_logging_tail_and_last_error(tmp_path: Path) -> None:
+    log_file = tmp_path / "logs" / "plugin.log"
+    configured = storage.configure_plugin_logging(log_file)
+    assert configured == log_file
+
+    import logging
+
+    logger = logging.getLogger(storage.PLUGIN_ID)
+    logger.info("line-1 diagnostic check")
+    logger.warning("line-2 diagnostic check")
+    for handler in logger.handlers:
+        handler.flush()
+
+    tail = storage.read_log_tail(log_file, lines=5)
+    assert any("line-1 diagnostic check" in line for line in tail)
+    assert any("line-2 diagnostic check" in line for line in tail)
+
+    storage.record_last_error("sample failure")
+    assert storage.get_last_error() == "sample failure"

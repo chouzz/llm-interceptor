@@ -1,16 +1,34 @@
-"""Shared SQLite schema, typed row model, and plugin storage helpers."""
+"""Shared SQLite schema, typed row model, logging, and plugin storage helpers."""
 
 from __future__ import annotations
 
 import logging
+import logging.handlers
 import sqlite3
+import threading
+from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, cast
 
 logger = logging.getLogger("llm-interceptor")
 
 PLUGIN_ID = "llm-interceptor"
 PLUGIN_VERSION = "0.1.0"
+LOG_FILENAME = "plugin.log"
+LOG_MAX_BYTES = 512 * 1024
+LOG_BACKUP_COUNT = 2
+
+HOOK_NAMES: tuple[str, ...] = (
+    "pre_api_request",
+    "post_api_request",
+    "api_request_error",
+    "pre_auxiliary_call",
+    "post_auxiliary_call",
+)
+
+_ERROR_LOCK = threading.Lock()
+_LAST_ERROR: str | None = None
 
 COLUMNS: tuple[str, ...] = (
     "api_request_id",
@@ -152,6 +170,87 @@ class RequestRecord:
     flush_attempts: int = 0
 
 
+def record_last_error(message: str) -> None:
+    """Record the latest plugin runtime error in memory for diagnostics."""
+    global _LAST_ERROR
+    with _ERROR_LOCK:
+        _LAST_ERROR = message
+
+
+def get_last_error() -> str | None:
+    """Return the latest in-process plugin runtime error, if any."""
+    with _ERROR_LOCK:
+        return _LAST_ERROR
+
+
+def resolve_plugin_paths() -> dict[str, str]:
+    """Resolve the plugin's data directory, SQLite path, and log file path."""
+    try:
+        from plugins.plugin_storage import plugin_data_dir
+
+        data_dir = Path(plugin_data_dir(PLUGIN_ID))
+    except Exception:
+        return {"data_dir": "", "db_path": "", "log_path": ""}
+    return {
+        "data_dir": str(data_dir),
+        "db_path": str(data_dir / "data.db"),
+        "log_path": str(data_dir / LOG_FILENAME),
+    }
+
+
+def configure_plugin_logging(log_path: Path | None = None) -> Path | None:
+    """Attach a rotating file handler to the plugin logger (idempotent, fail-open)."""
+    try:
+        target = log_path
+        if target is None:
+            resolved = resolve_plugin_paths().get("log_path")
+            if not resolved:
+                return None
+            target = Path(resolved)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        resolved_str = str(target.resolve())
+
+        plugin_logger = logging.getLogger(PLUGIN_ID)
+        if plugin_logger.level == logging.NOTSET or plugin_logger.level > logging.INFO:
+            plugin_logger.setLevel(logging.INFO)
+
+        for existing in plugin_logger.handlers:
+            base = getattr(existing, "baseFilename", None)
+            if base and str(Path(base).resolve()) == resolved_str:
+                return target
+
+        handler = logging.handlers.RotatingFileHandler(
+            resolved_str,
+            maxBytes=LOG_MAX_BYTES,
+            backupCount=LOG_BACKUP_COUNT,
+            encoding="utf-8",
+        )
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s [%(levelname)s] pid=%(process)d %(message)s")
+        )
+        plugin_logger.addHandler(handler)
+        return target
+    except Exception:
+        return None
+
+
+def read_log_tail(log_path: str | Path | None, lines: int = 80) -> list[str]:
+    """Read up to the last N lines from plugin.log safely."""
+    if not log_path:
+        return []
+    path = Path(log_path)
+    if not path.is_file():
+        return []
+    limit = max(1, min(lines, 500))
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            return [line.rstrip("\r\n") for line in deque(fh, maxlen=limit)]
+    except Exception as exc:
+        logger.debug("failed to read log tail from %s: %s", path, exc)
+        return []
+
+
 def ensure_schema(conn: sqlite3.Connection) -> None:
     """Create tables and indexes idempotently."""
     conn.executescript(DDL)
@@ -181,15 +280,27 @@ def broadcast_event(event: str, payload: dict[str, Any]) -> None:
         logger.debug("broadcast failed for %s (expected outside serve)", event, exc_info=True)
 
 
-def add_drop_counts(conn: sqlite3.Connection, dropped_pending: int, dropped_rows: int) -> None:
-    """Atomically accumulate cross-process drop counters inside an open transaction."""
-    for key, delta in (("dropped_pending", dropped_pending), ("dropped_rows", dropped_rows)):
+def _increment_meta_counts(conn: sqlite3.Connection, pairs: dict[str, int]) -> None:
+    for key, delta in pairs.items():
         if delta > 0:
             conn.execute(
                 "INSERT INTO recorder_meta (key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = value + excluded.value",
                 (key, delta),
             )
+
+
+def add_drop_counts(conn: sqlite3.Connection, dropped_pending: int, dropped_rows: int) -> None:
+    """Atomically accumulate cross-process drop counters inside an open transaction."""
+    _increment_meta_counts(
+        conn,
+        {"dropped_pending": dropped_pending, "dropped_rows": dropped_rows},
+    )
+
+
+def add_hook_counts(conn: sqlite3.Connection, hook_deltas: dict[str, int]) -> None:
+    """Atomically accumulate per-hook invocation counts inside an open transaction."""
+    _increment_meta_counts(conn, {f"hook:{k}": v for k, v in hook_deltas.items() if v > 0})
 
 
 def read_drop_counts(conn: sqlite3.Connection) -> tuple[int, int]:
@@ -199,3 +310,13 @@ def read_drop_counts(conn: sqlite3.Connection) -> tuple[int, int]:
     ).fetchall()
     counts = {row[0]: int(row[1] or 0) for row in rows}
     return counts.get("dropped_pending", 0), counts.get("dropped_rows", 0)
+
+
+def read_hook_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Read persisted per-hook invocation counts from SQLite."""
+    rows = conn.execute("SELECT key, value FROM recorder_meta WHERE key LIKE 'hook:%'").fetchall()
+    out = dict.fromkeys(HOOK_NAMES, 0)
+    for key, val in rows:
+        name = str(key).removeprefix("hook:")
+        out[name] = int(val or 0)
+    return out

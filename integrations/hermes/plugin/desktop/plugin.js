@@ -30,6 +30,9 @@ function getContext() {
 async function fetchHealth() {
   return getContext().rest("/health");
 }
+async function fetchDiagnostics(lines = 80) {
+  return getContext().rest(`/diagnostics?lines=${lines}`);
+}
 async function fetchSessions(limit = 200) {
   return getContext().rest(`/sessions?limit=${limit}`);
 }
@@ -72,14 +75,15 @@ function formatTimeClock(epochSec) {
 }
 
 // components/InspectorPage.tsx
-import { useEffect, useMemo, useState as useState3 } from "react";
-import { EmptyState as EmptyState3, GlyphSpinner, host, useQueryClient as useQueryClient2 } from "@hermes/plugin-sdk";
+import { useEffect, useMemo as useMemo3, useState as useState4 } from "react";
+import { EmptyState as EmptyState7, GlyphSpinner, host, useQueryClient as useQueryClient2 } from "@hermes/plugin-sdk";
 
 // queries.ts
 import { useMutation, useQuery, useQueryClient } from "@hermes/plugin-sdk";
 var INSPECTOR_ROOT_KEY = ["llm-interceptor"];
 var queryKeys = {
   health: () => ["llm-interceptor", "health"],
+  diagnostics: (lines) => ["llm-interceptor", "diagnostics", lines],
   sessions: () => ["llm-interceptor", "sessions"],
   requests: (sessionId, filters) => ["llm-interceptor", "requests", sessionId, filters],
   request: (id) => ["llm-interceptor", "request", id],
@@ -93,6 +97,14 @@ function useHealth() {
     queryKey: queryKeys.health(),
     queryFn: fetchHealth,
     refetchInterval: 15e3
+  });
+}
+function useDiagnostics(enabled = true, lines = 80) {
+  return useQuery({
+    queryKey: queryKeys.diagnostics(lines),
+    queryFn: () => fetchDiagnostics(lines),
+    enabled,
+    refetchInterval: 1e4
   });
 }
 function useSessions(enabled = true) {
@@ -137,96 +149,298 @@ function useClearData() {
   });
 }
 
+// components/DiagnosticsView.tsx
+import { Badge, Button, CopyButton, EmptyState, Skeleton, StatusDot } from "@hermes/plugin-sdk";
+
+// components/styles.ts
+var STYLE_ELEMENT_ID = "llm-interceptor-plugin-styles";
+var PLUGIN_CSS = `
+.lli-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-stroke-secondary, rgba(128, 128, 128, 0.35)) transparent;
+}
+.lli-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.lli-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.lli-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--ui-stroke-secondary, rgba(128, 128, 128, 0.35));
+  border-radius: 9999px;
+}
+.lli-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--ui-text-tertiary, rgba(128, 128, 128, 0.55));
+}
+.lli-row {
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.lli-row:hover {
+  background-color: var(--chrome-action-hover, rgba(128, 128, 128, 0.08)) !important;
+}
+`;
+function ensureInspectorStyles() {
+  if (typeof document === "undefined") return;
+  if (document.getElementById(STYLE_ELEMENT_ID)) return;
+  const style = document.createElement("style");
+  style.id = STYLE_ELEMENT_ID;
+  style.textContent = PLUGIN_CSS;
+  document.head.appendChild(style);
+}
+var PANE_COLUMN_STYLE = {
+  display: "flex",
+  flexDirection: "column",
+  height: "100%",
+  minHeight: 0,
+  minWidth: 0,
+  overflow: "hidden"
+};
+var PANE_HEADER_STYLE = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 6,
+  padding: "8px 10px",
+  borderBottom: "1px solid var(--ui-stroke-secondary)",
+  flexShrink: 0
+};
+var PANE_SCROLL_BODY_STYLE = {
+  flex: 1,
+  minHeight: 0,
+  overflowY: "auto",
+  overflowX: "hidden"
+};
+var COLLAPSED_PANE_STYLE = {
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "space-between",
+  width: 36,
+  flexShrink: 0,
+  height: "100%",
+  minHeight: 0,
+  padding: "8px 4px",
+  borderRight: "1px solid var(--ui-stroke-secondary)",
+  backgroundColor: "var(--ui-bg-secondary, transparent)"
+};
+var CARD_BOX_STYLE = {
+  borderRadius: 6,
+  border: "1px solid var(--ui-stroke-secondary)",
+  padding: 10
+};
+
+// components/DiagnosticsView.tsx
+import { jsx, jsxs } from "react/jsx-runtime";
+function formatBytes(bytes) {
+  if (bytes == null || Number.isNaN(bytes)) return "\u2014";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+function DiagnosticsView({ onClose }) {
+  const { data, isLoading, isFetching, error, refetch } = useDiagnostics(true, 100);
+  const reportText = data ? JSON.stringify(data, null, 2) : "";
+  const health = data?.health;
+  const hookEntries = health?.hook_counts ? Object.entries(health.hook_counts) : [];
+  return /* @__PURE__ */ jsxs("div", { style: PANE_COLUMN_STYLE, children: [
+    /* @__PURE__ */ jsxs("div", { style: PANE_HEADER_STYLE, children: [
+      /* @__PURE__ */ jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, minWidth: 0 }, children: [
+        /* @__PURE__ */ jsx(StatusDot, { tone: health?.ok ? health.last_error ? "warn" : "good" : "bad" }),
+        /* @__PURE__ */ jsx("span", { style: { fontSize: 12, fontWeight: 600, color: "var(--ui-text-primary)" }, children: "Plugin Diagnostics" }),
+        health?.version && /* @__PURE__ */ jsxs(Badge, { variant: "muted", size: "xs", children: [
+          "v",
+          health.version
+        ] })
+      ] }),
+      /* @__PURE__ */ jsxs("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
+        data && /* @__PURE__ */ jsx(CopyButton, { text: reportText, label: "Copy Report", showLabel: true, appearance: "inline" }),
+        /* @__PURE__ */ jsx(Button, { variant: "outline", size: "xs", disabled: isFetching, onClick: () => void refetch(), children: isFetching ? "Refreshing..." : "Refresh" }),
+        onClose && /* @__PURE__ */ jsx(Button, { variant: "ghost", size: "xs", onClick: onClose, children: "Back to Request" })
+      ] })
+    ] }),
+    /* @__PURE__ */ jsxs("div", { className: "lli-scroll", style: { ...PANE_SCROLL_BODY_STYLE, padding: 12 }, children: [
+      isLoading && /* @__PURE__ */ jsxs("div", { style: { display: "flex", flexDirection: "column", gap: 10 }, children: [
+        /* @__PURE__ */ jsx(Skeleton, { className: "h-16 w-full" }),
+        /* @__PURE__ */ jsx(Skeleton, { className: "h-24 w-full" }),
+        /* @__PURE__ */ jsx(Skeleton, { className: "h-48 w-full" })
+      ] }),
+      !isLoading && (error || !data || !health) && /* @__PURE__ */ jsx(
+        EmptyState,
+        {
+          title: "Diagnostics unavailable",
+          description: "Could not load /diagnostics from the Hermes plugin API."
+        }
+      ),
+      !isLoading && health && data && /* @__PURE__ */ jsxs("div", { style: { display: "flex", flexDirection: "column", gap: 12, fontSize: 12 }, children: [
+        health.last_error && /* @__PURE__ */ jsxs(
+          "div",
+          {
+            style: {
+              borderRadius: 6,
+              border: "1px solid rgba(239, 68, 68, 0.45)",
+              backgroundColor: "rgba(239, 68, 68, 0.08)",
+              padding: "8px 10px"
+            },
+            children: [
+              /* @__PURE__ */ jsx("div", { style: { fontWeight: 600, color: "#ef4444", marginBottom: 4 }, children: "Last Recorded Error" }),
+              /* @__PURE__ */ jsx(
+                "div",
+                {
+                  style: {
+                    fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                    fontSize: 11,
+                    overflowWrap: "anywhere",
+                    color: "var(--ui-text-primary)"
+                  },
+                  children: health.last_error
+                }
+              )
+            ]
+          }
+        ),
+        /* @__PURE__ */ jsxs(
+          "div",
+          {
+            style: {
+              display: "grid",
+              gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+              gap: 8
+            },
+            children: [
+              /* @__PURE__ */ jsxs("div", { style: CARD_BOX_STYLE, children: [
+                /* @__PURE__ */ jsx("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: "Rows" }),
+                /* @__PURE__ */ jsx("div", { style: { marginTop: 2, fontSize: 14, fontWeight: 600 }, children: health.rows })
+              ] }),
+              /* @__PURE__ */ jsxs("div", { style: CARD_BOX_STYLE, children: [
+                /* @__PURE__ */ jsx("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: "DB Size" }),
+                /* @__PURE__ */ jsx("div", { style: { marginTop: 2, fontSize: 14, fontWeight: 600 }, children: formatBytes(health.db_bytes) })
+              ] }),
+              /* @__PURE__ */ jsxs("div", { style: CARD_BOX_STYLE, children: [
+                /* @__PURE__ */ jsx("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: "Dropped" }),
+                /* @__PURE__ */ jsxs("div", { style: { marginTop: 2, fontSize: 14, fontWeight: 600 }, children: [
+                  health.dropped_pending,
+                  " / ",
+                  health.dropped_rows
+                ] })
+              ] }),
+              /* @__PURE__ */ jsxs("div", { style: CARD_BOX_STYLE, children: [
+                /* @__PURE__ */ jsx("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: "API PID" }),
+                /* @__PURE__ */ jsx("div", { style: { marginTop: 2, fontSize: 14, fontWeight: 600 }, children: health.pid ?? "\u2014" })
+              ] })
+            ]
+          }
+        ),
+        /* @__PURE__ */ jsxs("div", { style: CARD_BOX_STYLE, children: [
+          /* @__PURE__ */ jsx("div", { style: { fontWeight: 600, marginBottom: 8, color: "var(--ui-text-primary)" }, children: "Runtime Paths" }),
+          /* @__PURE__ */ jsx("div", { style: { display: "flex", flexDirection: "column", gap: 6, fontSize: 11 }, children: [
+            ["Data Dir", health.data_dir],
+            ["SQLite DB", health.db_path],
+            ["Log File", health.log_path]
+          ].map(([label, value]) => /* @__PURE__ */ jsxs(
+            "div",
+            {
+              style: {
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8
+              },
+              children: [
+                /* @__PURE__ */ jsx("span", { style: { color: "var(--ui-text-tertiary)", width: 76, flexShrink: 0 }, children: label }),
+                /* @__PURE__ */ jsx(
+                  "span",
+                  {
+                    style: {
+                      flex: 1,
+                      minWidth: 0,
+                      fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                      overflowWrap: "anywhere",
+                      color: "var(--ui-text-primary)"
+                    },
+                    children: value ?? "\u2014"
+                  }
+                ),
+                value && /* @__PURE__ */ jsx(CopyButton, { text: value, appearance: "icon" })
+              ]
+            },
+            String(label)
+          )) })
+        ] }),
+        hookEntries.length > 0 && /* @__PURE__ */ jsxs("div", { style: CARD_BOX_STYLE, children: [
+          /* @__PURE__ */ jsx("div", { style: { fontWeight: 600, marginBottom: 8, color: "var(--ui-text-primary)" }, children: "Hook Counters (persisted across processes)" }),
+          /* @__PURE__ */ jsx("div", { style: { display: "flex", flexWrap: "wrap", gap: 6 }, children: hookEntries.map(([name, count]) => /* @__PURE__ */ jsxs(Badge, { variant: count > 0 ? "default" : "muted", size: "xs", children: [
+            name,
+            ": ",
+            count
+          ] }, name)) })
+        ] }),
+        /* @__PURE__ */ jsxs("div", { style: CARD_BOX_STYLE, children: [
+          /* @__PURE__ */ jsxs(
+            "div",
+            {
+              style: {
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: 8
+              },
+              children: [
+                /* @__PURE__ */ jsxs("span", { style: { fontWeight: 600, color: "var(--ui-text-primary)" }, children: [
+                  "plugin.log (last ",
+                  data.log_tail.length,
+                  " lines)"
+                ] }),
+                data.log_tail.length > 0 && /* @__PURE__ */ jsx(
+                  CopyButton,
+                  {
+                    text: data.log_tail.join("\n"),
+                    label: "Copy Log",
+                    showLabel: true,
+                    appearance: "inline"
+                  }
+                )
+              ]
+            }
+          ),
+          data.log_tail.length === 0 ? /* @__PURE__ */ jsx("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: "Log file is empty or has not been created yet." }) : /* @__PURE__ */ jsx(
+            "pre",
+            {
+              className: "lli-scroll",
+              style: {
+                margin: 0,
+                maxHeight: 280,
+                overflowY: "auto",
+                overflowX: "auto",
+                padding: 8,
+                borderRadius: 4,
+                border: "1px solid var(--ui-stroke-secondary)",
+                backgroundColor: "var(--ui-bg-quaternary, rgba(128,128,128,0.08))",
+                fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                fontSize: 11,
+                lineHeight: 1.45,
+                color: "var(--ui-text-secondary)"
+              },
+              children: data.log_tail.join("\n")
+            }
+          )
+        ] })
+      ] })
+    ] })
+  ] });
+}
+
 // components/RequestDetail.tsx
+import { useMemo as useMemo2 } from "react";
 import {
-  Badge as Badge3,
-  EmptyState,
-  ScrollArea,
-  Skeleton,
-  StatusDot,
+  Badge as Badge6,
+  EmptyState as EmptyState5,
+  Skeleton as Skeleton2,
+  StatusDot as StatusDot2,
   Tabs,
   TabsList,
   TabsTrigger
 } from "@hermes/plugin-sdk";
-
-// components/JsonView.tsx
-import { useState } from "react";
-import { Badge, CopyButton } from "@hermes/plugin-sdk";
-import { jsx, jsxs } from "react/jsx-runtime";
-function JsonNode({ name, value, depth = 0 }) {
-  const isArray = Array.isArray(value);
-  const isObject = typeof value === "object" && value !== null && !isArray;
-  const entries = isArray ? value.map((v, i) => [String(i), v]) : isObject ? Object.entries(value) : null;
-  const defaultOpen = depth < 2 && (entries ? entries.length <= 50 : true);
-  const [open, setOpen] = useState(defaultOpen);
-  if (!entries) {
-    const formatted = typeof value === "string" ? JSON.stringify(value) : value === null ? "null" : String(value);
-    const colorClass = typeof value === "string" ? "text-emerald-600 dark:text-emerald-300" : typeof value === "number" ? "text-sky-600 dark:text-sky-300" : typeof value === "boolean" ? "text-amber-600 dark:text-amber-300" : "text-(--ui-text-tertiary)";
-    return /* @__PURE__ */ jsxs("div", { className: "pl-3 font-mono text-[0.6875rem] leading-5", children: [
-      name !== void 0 && /* @__PURE__ */ jsxs("span", { className: "text-(--ui-text-secondary)", children: [
-        '"',
-        name,
-        '": '
-      ] }),
-      /* @__PURE__ */ jsx("span", { className: `break-all ${colorClass}`, children: formatted })
-    ] });
-  }
-  const openBracket = isArray ? "[" : "{";
-  const closeBracket = isArray ? "]" : "}";
-  return /* @__PURE__ */ jsxs("div", { className: "pl-3 font-mono text-[0.6875rem] leading-5", children: [
-    /* @__PURE__ */ jsxs(
-      "button",
-      {
-        type: "button",
-        className: "inline-flex items-center gap-1 text-left hover:underline",
-        onClick: () => setOpen((prev) => !prev),
-        children: [
-          /* @__PURE__ */ jsx("span", { className: "text-(--ui-text-tertiary)", children: open ? "\u25BE" : "\u25B8" }),
-          name !== void 0 && /* @__PURE__ */ jsxs("span", { className: "text-(--ui-text-secondary)", children: [
-            '"',
-            name,
-            '": '
-          ] }),
-          /* @__PURE__ */ jsx("span", { className: "text-(--ui-text-tertiary)", children: open ? openBracket : `${openBracket} ${entries.length} ${isArray ? "items" : "keys"} ${closeBracket}` })
-        ]
-      }
-    ),
-    open && /* @__PURE__ */ jsxs("div", { className: "border-l border-(--ui-stroke-secondary) pl-2", children: [
-      entries.map(([k, v]) => /* @__PURE__ */ jsx(JsonNode, { name: isArray ? void 0 : k, value: v, depth: depth + 1 }, k)),
-      /* @__PURE__ */ jsx("div", { className: "pl-3 text-(--ui-text-tertiary)", children: closeBracket })
-    ] })
-  ] });
-}
-function JsonSection({ title, data }) {
-  if (data == null) return null;
-  const raw = JSON.stringify(data, null, 2);
-  const keyCount = typeof data === "object" && data !== null ? Object.keys(data).length : 0;
-  return /* @__PURE__ */ jsxs("div", { className: "rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-secondary) p-2.5", children: [
-    /* @__PURE__ */ jsxs("div", { className: "mb-2 flex items-center justify-between gap-2", children: [
-      /* @__PURE__ */ jsxs("div", { className: "flex items-center gap-1.5", children: [
-        /* @__PURE__ */ jsx("span", { className: "text-xs font-semibold text-(--ui-text-primary)", children: title }),
-        /* @__PURE__ */ jsxs(Badge, { variant: "muted", size: "xs", children: [
-          keyCount,
-          " keys"
-        ] })
-      ] }),
-      /* @__PURE__ */ jsx(CopyButton, { text: raw, label: "Copy JSON", showLabel: true, appearance: "inline" })
-    ] }),
-    /* @__PURE__ */ jsx("div", { className: "overflow-x-auto", children: /* @__PURE__ */ jsx(JsonNode, { value: data, depth: 0 }) })
-  ] });
-}
-function JsonView({ requestJson, responseJson, usageJson, errorJson }) {
-  return /* @__PURE__ */ jsxs("div", { className: "flex flex-col gap-3", children: [
-    /* @__PURE__ */ jsx(JsonSection, { title: "Error", data: errorJson }),
-    /* @__PURE__ */ jsx(JsonSection, { title: "Request", data: requestJson }),
-    /* @__PURE__ */ jsx(JsonSection, { title: "Response", data: responseJson }),
-    /* @__PURE__ */ jsx(JsonSection, { title: "Usage", data: usageJson })
-  ] });
-}
-
-// components/MessageView.tsx
-import { useState as useState2 } from "react";
-import { Badge as Badge2, Button, cn } from "@hermes/plugin-sdk";
 
 // normalize.ts
 function isRecord(value) {
@@ -381,6 +595,27 @@ function extractResponseMessage(responseJson) {
   }
   return null;
 }
+function extractTools(rawTools) {
+  if (!Array.isArray(rawTools)) return [];
+  const out = [];
+  for (const item of rawTools) {
+    if (!isRecord(item)) continue;
+    if (isRecord(item.function)) {
+      const fn = item.function;
+      out.push({
+        name: typeof fn.name === "string" && fn.name ? fn.name : "tool",
+        description: typeof fn.description === "string" ? fn.description : void 0,
+        parameters: fn.parameters
+      });
+      continue;
+    }
+    const name = typeof item.name === "string" && item.name ? item.name : typeof item.type === "string" ? item.type : "tool";
+    const description = typeof item.description === "string" ? item.description : void 0;
+    const parameters = item.input_schema ?? item.parameters;
+    out.push({ name, description, parameters });
+  }
+  return out;
+}
 function normalizeConversation(requestJson, responseJson) {
   const { body, truncated } = extractBody(requestJson);
   if (!body) {
@@ -390,6 +625,7 @@ function normalizeConversation(requestJson, responseJson) {
       truncated,
       systemPrompt: null,
       messages: respMsg2 ? [respMsg2] : [],
+      tools: [],
       toolCount: 0
     };
   }
@@ -421,33 +657,179 @@ function normalizeConversation(requestJson, responseJson) {
     recognized = true;
     normalized.push(respMsg);
   }
-  const toolCount = Array.isArray(body.tools) ? body.tools.length : 0;
+  const tools = extractTools(body.tools);
   return {
     recognized,
     truncated,
     systemPrompt,
     messages: normalized,
-    toolCount
+    tools,
+    toolCount: tools.length
   };
 }
 
-// components/MessageView.tsx
+// components/JsonView.tsx
+import { useState } from "react";
+import { Badge as Badge2, CopyButton as CopyButton2 } from "@hermes/plugin-sdk";
 import { jsx as jsx2, jsxs as jsxs2 } from "react/jsx-runtime";
+function JsonNode({ name, value, depth = 0 }) {
+  const isArray = Array.isArray(value);
+  const isObject = typeof value === "object" && value !== null && !isArray;
+  const entries = isArray ? value.map((v, i) => [String(i), v]) : isObject ? Object.entries(value) : null;
+  const defaultOpen = depth < 2 && (entries ? entries.length <= 50 : true);
+  const [open, setOpen] = useState(defaultOpen);
+  if (!entries) {
+    const formatted = typeof value === "string" ? JSON.stringify(value) : value === null ? "null" : String(value);
+    const color = typeof value === "string" ? "#10b981" : typeof value === "number" ? "#0ea5e9" : typeof value === "boolean" ? "#f59e0b" : "var(--ui-text-tertiary)";
+    return /* @__PURE__ */ jsxs2(
+      "div",
+      {
+        style: {
+          paddingLeft: 12,
+          fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+          fontSize: 11,
+          lineHeight: "20px"
+        },
+        children: [
+          name !== void 0 && /* @__PURE__ */ jsxs2("span", { style: { color: "var(--ui-text-secondary)" }, children: [
+            '"',
+            name,
+            '": '
+          ] }),
+          /* @__PURE__ */ jsx2("span", { style: { overflowWrap: "anywhere", color }, children: formatted })
+        ]
+      }
+    );
+  }
+  const openBracket = isArray ? "[" : "{";
+  const closeBracket = isArray ? "]" : "}";
+  return /* @__PURE__ */ jsxs2(
+    "div",
+    {
+      style: {
+        paddingLeft: 12,
+        fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+        fontSize: 11,
+        lineHeight: "20px"
+      },
+      children: [
+        /* @__PURE__ */ jsxs2(
+          "button",
+          {
+            type: "button",
+            onClick: () => setOpen((prev) => !prev),
+            style: {
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              background: "none",
+              border: "none",
+              padding: 0,
+              cursor: "pointer",
+              textAlign: "left"
+            },
+            children: [
+              /* @__PURE__ */ jsx2("span", { style: { color: "var(--ui-text-tertiary)" }, children: open ? "\u25BE" : "\u25B8" }),
+              name !== void 0 && /* @__PURE__ */ jsxs2("span", { style: { color: "var(--ui-text-secondary)" }, children: [
+                '"',
+                name,
+                '": '
+              ] }),
+              /* @__PURE__ */ jsx2("span", { style: { color: "var(--ui-text-tertiary)" }, children: open ? openBracket : `${openBracket} ${entries.length} ${isArray ? "items" : "keys"} ${closeBracket}` })
+            ]
+          }
+        ),
+        open && /* @__PURE__ */ jsxs2("div", { style: { borderLeft: "1px solid var(--ui-stroke-secondary)", paddingLeft: 8 }, children: [
+          entries.map(([k, v]) => /* @__PURE__ */ jsx2(JsonNode, { name: isArray ? void 0 : k, value: v, depth: depth + 1 }, k)),
+          /* @__PURE__ */ jsx2("div", { style: { paddingLeft: 12, color: "var(--ui-text-tertiary)" }, children: closeBracket })
+        ] })
+      ]
+    }
+  );
+}
+function JsonSection({ title, data }) {
+  if (data == null) return null;
+  const raw = JSON.stringify(data, null, 2);
+  const keyCount = typeof data === "object" && data !== null ? Object.keys(data).length : 0;
+  return /* @__PURE__ */ jsxs2(
+    "div",
+    {
+      style: {
+        borderRadius: 6,
+        border: "1px solid var(--ui-stroke-secondary)",
+        backgroundColor: "var(--ui-bg-secondary)",
+        padding: 10
+      },
+      children: [
+        /* @__PURE__ */ jsxs2(
+          "div",
+          {
+            style: {
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              marginBottom: 8
+            },
+            children: [
+              /* @__PURE__ */ jsxs2("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
+                /* @__PURE__ */ jsx2("span", { style: { fontSize: 12, fontWeight: 600, color: "var(--ui-text-primary)" }, children: title }),
+                /* @__PURE__ */ jsxs2(Badge2, { variant: "muted", size: "xs", children: [
+                  keyCount,
+                  " keys"
+                ] })
+              ] }),
+              /* @__PURE__ */ jsx2(CopyButton2, { text: raw, label: "Copy JSON", showLabel: true, appearance: "inline" })
+            ]
+          }
+        ),
+        /* @__PURE__ */ jsx2("div", { className: "lli-scroll", style: { overflowX: "auto" }, children: /* @__PURE__ */ jsx2(JsonNode, { value: data, depth: 0 }) })
+      ]
+    }
+  );
+}
+function JsonView({ requestJson, responseJson, usageJson, errorJson }) {
+  return /* @__PURE__ */ jsxs2("div", { style: { display: "flex", flexDirection: "column", gap: 12 }, children: [
+    /* @__PURE__ */ jsx2(JsonSection, { title: "Error", data: errorJson }),
+    /* @__PURE__ */ jsx2(JsonSection, { title: "Request", data: requestJson }),
+    /* @__PURE__ */ jsx2(JsonSection, { title: "Response", data: responseJson }),
+    /* @__PURE__ */ jsx2(JsonSection, { title: "Usage", data: usageJson })
+  ] });
+}
+
+// components/MessageView.tsx
+import { useState as useState2 } from "react";
+import { Badge as Badge3, Button as Button2, EmptyState as EmptyState2 } from "@hermes/plugin-sdk";
+import { jsx as jsx3, jsxs as jsxs3 } from "react/jsx-runtime";
 var COLLAPSE_THRESHOLD = 2e3;
-function CollapsibleText({ text, className }) {
+function CollapsibleText({ text, mono, style }) {
   const [expanded, setExpanded] = useState2(false);
   const needsFold = text.length > COLLAPSE_THRESHOLD;
   const shown = needsFold && !expanded ? `${text.slice(0, COLLAPSE_THRESHOLD)}...` : text;
-  return /* @__PURE__ */ jsxs2("div", { children: [
-    /* @__PURE__ */ jsx2("div", { className: cn("text-xs leading-relaxed break-words whitespace-pre-wrap", className), children: shown }),
-    needsFold && /* @__PURE__ */ jsx2(
-      Button,
+  return /* @__PURE__ */ jsxs3("div", { children: [
+    /* @__PURE__ */ jsx3(
+      "div",
+      {
+        style: {
+          fontSize: mono ? 11 : 12,
+          lineHeight: 1.55,
+          overflowWrap: "anywhere",
+          whiteSpace: "pre-wrap",
+          fontFamily: mono ? "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)" : void 0,
+          color: "var(--ui-text-primary)",
+          ...style
+        },
+        children: shown
+      }
+    ),
+    needsFold && /* @__PURE__ */ jsx3(
+      Button2,
       {
         variant: "ghost",
         size: "xs",
-        className: "mt-1 h-5 px-1.5 text-[0.6875rem]",
+        style: { marginTop: 4, height: 22, padding: "0 6px", fontSize: 11 },
         onClick: () => setExpanded((prev) => !prev),
-        children: expanded ? "Collapse" : `Show all (${text.length} chars)`
+        children: expanded ? "Collapse" : `Show all (${text.length.toLocaleString()} chars)`
       }
     )
   ] });
@@ -455,114 +837,534 @@ function CollapsibleText({ text, className }) {
 function MessageCard({ msg }) {
   const [openToolArgs, setOpenToolArgs] = useState2({});
   const [openThinking, setOpenThinking] = useState2(false);
-  const roleStyle = msg.role === "user" ? "ml-6 border-(--ui-accent)/35 bg-(--ui-accent)/8" : msg.role === "tool" ? "border-(--ui-stroke-secondary) bg-(--ui-bg-quaternary)/50" : "mr-6 border-(--ui-stroke-secondary) bg-(--ui-bg-secondary)";
-  return /* @__PURE__ */ jsxs2("div", { className: cn("rounded-md border p-2.5", roleStyle), children: [
-    /* @__PURE__ */ jsxs2("div", { className: "mb-1.5 flex items-center justify-between gap-2", children: [
-      /* @__PURE__ */ jsxs2("div", { className: "flex items-center gap-1.5", children: [
-        /* @__PURE__ */ jsx2(Badge2, { variant: msg.role === "user" ? "default" : "muted", size: "xs", children: msg.role }),
-        msg.toolCallId && /* @__PURE__ */ jsx2("span", { className: "font-mono text-[0.65rem] text-(--ui-text-tertiary)", children: msg.toolCallId })
-      ] }),
-      msg.source === "response" && /* @__PURE__ */ jsx2(Badge2, { variant: "success", size: "xs", children: "response" })
-    ] }),
-    msg.thinking && /* @__PURE__ */ jsxs2("div", { className: "mb-2 rounded border border-(--ui-stroke-secondary) bg-(--ui-bg-quaternary)/40 px-2 py-1.5", children: [
-      /* @__PURE__ */ jsx2(
-        "button",
-        {
-          type: "button",
-          className: "text-[0.6875rem] font-medium text-(--ui-text-tertiary) hover:text-(--ui-text-primary)",
-          onClick: () => setOpenThinking((prev) => !prev),
-          children: openThinking ? "\u25BE Thinking" : `\u25B8 Thinking (${msg.thinking.length} chars)`
-        }
-      ),
-      openThinking && /* @__PURE__ */ jsx2(CollapsibleText, { text: msg.thinking, className: "mt-1 text-(--ui-text-secondary)" })
-    ] }),
-    msg.text && /* @__PURE__ */ jsx2(CollapsibleText, { text: msg.text, className: "text-(--ui-text-primary)" }),
-    msg.toolCalls && msg.toolCalls.length > 0 && /* @__PURE__ */ jsx2("div", { className: "mt-2 flex flex-col gap-1.5", children: msg.toolCalls.map((tc, idx) => {
+  const cardStyle = msg.role === "user" ? {
+    marginLeft: 24,
+    borderRadius: 6,
+    border: "1px solid var(--ui-accent)",
+    backgroundColor: "var(--ui-bg-quaternary, rgba(59, 130, 246, 0.08))",
+    padding: 10
+  } : msg.role === "tool" ? {
+    borderRadius: 6,
+    border: "1px solid var(--ui-stroke-secondary)",
+    backgroundColor: "var(--ui-bg-quaternary, rgba(128, 128, 128, 0.06))",
+    padding: 10
+  } : {
+    marginRight: 24,
+    borderRadius: 6,
+    border: "1px solid var(--ui-stroke-secondary)",
+    backgroundColor: "var(--ui-bg-secondary)",
+    padding: 10
+  };
+  return /* @__PURE__ */ jsxs3("div", { style: cardStyle, children: [
+    /* @__PURE__ */ jsxs3(
+      "div",
+      {
+        style: {
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          marginBottom: 6
+        },
+        children: [
+          /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
+            /* @__PURE__ */ jsx3(Badge3, { variant: msg.role === "user" ? "default" : "muted", size: "xs", children: msg.role }),
+            msg.toolCallId && /* @__PURE__ */ jsx3(
+              "span",
+              {
+                style: {
+                  fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                  fontSize: 10,
+                  color: "var(--ui-text-tertiary)"
+                },
+                children: msg.toolCallId
+              }
+            )
+          ] }),
+          msg.source === "response" && /* @__PURE__ */ jsx3(Badge3, { variant: "success", size: "xs", children: "response" })
+        ]
+      }
+    ),
+    msg.thinking && /* @__PURE__ */ jsxs3(
+      "div",
+      {
+        style: {
+          marginBottom: 8,
+          borderRadius: 4,
+          border: "1px solid var(--ui-stroke-secondary)",
+          backgroundColor: "var(--ui-bg-quaternary, rgba(128, 128, 128, 0.06))",
+          padding: "6px 8px"
+        },
+        children: [
+          /* @__PURE__ */ jsx3(
+            "button",
+            {
+              type: "button",
+              onClick: () => setOpenThinking((prev) => !prev),
+              style: {
+                background: "none",
+                border: "none",
+                padding: 0,
+                cursor: "pointer",
+                fontSize: 11,
+                fontWeight: 500,
+                color: "var(--ui-text-tertiary)"
+              },
+              children: openThinking ? "\u25BE Thinking" : `\u25B8 Thinking (${msg.thinking.length.toLocaleString()} chars)`
+            }
+          ),
+          openThinking && /* @__PURE__ */ jsx3(
+            CollapsibleText,
+            {
+              text: msg.thinking,
+              style: { marginTop: 6, color: "var(--ui-text-secondary)" }
+            }
+          )
+        ]
+      }
+    ),
+    msg.text && /* @__PURE__ */ jsx3(CollapsibleText, { text: msg.text }),
+    msg.toolCalls && msg.toolCalls.length > 0 && /* @__PURE__ */ jsx3("div", { style: { marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }, children: msg.toolCalls.map((tc, idx) => {
       const isOpen = Boolean(openToolArgs[idx]);
-      return /* @__PURE__ */ jsxs2(
+      return /* @__PURE__ */ jsxs3(
         "div",
         {
-          className: "rounded border border-(--ui-stroke-secondary) bg-(--ui-bg-quaternary)/40 px-2 py-1.5",
+          style: {
+            borderRadius: 4,
+            border: "1px solid var(--ui-stroke-secondary)",
+            backgroundColor: "var(--ui-bg-quaternary, rgba(128, 128, 128, 0.06))",
+            padding: "6px 8px"
+          },
           children: [
-            /* @__PURE__ */ jsxs2(
+            /* @__PURE__ */ jsxs3(
               "button",
               {
                 type: "button",
-                className: "flex w-full items-center justify-between text-left text-xs font-medium text-(--ui-text-primary)",
                 onClick: () => setOpenToolArgs((prev) => ({ ...prev, [idx]: !prev[idx] })),
+                style: {
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  width: "100%",
+                  background: "none",
+                  border: "none",
+                  padding: 0,
+                  cursor: "pointer",
+                  textAlign: "left",
+                  fontSize: 12,
+                  fontWeight: 500,
+                  color: "var(--ui-text-primary)"
+                },
                 children: [
-                  /* @__PURE__ */ jsxs2("span", { className: "font-mono", children: [
-                    isOpen ? "\u25BE" : "\u25B8",
-                    " ",
-                    tc.name
-                  ] }),
-                  tc.id && /* @__PURE__ */ jsx2("span", { className: "font-mono text-[0.65rem] text-(--ui-text-tertiary)", children: tc.id })
+                  /* @__PURE__ */ jsxs3(
+                    "span",
+                    {
+                      style: {
+                        fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)"
+                      },
+                      children: [
+                        isOpen ? "\u25BE" : "\u25B8",
+                        " ",
+                        tc.name
+                      ]
+                    }
+                  ),
+                  tc.id && /* @__PURE__ */ jsx3(
+                    "span",
+                    {
+                      style: {
+                        fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                        fontSize: 10,
+                        color: "var(--ui-text-tertiary)"
+                      },
+                      children: tc.id
+                    }
+                  )
                 ]
               }
             ),
-            isOpen && /* @__PURE__ */ jsx2("pre", { className: "mt-1.5 overflow-x-auto font-mono text-[0.6875rem] text-(--ui-text-secondary)", children: typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args, null, 2) })
+            isOpen && /* @__PURE__ */ jsx3(
+              "pre",
+              {
+                className: "lli-scroll",
+                style: {
+                  margin: "6px 0 0 0",
+                  overflowX: "auto",
+                  fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                  fontSize: 11,
+                  color: "var(--ui-text-secondary)"
+                },
+                children: typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args, null, 2)
+              }
+            )
           ]
         },
         `${tc.name}-${idx}`
       );
     }) }),
-    msg.toolResults && msg.toolResults.length > 0 && /* @__PURE__ */ jsx2("div", { className: "mt-2 flex flex-col gap-1.5", children: msg.toolResults.map((tr, idx) => /* @__PURE__ */ jsxs2(
+    msg.toolResults && msg.toolResults.length > 0 && /* @__PURE__ */ jsx3("div", { style: { marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }, children: msg.toolResults.map((tr, idx) => /* @__PURE__ */ jsxs3(
       "div",
       {
-        className: "rounded border border-(--ui-stroke-secondary) bg-(--ui-bg-quaternary)/30 px-2 py-1.5",
+        style: {
+          borderRadius: 4,
+          border: "1px solid var(--ui-stroke-secondary)",
+          backgroundColor: "var(--ui-bg-quaternary, rgba(128, 128, 128, 0.05))",
+          padding: "6px 8px"
+        },
         children: [
-          /* @__PURE__ */ jsxs2("div", { className: "mb-1 flex items-center gap-1.5 text-[0.6875rem] text-(--ui-text-tertiary)", children: [
-            /* @__PURE__ */ jsx2(Badge2, { variant: tr.isError ? "destructive" : "outline", size: "xs", children: "tool_result" }),
-            tr.toolUseId && /* @__PURE__ */ jsx2("span", { className: "font-mono", children: tr.toolUseId })
-          ] }),
-          /* @__PURE__ */ jsx2(CollapsibleText, { text: tr.content, className: "font-mono text-[0.6875rem]" })
+          /* @__PURE__ */ jsxs3(
+            "div",
+            {
+              style: {
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                marginBottom: 4,
+                fontSize: 11,
+                color: "var(--ui-text-tertiary)"
+              },
+              children: [
+                /* @__PURE__ */ jsx3(Badge3, { variant: tr.isError ? "destructive" : "outline", size: "xs", children: "tool_result" }),
+                tr.toolUseId && /* @__PURE__ */ jsx3(
+                  "span",
+                  {
+                    style: {
+                      fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)"
+                    },
+                    children: tr.toolUseId
+                  }
+                )
+              ]
+            }
+          ),
+          /* @__PURE__ */ jsx3(CollapsibleText, { text: tr.content, mono: true })
         ]
       },
       `${tr.toolUseId ?? "res"}-${idx}`
     )) })
   ] });
 }
-function MessageView({ requestJson, responseJson }) {
-  const [showSystem, setShowSystem] = useState2(false);
-  const parsed = normalizeConversation(requestJson, responseJson);
-  return /* @__PURE__ */ jsxs2("div", { className: "flex flex-col gap-2.5", children: [
-    parsed.truncated && /* @__PURE__ */ jsx2("div", { className: "rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-(--ui-text-primary)", children: "Payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Check Raw tab for the truncated preview or increase HERMES_PLUGIN_PAYLOAD_MAX_CHARS in ~/.hermes/.env." }),
-    parsed.systemPrompt && /* @__PURE__ */ jsxs2("div", { className: "rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-quaternary)/50 px-3 py-2", children: [
-      /* @__PURE__ */ jsxs2(
-        "button",
+function MessageView({ conversation, requestJson, responseJson }) {
+  return /* @__PURE__ */ jsxs3("div", { style: { display: "flex", flexDirection: "column", gap: 10 }, children: [
+    conversation.truncated && /* @__PURE__ */ jsx3(
+      "div",
+      {
+        style: {
+          borderRadius: 6,
+          border: "1px solid rgba(245, 158, 11, 0.45)",
+          backgroundColor: "rgba(245, 158, 11, 0.1)",
+          padding: "8px 10px",
+          fontSize: 12,
+          color: "var(--ui-text-primary)"
+        },
+        children: "Payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Check Raw JSON tab for the truncated preview or increase HERMES_PLUGIN_PAYLOAD_MAX_CHARS in ~/.hermes/.env."
+      }
+    ),
+    !conversation.recognized && /* @__PURE__ */ jsxs3(
+      "div",
+      {
+        style: {
+          borderRadius: 6,
+          border: "1px solid var(--ui-stroke-secondary)",
+          padding: 12,
+          fontSize: 12,
+          color: "var(--ui-text-secondary)"
+        },
+        children: [
+          /* @__PURE__ */ jsx3("div", { style: { marginBottom: 8, fontWeight: 500 }, children: "Unrecognized message payload shape \u2014 inspect the Raw JSON tab for full payload." }),
+          /* @__PURE__ */ jsx3(
+            "pre",
+            {
+              className: "lli-scroll",
+              style: {
+                margin: 0,
+                overflowX: "auto",
+                fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                fontSize: 11,
+                color: "var(--ui-text-tertiary)"
+              },
+              children: JSON.stringify({ request: requestJson, response: responseJson }, null, 2)
+            }
+          )
+        ]
+      }
+    ),
+    conversation.recognized && conversation.messages.length === 0 && /* @__PURE__ */ jsx3("div", { style: { padding: 16 }, children: /* @__PURE__ */ jsx3(
+      EmptyState2,
+      {
+        title: "No non-system messages",
+        description: "Check the System, Tools, or Raw JSON tabs for request details."
+      }
+    ) }),
+    conversation.messages.map((msg, idx) => /* @__PURE__ */ jsx3(MessageCard, { msg }, idx))
+  ] });
+}
+
+// components/SystemView.tsx
+import { Badge as Badge4, CopyButton as CopyButton3, EmptyState as EmptyState3 } from "@hermes/plugin-sdk";
+import { jsx as jsx4, jsxs as jsxs4 } from "react/jsx-runtime";
+function SystemView({ systemPrompt, truncated }) {
+  if (!systemPrompt) {
+    return /* @__PURE__ */ jsx4("div", { style: { padding: 24 }, children: /* @__PURE__ */ jsx4(
+      EmptyState3,
+      {
+        title: "No system prompt",
+        description: truncated ? "Request payload was truncated upstream by Hermes before the system prompt could be preserved." : "This request did not include a top-level system or instructions field."
+      }
+    ) });
+  }
+  const lineCount = systemPrompt.split("\n").length;
+  return /* @__PURE__ */ jsxs4("div", { style: { display: "flex", flexDirection: "column", gap: 10 }, children: [
+    truncated && /* @__PURE__ */ jsx4(
+      "div",
+      {
+        style: {
+          borderRadius: 6,
+          border: "1px solid rgba(245, 158, 11, 0.45)",
+          backgroundColor: "rgba(245, 158, 11, 0.1)",
+          padding: "8px 10px",
+          fontSize: 12,
+          color: "var(--ui-text-primary)"
+        },
+        children: "Payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). The text below may be incomplete."
+      }
+    ),
+    /* @__PURE__ */ jsxs4(
+      "div",
+      {
+        style: {
+          ...CARD_BOX_STYLE,
+          backgroundColor: "var(--ui-bg-secondary)"
+        },
+        children: [
+          /* @__PURE__ */ jsxs4(
+            "div",
+            {
+              style: {
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                marginBottom: 10,
+                paddingBottom: 8,
+                borderBottom: "1px solid var(--ui-stroke-secondary)"
+              },
+              children: [
+                /* @__PURE__ */ jsxs4("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
+                  /* @__PURE__ */ jsx4(Badge4, { variant: "muted", size: "xs", children: "system" }),
+                  /* @__PURE__ */ jsxs4(
+                    "span",
+                    {
+                      style: {
+                        fontSize: 11,
+                        fontVariantNumeric: "tabular-nums",
+                        color: "var(--ui-text-tertiary)"
+                      },
+                      children: [
+                        systemPrompt.length.toLocaleString(),
+                        " chars \xB7 ",
+                        lineCount.toLocaleString(),
+                        " lines"
+                      ]
+                    }
+                  )
+                ] }),
+                /* @__PURE__ */ jsx4(CopyButton3, { text: systemPrompt, label: "Copy System Prompt", showLabel: true, appearance: "inline" })
+              ]
+            }
+          ),
+          /* @__PURE__ */ jsx4(
+            "pre",
+            {
+              style: {
+                margin: 0,
+                whiteSpace: "pre-wrap",
+                overflowWrap: "anywhere",
+                fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                fontSize: 12,
+                lineHeight: 1.55,
+                color: "var(--ui-text-primary)"
+              },
+              children: systemPrompt
+            }
+          )
+        ]
+      }
+    )
+  ] });
+}
+
+// components/ToolsView.tsx
+import { useMemo, useState as useState3 } from "react";
+import { Badge as Badge5, Button as Button3, CopyButton as CopyButton4, EmptyState as EmptyState4, SearchField } from "@hermes/plugin-sdk";
+import { jsx as jsx5, jsxs as jsxs5 } from "react/jsx-runtime";
+function ToolsView({ tools, toolCount, truncated }) {
+  const [filter, setFilter] = useState3("");
+  const [expandedMap, setExpandedMap] = useState3({});
+  const filtered = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return tools;
+    return tools.filter(
+      (tool) => tool.name.toLowerCase().includes(q) || tool.description && tool.description.toLowerCase().includes(q)
+    );
+  }, [tools, filter]);
+  if (tools.length === 0) {
+    return /* @__PURE__ */ jsx5("div", { style: { padding: 24 }, children: /* @__PURE__ */ jsx5(
+      EmptyState4,
+      {
+        title: "No tools attached",
+        description: truncated && toolCount > 0 ? `Payload was truncated upstream (${toolCount} tool count recorded in metadata). Check Raw JSON.` : "This LLM request did not declare any function or tool definitions."
+      }
+    ) });
+  }
+  const allExpanded = filtered.length > 0 && filtered.every((t) => expandedMap[t.name]);
+  const toggleAll = () => {
+    const nextState = !allExpanded;
+    const updated = {};
+    for (const t of filtered) {
+      updated[t.name] = nextState;
+    }
+    setExpandedMap((prev) => ({ ...prev, ...updated }));
+  };
+  return /* @__PURE__ */ jsxs5("div", { style: { display: "flex", flexDirection: "column", gap: 10 }, children: [
+    /* @__PURE__ */ jsxs5("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }, children: [
+      /* @__PURE__ */ jsx5("div", { style: { flex: 1, minWidth: 160 }, children: /* @__PURE__ */ jsx5(
+        SearchField,
         {
-          type: "button",
-          className: "flex w-full items-center justify-between text-left text-xs font-medium text-(--ui-text-secondary)",
-          onClick: () => setShowSystem((prev) => !prev),
+          placeholder: `Filter ${tools.length} tools...`,
+          value: filter,
+          onChange: setFilter,
+          onClear: () => setFilter(""),
+          variant: "box"
+        }
+      ) }),
+      /* @__PURE__ */ jsx5(Button3, { variant: "outline", size: "xs", onClick: toggleAll, children: allExpanded ? "Collapse All" : "Expand All" })
+    ] }),
+    filtered.length === 0 && /* @__PURE__ */ jsxs5(
+      "div",
+      {
+        style: {
+          padding: "20px 12px",
+          textAlign: "center",
+          fontSize: 12,
+          color: "var(--ui-text-tertiary)"
+        },
+        children: [
+          'No tool definitions match "',
+          filter,
+          '".'
+        ]
+      }
+    ),
+    filtered.map((tool, idx) => {
+      const isOpen = Boolean(expandedMap[tool.name]);
+      const schemaStr = tool.parameters !== void 0 ? JSON.stringify(tool.parameters, null, 2) : null;
+      return /* @__PURE__ */ jsxs5(
+        "div",
+        {
+          style: {
+            ...CARD_BOX_STYLE,
+            backgroundColor: "var(--ui-bg-secondary)"
+          },
           children: [
-            /* @__PURE__ */ jsx2("span", { children: showSystem ? "\u25BE System Prompt" : "\u25B8 System Prompt" }),
-            /* @__PURE__ */ jsxs2("span", { className: "text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)", children: [
-              parsed.systemPrompt.length,
-              " chars \xB7 ",
-              parsed.toolCount,
-              " tools"
-            ] })
+            /* @__PURE__ */ jsxs5(
+              "div",
+              {
+                style: {
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8
+                },
+                children: [
+                  /* @__PURE__ */ jsxs5(
+                    "button",
+                    {
+                      type: "button",
+                      onClick: () => setExpandedMap((prev) => ({ ...prev, [tool.name]: !prev[tool.name] })),
+                      style: {
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        flex: 1,
+                        minWidth: 0,
+                        background: "none",
+                        border: "none",
+                        padding: 0,
+                        cursor: "pointer",
+                        textAlign: "left",
+                        color: "var(--ui-text-primary)"
+                      },
+                      children: [
+                        /* @__PURE__ */ jsx5("span", { style: { color: "var(--ui-text-tertiary)", fontSize: 12 }, children: isOpen ? "\u25BE" : "\u25B8" }),
+                        /* @__PURE__ */ jsx5(
+                          "span",
+                          {
+                            style: {
+                              fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                              fontSize: 12,
+                              fontWeight: 600,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap"
+                            },
+                            children: tool.name
+                          }
+                        ),
+                        /* @__PURE__ */ jsxs5(Badge5, { variant: "muted", size: "xs", children: [
+                          "#",
+                          idx + 1
+                        ] })
+                      ]
+                    }
+                  ),
+                  schemaStr && /* @__PURE__ */ jsx5(CopyButton4, { text: schemaStr, label: "Copy Schema", showLabel: true, appearance: "inline" })
+                ]
+              }
+            ),
+            tool.description && /* @__PURE__ */ jsx5(
+              "div",
+              {
+                style: {
+                  marginTop: 6,
+                  fontSize: 12,
+                  lineHeight: 1.45,
+                  color: "var(--ui-text-secondary)",
+                  whiteSpace: "pre-wrap",
+                  overflowWrap: "anywhere"
+                },
+                children: tool.description
+              }
+            ),
+            isOpen && schemaStr && /* @__PURE__ */ jsx5(
+              "pre",
+              {
+                className: "lli-scroll",
+                style: {
+                  margin: "8px 0 0 0",
+                  padding: 8,
+                  borderRadius: 4,
+                  border: "1px solid var(--ui-stroke-secondary)",
+                  backgroundColor: "var(--ui-bg-quaternary, rgba(128,128,128,0.08))",
+                  overflowX: "auto",
+                  fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                  fontSize: 11,
+                  lineHeight: 1.45,
+                  color: "var(--ui-text-secondary)"
+                },
+                children: schemaStr
+              }
+            )
           ]
-        }
-      ),
-      showSystem && /* @__PURE__ */ jsx2(
-        CollapsibleText,
-        {
-          text: parsed.systemPrompt,
-          className: "mt-2 text-(--ui-text-primary)"
-        }
-      )
-    ] }),
-    !parsed.recognized && /* @__PURE__ */ jsxs2("div", { className: "rounded-md border border-(--ui-stroke-secondary) p-3 text-xs text-(--ui-text-secondary)", children: [
-      /* @__PURE__ */ jsx2("div", { className: "mb-2 font-medium", children: "Unrecognized message payload shape \u2014 inspect the Raw tab for full JSON." }),
-      /* @__PURE__ */ jsx2("pre", { className: "overflow-x-auto font-mono text-[0.6875rem] text-(--ui-text-tertiary)", children: JSON.stringify({ request: requestJson, response: responseJson }, null, 2) })
-    ] }),
-    parsed.messages.map((msg, idx) => /* @__PURE__ */ jsx2(MessageCard, { msg }, idx))
+        },
+        `${tool.name}-${idx}`
+      );
+    })
   ] });
 }
 
 // components/UsageView.tsx
-import { jsx as jsx3, jsxs as jsxs3 } from "react/jsx-runtime";
+import { jsx as jsx6, jsxs as jsxs6 } from "react/jsx-runtime";
 function UsageView({ detail }) {
   const inp = detail.input_tokens ?? 0;
   const out = detail.output_tokens ?? 0;
@@ -573,114 +1375,225 @@ function UsageView({ detail }) {
   const tokensPerMessage = detail.message_count && detail.message_count > 0 && detail.input_tokens != null ? Math.round(detail.input_tokens / detail.message_count) : null;
   const tokensPerTool = detail.assistant_tool_call_count && detail.assistant_tool_call_count > 0 && detail.output_tokens != null ? Math.round(detail.output_tokens / detail.assistant_tool_call_count) : null;
   const usageEntries = detail.usage_json && typeof detail.usage_json === "object" ? Object.entries(detail.usage_json) : [];
-  return /* @__PURE__ */ jsxs3("div", { className: "flex flex-col gap-3 text-xs", children: [
-    /* @__PURE__ */ jsxs3("div", { className: "grid grid-cols-2 gap-2 sm:grid-cols-4", children: [
-      /* @__PURE__ */ jsxs3("div", { className: "rounded-md border border-(--ui-stroke-secondary) p-2.5", children: [
-        /* @__PURE__ */ jsx3("div", { className: "text-[0.6875rem] text-(--ui-text-tertiary)", children: "Input Tokens" }),
-        /* @__PURE__ */ jsx3("div", { className: "mt-0.5 text-sm font-semibold tabular-nums", children: formatTokens(detail.input_tokens) })
-      ] }),
-      /* @__PURE__ */ jsxs3("div", { className: "rounded-md border border-(--ui-stroke-secondary) p-2.5", children: [
-        /* @__PURE__ */ jsx3("div", { className: "text-[0.6875rem] text-(--ui-text-tertiary)", children: "Output Tokens" }),
-        /* @__PURE__ */ jsx3("div", { className: "mt-0.5 text-sm font-semibold tabular-nums", children: formatTokens(detail.output_tokens) })
-      ] }),
-      /* @__PURE__ */ jsxs3("div", { className: "rounded-md border border-(--ui-stroke-secondary) p-2.5", children: [
-        /* @__PURE__ */ jsx3("div", { className: "text-[0.6875rem] text-(--ui-text-tertiary)", children: "Duration" }),
-        /* @__PURE__ */ jsx3("div", { className: "mt-0.5 text-sm font-semibold tabular-nums", children: formatDuration(detail.duration_ms) })
-      ] }),
-      /* @__PURE__ */ jsxs3("div", { className: "rounded-md border border-(--ui-stroke-secondary) p-2.5", children: [
-        /* @__PURE__ */ jsx3("div", { className: "text-[0.6875rem] text-(--ui-text-tertiary)", children: "TTFT" }),
-        /* @__PURE__ */ jsx3("div", { className: "mt-0.5 text-sm font-semibold tabular-nums", children: formatDuration(ttftMs) })
-      ] })
+  return /* @__PURE__ */ jsxs6("div", { style: { display: "flex", flexDirection: "column", gap: 12, fontSize: 12 }, children: [
+    /* @__PURE__ */ jsx6(
+      "div",
+      {
+        style: {
+          display: "grid",
+          gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+          gap: 8
+        },
+        children: [
+          ["Input Tokens", formatTokens(detail.input_tokens)],
+          ["Output Tokens", formatTokens(detail.output_tokens)],
+          ["Duration", formatDuration(detail.duration_ms)],
+          ["TTFT", formatDuration(ttftMs)]
+        ].map(([label, val]) => /* @__PURE__ */ jsxs6("div", { style: CARD_BOX_STYLE, children: [
+          /* @__PURE__ */ jsx6("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: label }),
+          /* @__PURE__ */ jsx6(
+            "div",
+            {
+              style: {
+                marginTop: 2,
+                fontSize: 14,
+                fontWeight: 600,
+                fontVariantNumeric: "tabular-nums"
+              },
+              children: val
+            }
+          )
+        ] }, label))
+      }
+    ),
+    /* @__PURE__ */ jsxs6("div", { style: CARD_BOX_STYLE, children: [
+      /* @__PURE__ */ jsxs6(
+        "div",
+        {
+          style: {
+            display: "flex",
+            justifyContent: "space-between",
+            marginBottom: 6,
+            fontSize: 11,
+            color: "var(--ui-text-secondary)"
+          },
+          children: [
+            /* @__PURE__ */ jsxs6("span", { children: [
+              "Input (",
+              inPct,
+              "%)"
+            ] }),
+            /* @__PURE__ */ jsxs6("span", { children: [
+              "Output (",
+              outPct,
+              "%)"
+            ] })
+          ]
+        }
+      ),
+      /* @__PURE__ */ jsxs6(
+        "div",
+        {
+          style: {
+            display: "flex",
+            height: 10,
+            width: "100%",
+            overflow: "hidden",
+            borderRadius: 9999,
+            backgroundColor: "var(--ui-bg-quaternary, rgba(128,128,128,0.15))"
+          },
+          children: [
+            /* @__PURE__ */ jsx6("div", { style: { height: "100%", width: `${inPct}%`, backgroundColor: "var(--ui-accent)" } }),
+            /* @__PURE__ */ jsx6("div", { style: { height: "100%", width: `${outPct}%`, backgroundColor: "#10b981" } })
+          ]
+        }
+      )
     ] }),
-    /* @__PURE__ */ jsxs3("div", { className: "rounded-md border border-(--ui-stroke-secondary) p-3", children: [
-      /* @__PURE__ */ jsxs3("div", { className: "mb-1.5 flex justify-between text-[0.6875rem] text-(--ui-text-secondary)", children: [
-        /* @__PURE__ */ jsxs3("span", { children: [
-          "Input (",
-          inPct,
-          "%)"
-        ] }),
-        /* @__PURE__ */ jsxs3("span", { children: [
-          "Output (",
-          outPct,
-          "%)"
-        ] })
-      ] }),
-      /* @__PURE__ */ jsxs3("div", { className: "flex h-2.5 w-full overflow-hidden rounded-full bg-(--ui-bg-quaternary)", children: [
-        /* @__PURE__ */ jsx3("div", { className: "h-full bg-(--ui-accent)", style: { width: `${inPct}%` } }),
-        /* @__PURE__ */ jsx3("div", { className: "h-full bg-emerald-500/80", style: { width: `${outPct}%` } })
-      ] })
-    ] }),
-    /* @__PURE__ */ jsxs3("div", { className: "grid grid-cols-2 gap-2 rounded-md border border-(--ui-stroke-secondary) p-3 text-[0.6875rem]", children: [
-      /* @__PURE__ */ jsxs3("div", { children: [
-        /* @__PURE__ */ jsx3("span", { className: "text-(--ui-text-tertiary)", children: "Finish Reason: " }),
-        /* @__PURE__ */ jsx3("span", { className: "font-mono", children: detail.finish_reason ?? "\u2014" })
-      ] }),
-      /* @__PURE__ */ jsxs3("div", { children: [
-        /* @__PURE__ */ jsx3("span", { className: "text-(--ui-text-tertiary)", children: "Retries: " }),
-        /* @__PURE__ */ jsx3("span", { className: "font-mono", children: detail.retry_count ?? 0 })
-      ] }),
-      /* @__PURE__ */ jsxs3("div", { children: [
-        /* @__PURE__ */ jsx3("span", { className: "text-(--ui-text-tertiary)", children: "Messages / Tools: " }),
-        /* @__PURE__ */ jsxs3("span", { className: "font-mono", children: [
-          detail.message_count ?? "\u2014",
-          " / ",
-          detail.tool_count ?? "\u2014"
-        ] })
-      ] }),
-      /* @__PURE__ */ jsxs3("div", { children: [
-        /* @__PURE__ */ jsx3("span", { className: "text-(--ui-text-tertiary)", children: "Approx Pre Tokens: " }),
-        /* @__PURE__ */ jsx3("span", { className: "font-mono", children: formatTokens(detail.approx_input_tokens) })
-      ] }),
-      /* @__PURE__ */ jsxs3("div", { children: [
-        /* @__PURE__ */ jsx3("span", { className: "text-(--ui-text-tertiary)", children: "Input / Msg: " }),
-        /* @__PURE__ */ jsx3("span", { className: "font-mono", children: formatTokens(tokensPerMessage) })
-      ] }),
-      /* @__PURE__ */ jsxs3("div", { children: [
-        /* @__PURE__ */ jsx3("span", { className: "text-(--ui-text-tertiary)", children: "Output / Tool Call: " }),
-        /* @__PURE__ */ jsx3("span", { className: "font-mono", children: formatTokens(tokensPerTool) })
-      ] })
-    ] }),
-    usageEntries.length > 0 && /* @__PURE__ */ jsxs3("div", { className: "rounded-md border border-(--ui-stroke-secondary) p-3", children: [
-      /* @__PURE__ */ jsx3("div", { className: "mb-2 text-xs font-semibold text-(--ui-text-primary)", children: "Raw Usage Fields" }),
-      /* @__PURE__ */ jsx3("div", { className: "grid grid-cols-2 gap-x-4 gap-y-1 font-mono text-[0.6875rem]", children: usageEntries.map(([k, v]) => /* @__PURE__ */ jsxs3("div", { className: "flex items-center justify-between border-b border-(--ui-stroke-secondary)/50 py-0.5", children: [
-        /* @__PURE__ */ jsx3("span", { className: "truncate text-(--ui-text-tertiary)", children: k }),
-        /* @__PURE__ */ jsx3("span", { className: "text-(--ui-text-primary)", children: typeof v === "object" && v !== null ? JSON.stringify(v) : String(v) })
-      ] }, k)) })
+    /* @__PURE__ */ jsx6(
+      "div",
+      {
+        style: {
+          ...CARD_BOX_STYLE,
+          display: "grid",
+          gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+          gap: 8,
+          fontSize: 11
+        },
+        children: [
+          ["Finish Reason", detail.finish_reason ?? "\u2014"],
+          ["Retries", String(detail.retry_count ?? 0)],
+          ["Messages / Tools", `${detail.message_count ?? "\u2014"} / ${detail.tool_count ?? "\u2014"}`],
+          ["Approx Pre Tokens", formatTokens(detail.approx_input_tokens)],
+          ["Input / Msg", formatTokens(tokensPerMessage)],
+          ["Output / Tool Call", formatTokens(tokensPerTool)]
+        ].map(([label, val]) => /* @__PURE__ */ jsxs6("div", { children: [
+          /* @__PURE__ */ jsxs6("span", { style: { color: "var(--ui-text-tertiary)" }, children: [
+            label,
+            ": "
+          ] }),
+          /* @__PURE__ */ jsx6(
+            "span",
+            {
+              style: {
+                fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)"
+              },
+              children: val
+            }
+          )
+        ] }, label))
+      }
+    ),
+    usageEntries.length > 0 && /* @__PURE__ */ jsxs6("div", { style: CARD_BOX_STYLE, children: [
+      /* @__PURE__ */ jsx6("div", { style: { marginBottom: 8, fontSize: 12, fontWeight: 600 }, children: "Raw Usage Fields" }),
+      /* @__PURE__ */ jsx6(
+        "div",
+        {
+          style: {
+            display: "grid",
+            gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+            columnGap: 16,
+            rowGap: 4,
+            fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+            fontSize: 11
+          },
+          children: usageEntries.map(([k, v]) => /* @__PURE__ */ jsxs6(
+            "div",
+            {
+              style: {
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                borderBottom: "1px solid var(--ui-stroke-secondary)",
+                padding: "2px 0"
+              },
+              children: [
+                /* @__PURE__ */ jsx6(
+                  "span",
+                  {
+                    style: {
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                      color: "var(--ui-text-tertiary)"
+                    },
+                    children: k
+                  }
+                ),
+                /* @__PURE__ */ jsx6("span", { style: { color: "var(--ui-text-primary)" }, children: typeof v === "object" && v !== null ? JSON.stringify(v) : String(v) })
+              ]
+            },
+            k
+          ))
+        }
+      )
     ] })
   ] });
 }
 
 // components/RequestDetail.tsx
-import { jsx as jsx4, jsxs as jsxs4 } from "react/jsx-runtime";
+import { jsx as jsx7, jsxs as jsxs7 } from "react/jsx-runtime";
+var VALID_TABS = /* @__PURE__ */ new Set(["chat", "system", "tools", "usage", "raw"]);
+function parseDetailTab(value) {
+  return typeof value === "string" && VALID_TABS.has(value) ? value : "chat";
+}
 function RequestDetail({ requestId, tab, onTabChange }) {
   const { data, isLoading, error } = useRequestDetail(requestId);
+  const conversation = useMemo2(
+    () => data ? normalizeConversation(data.request_json, data.response_json) : null,
+    [data]
+  );
   if (requestId == null) {
-    return /* @__PURE__ */ jsx4("div", { className: "flex h-full items-center justify-center p-6", children: /* @__PURE__ */ jsx4(
-      EmptyState,
+    return /* @__PURE__ */ jsx7(
+      "div",
       {
-        title: "Select a request",
-        description: "Pick any request in the middle pane to inspect prompts, raw JSON, and token usage."
+        style: {
+          ...PANE_COLUMN_STYLE,
+          flex: 1,
+          alignItems: "center",
+          justifyContent: "center",
+          padding: 24
+        },
+        children: /* @__PURE__ */ jsx7(
+          EmptyState5,
+          {
+            title: "Select a request",
+            description: "Pick any request in the middle pane to inspect chat messages, system prompt, tools, usage, and raw JSON."
+          }
+        )
       }
-    ) });
+    );
   }
   if (isLoading) {
-    return /* @__PURE__ */ jsxs4("div", { className: "flex h-full flex-col gap-3 p-4", children: [
-      /* @__PURE__ */ jsx4(Skeleton, { className: "h-8 w-full" }),
-      /* @__PURE__ */ jsx4(Skeleton, { className: "h-24 w-full" }),
-      /* @__PURE__ */ jsx4(Skeleton, { className: "h-48 w-full" })
+    return /* @__PURE__ */ jsxs7("div", { style: { ...PANE_COLUMN_STYLE, flex: 1, gap: 12, padding: 16 }, children: [
+      /* @__PURE__ */ jsx7(Skeleton2, { className: "h-8 w-full" }),
+      /* @__PURE__ */ jsx7(Skeleton2, { className: "h-24 w-full" }),
+      /* @__PURE__ */ jsx7(Skeleton2, { className: "h-48 w-full" })
     ] });
   }
-  if (error || !data) {
-    return /* @__PURE__ */ jsx4("div", { className: "flex h-full items-center justify-center p-6", children: /* @__PURE__ */ jsx4(
-      EmptyState,
+  if (error || !data || !conversation) {
+    return /* @__PURE__ */ jsx7(
+      "div",
       {
-        title: "Request unavailable",
-        description: "The selected request could not be loaded (it may have been pruned)."
+        style: {
+          ...PANE_COLUMN_STYLE,
+          flex: 1,
+          alignItems: "center",
+          justifyContent: "center",
+          padding: 24
+        },
+        children: /* @__PURE__ */ jsx7(
+          EmptyState5,
+          {
+            title: "Request unavailable",
+            description: "The selected request could not be loaded (it may have been pruned)."
+          }
+        )
       }
-    ) });
+    );
   }
   const handleTab = (next) => {
-    const valid = next === "raw" || next === "usage" ? next : "chat";
+    const valid = parseDetailTab(next);
     onTabChange(valid);
     try {
       getContext().storage.set("lastDetailTab", valid);
@@ -688,69 +1601,159 @@ function RequestDetail({ requestId, tab, onTabChange }) {
     }
   };
   const isError = data.status === "error";
-  return /* @__PURE__ */ jsxs4("div", { className: "flex h-full flex-col", children: [
-    /* @__PURE__ */ jsxs4("div", { className: "flex flex-wrap items-center justify-between gap-2 border-b border-(--ui-stroke-secondary) px-3 py-2", children: [
-      /* @__PURE__ */ jsxs4("div", { className: "flex min-w-0 items-center gap-1.5 text-xs", children: [
-        /* @__PURE__ */ jsx4(StatusDot, { tone: isError ? "bad" : "good" }),
-        /* @__PURE__ */ jsxs4("span", { className: "font-mono text-(--ui-text-tertiary)", children: [
-          "#",
-          data.id
-        ] }),
-        /* @__PURE__ */ jsx4("span", { className: "truncate font-medium text-(--ui-text-primary)", children: data.response_model ?? data.model ?? "unknown" }),
-        data.provider && /* @__PURE__ */ jsx4(Badge3, { variant: "outline", size: "xs", children: data.provider }),
-        data.api_mode && /* @__PURE__ */ jsx4(Badge3, { variant: "muted", size: "xs", children: data.api_mode })
-      ] }),
-      /* @__PURE__ */ jsxs4("div", { className: "flex items-center gap-2 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)", children: [
-        /* @__PURE__ */ jsxs4("span", { children: [
-          "\u2B06",
-          formatTokens(data.input_tokens),
-          " \u2B07",
-          formatTokens(data.output_tokens)
-        ] }),
-        /* @__PURE__ */ jsx4("span", { children: formatDuration(data.duration_ms) })
-      ] })
-    ] }),
-    /* @__PURE__ */ jsxs4(Tabs, { value: tab, onValueChange: handleTab, className: "flex min-h-0 flex-1 flex-col gap-0", children: [
-      /* @__PURE__ */ jsx4("div", { className: "border-b border-(--ui-stroke-secondary) px-3 py-1.5", children: /* @__PURE__ */ jsxs4(TabsList, { className: "h-7", children: [
-        /* @__PURE__ */ jsx4(TabsTrigger, { value: "chat", className: "h-5 px-2.5 text-xs", children: "Chat" }),
-        /* @__PURE__ */ jsx4(TabsTrigger, { value: "raw", className: "h-5 px-2.5 text-xs", children: "Raw JSON" }),
-        /* @__PURE__ */ jsx4(TabsTrigger, { value: "usage", className: "h-5 px-2.5 text-xs", children: "Usage" })
-      ] }) }),
-      /* @__PURE__ */ jsx4(ScrollArea, { className: "flex-1", children: /* @__PURE__ */ jsxs4("div", { className: "p-3", children: [
-        tab === "chat" && /* @__PURE__ */ jsx4(MessageView, { requestJson: data.request_json, responseJson: data.response_json }),
-        tab === "raw" && /* @__PURE__ */ jsx4(
-          JsonView,
+  const toolDisplayCount = conversation.tools.length || data.tool_count || conversation.toolCount;
+  return /* @__PURE__ */ jsxs7("div", { style: { ...PANE_COLUMN_STYLE, flex: 1 }, children: [
+    /* @__PURE__ */ jsxs7("div", { style: { ...PANE_HEADER_STYLE, flexWrap: "wrap" }, children: [
+      /* @__PURE__ */ jsxs7("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0, fontSize: 12 }, children: [
+        /* @__PURE__ */ jsx7(StatusDot2, { tone: isError ? "bad" : "good" }),
+        /* @__PURE__ */ jsxs7(
+          "span",
           {
-            requestJson: data.request_json,
-            responseJson: data.response_json,
-            usageJson: data.usage_json,
-            errorJson: data.error_json
+            style: {
+              fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+              color: "var(--ui-text-tertiary)"
+            },
+            children: [
+              "#",
+              data.id
+            ]
           }
         ),
-        tab === "usage" && /* @__PURE__ */ jsx4(UsageView, { detail: data })
-      ] }) })
-    ] })
+        /* @__PURE__ */ jsx7(
+          "span",
+          {
+            style: {
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+              fontWeight: 600,
+              color: "var(--ui-text-primary)"
+            },
+            children: data.response_model ?? data.model ?? "unknown"
+          }
+        ),
+        data.provider && /* @__PURE__ */ jsx7(Badge6, { variant: "outline", size: "xs", children: data.provider }),
+        data.api_mode && /* @__PURE__ */ jsx7(Badge6, { variant: "muted", size: "xs", children: data.api_mode })
+      ] }),
+      /* @__PURE__ */ jsxs7(
+        "div",
+        {
+          style: {
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            fontSize: 11,
+            fontVariantNumeric: "tabular-nums",
+            color: "var(--ui-text-tertiary)"
+          },
+          children: [
+            /* @__PURE__ */ jsxs7("span", { children: [
+              "\u2B06",
+              formatTokens(data.input_tokens),
+              " \u2B07",
+              formatTokens(data.output_tokens)
+            ] }),
+            /* @__PURE__ */ jsx7("span", { children: formatDuration(data.duration_ms) })
+          ]
+        }
+      )
+    ] }),
+    /* @__PURE__ */ jsxs7(
+      Tabs,
+      {
+        value: tab,
+        onValueChange: handleTab,
+        style: {
+          display: "flex",
+          flexDirection: "column",
+          flex: 1,
+          minHeight: 0,
+          gap: 0,
+          overflow: "hidden"
+        },
+        children: [
+          /* @__PURE__ */ jsx7(
+            "div",
+            {
+              style: {
+                padding: "6px 12px",
+                borderBottom: "1px solid var(--ui-stroke-secondary)",
+                flexShrink: 0
+              },
+              children: /* @__PURE__ */ jsxs7(TabsList, { style: { height: 28 }, children: [
+                /* @__PURE__ */ jsxs7(TabsTrigger, { value: "chat", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: [
+                  "Chat (",
+                  conversation.messages.length,
+                  ")"
+                ] }),
+                /* @__PURE__ */ jsx7(TabsTrigger, { value: "system", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "System" }),
+                /* @__PURE__ */ jsxs7(TabsTrigger, { value: "tools", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: [
+                  "Tools (",
+                  toolDisplayCount,
+                  ")"
+                ] }),
+                /* @__PURE__ */ jsx7(TabsTrigger, { value: "usage", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "Usage" }),
+                /* @__PURE__ */ jsx7(TabsTrigger, { value: "raw", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "Raw JSON" })
+              ] })
+            }
+          ),
+          /* @__PURE__ */ jsxs7("div", { className: "lli-scroll", style: { ...PANE_SCROLL_BODY_STYLE, padding: 12 }, children: [
+            tab === "chat" && /* @__PURE__ */ jsx7(
+              MessageView,
+              {
+                conversation,
+                requestJson: data.request_json,
+                responseJson: data.response_json
+              }
+            ),
+            tab === "system" && /* @__PURE__ */ jsx7(
+              SystemView,
+              {
+                systemPrompt: conversation.systemPrompt,
+                truncated: conversation.truncated
+              }
+            ),
+            tab === "tools" && /* @__PURE__ */ jsx7(
+              ToolsView,
+              {
+                tools: conversation.tools,
+                toolCount: toolDisplayCount,
+                truncated: conversation.truncated
+              }
+            ),
+            tab === "usage" && /* @__PURE__ */ jsx7(UsageView, { detail: data }),
+            tab === "raw" && /* @__PURE__ */ jsx7(
+              JsonView,
+              {
+                requestJson: data.request_json,
+                responseJson: data.response_json,
+                usageJson: data.usage_json,
+                errorJson: data.error_json
+              }
+            )
+          ] })
+        ]
+      }
+    )
   ] });
 }
 
 // components/RequestList.tsx
 import {
-  Badge as Badge4,
-  Button as Button2,
-  EmptyState as EmptyState2,
+  Badge as Badge7,
+  Button as Button4,
+  EmptyState as EmptyState6,
   RowButton,
-  ScrollArea as ScrollArea2,
-  SearchField,
+  SearchField as SearchField2,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Skeleton as Skeleton2,
-  StatusDot as StatusDot2,
-  cn as cn2
+  Skeleton as Skeleton3,
+  StatusDot as StatusDot3
 } from "@hermes/plugin-sdk";
-import { jsx as jsx5, jsxs as jsxs5 } from "react/jsx-runtime";
+import { jsx as jsx8, jsxs as jsxs8 } from "react/jsx-runtime";
 function RequestList({
   sessionId,
   requests,
@@ -760,6 +1763,8 @@ function RequestList({
   selectedId,
   statusFilter,
   searchQuery,
+  collapsed,
+  onToggleCollapse,
   onStatusChange,
   onSearchChange,
   onSelect,
@@ -768,108 +1773,319 @@ function RequestList({
   onClearSession,
   isClearing
 }) {
-  if (!sessionId) {
-    return /* @__PURE__ */ jsx5("div", { className: "flex h-full items-center justify-center border-r border-(--ui-stroke-secondary) p-4", children: /* @__PURE__ */ jsx5(
-      EmptyState2,
-      {
-        title: "Select a session",
-        description: "Pick a session from the left column to inspect its LLM requests."
-      }
-    ) });
-  }
-  return /* @__PURE__ */ jsxs5("div", { className: "flex h-full flex-col border-r border-(--ui-stroke-secondary)", children: [
-    /* @__PURE__ */ jsxs5("div", { className: "flex flex-wrap items-center gap-2 border-b border-(--ui-stroke-secondary) px-3 py-2", children: [
-      /* @__PURE__ */ jsx5("div", { className: "min-w-36 flex-1", children: /* @__PURE__ */ jsx5(
-        SearchField,
-        {
-          placeholder: "Filter model / request id...",
-          value: searchQuery,
-          onChange: onSearchChange,
-          onClear: () => onSearchChange(""),
-          variant: "box"
-        }
-      ) }),
-      /* @__PURE__ */ jsxs5(
-        Select,
-        {
-          value: statusFilter,
-          onValueChange: (val) => onStatusChange(val),
-          children: [
-            /* @__PURE__ */ jsx5(SelectTrigger, { className: "h-7 w-24 text-xs", children: /* @__PURE__ */ jsx5(SelectValue, { placeholder: "Status" }) }),
-            /* @__PURE__ */ jsxs5(SelectContent, { children: [
-              /* @__PURE__ */ jsx5(SelectItem, { value: "all", children: "All" }),
-              /* @__PURE__ */ jsx5(SelectItem, { value: "ok", children: "OK" }),
-              /* @__PURE__ */ jsx5(SelectItem, { value: "error", children: "Error" })
-            ] })
-          ]
-        }
-      ),
-      /* @__PURE__ */ jsx5(Button2, { variant: "outline", size: "xs", onClick: onRefresh, children: "Refresh" }),
-      /* @__PURE__ */ jsx5(
-        Button2,
+  if (collapsed) {
+    return /* @__PURE__ */ jsxs8("div", { style: COLLAPSED_PANE_STYLE, children: [
+      /* @__PURE__ */ jsx8(
+        Button4,
         {
           variant: "ghost",
           size: "xs",
-          disabled: isClearing || requests.length === 0,
-          onClick: onClearSession,
-          children: "Clear"
+          title: "Expand Requests",
+          onClick: onToggleCollapse,
+          style: { width: 26, height: 26, padding: 0 },
+          children: "\xBB"
+        }
+      ),
+      /* @__PURE__ */ jsxs8(
+        "div",
+        {
+          style: {
+            writingMode: "vertical-rl",
+            transform: "rotate(180deg)",
+            fontSize: 11,
+            fontWeight: 600,
+            letterSpacing: "0.06em",
+            color: "var(--ui-text-tertiary)",
+            userSelect: "none"
+          },
+          children: [
+            "REQUESTS (",
+            requests.length,
+            ")"
+          ]
+        }
+      ),
+      /* @__PURE__ */ jsx8("span", { style: { height: 20 } })
+    ] });
+  }
+  const containerStyle = {
+    ...PANE_COLUMN_STYLE,
+    width: 260,
+    flexShrink: 0,
+    borderRight: "1px solid var(--ui-stroke-secondary)"
+  };
+  if (!sessionId) {
+    return /* @__PURE__ */ jsxs8("div", { style: containerStyle, children: [
+      /* @__PURE__ */ jsxs8("div", { style: PANE_HEADER_STYLE, children: [
+        /* @__PURE__ */ jsx8(
+          "span",
+          {
+            style: {
+              fontSize: 11,
+              fontWeight: 600,
+              letterSpacing: "0.05em",
+              textTransform: "uppercase",
+              color: "var(--ui-text-secondary)"
+            },
+            children: "Requests"
+          }
+        ),
+        /* @__PURE__ */ jsx8(
+          Button4,
+          {
+            variant: "ghost",
+            size: "xs",
+            title: "Collapse Requests",
+            onClick: onToggleCollapse,
+            style: { width: 22, padding: 0 },
+            children: "\xAB"
+          }
+        )
+      ] }),
+      /* @__PURE__ */ jsx8(
+        "div",
+        {
+          style: {
+            flex: 1,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16
+          },
+          children: /* @__PURE__ */ jsx8(
+            EmptyState6,
+            {
+              title: "Select a session",
+              description: "Pick a session from the left column to inspect its LLM requests."
+            }
+          )
         }
       )
-    ] }),
-    /* @__PURE__ */ jsx5(ScrollArea2, { className: "flex-1", children: /* @__PURE__ */ jsxs5("div", { className: "flex flex-col gap-1 p-2", children: [
-      isLoading && Array.from({ length: 8 }).map((_, idx) => /* @__PURE__ */ jsx5(Skeleton2, { className: "h-12 w-full rounded-md" }, idx)),
-      !isLoading && requests.length === 0 && /* @__PURE__ */ jsx5("div", { className: "px-3 py-8 text-center text-xs text-(--ui-text-tertiary)", children: "No requests match the current filter." }),
+    ] });
+  }
+  return /* @__PURE__ */ jsxs8("div", { style: containerStyle, children: [
+    /* @__PURE__ */ jsxs8(
+      "div",
+      {
+        style: {
+          display: "flex",
+          flexDirection: "column",
+          gap: 6,
+          padding: "8px 10px",
+          borderBottom: "1px solid var(--ui-stroke-secondary)",
+          flexShrink: 0
+        },
+        children: [
+          /* @__PURE__ */ jsxs8(
+            "div",
+            {
+              style: {
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 6
+              },
+              children: [
+                /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
+                  /* @__PURE__ */ jsx8(
+                    "span",
+                    {
+                      style: {
+                        fontSize: 11,
+                        fontWeight: 600,
+                        letterSpacing: "0.05em",
+                        textTransform: "uppercase",
+                        color: "var(--ui-text-secondary)"
+                      },
+                      children: "Requests"
+                    }
+                  ),
+                  /* @__PURE__ */ jsxs8(Badge7, { variant: "muted", size: "xs", children: [
+                    requests.length,
+                    hasMore ? "+" : ""
+                  ] })
+                ] }),
+                /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
+                  /* @__PURE__ */ jsx8(Button4, { variant: "outline", size: "xs", onClick: onRefresh, children: "Refresh" }),
+                  /* @__PURE__ */ jsx8(
+                    Button4,
+                    {
+                      variant: "ghost",
+                      size: "xs",
+                      disabled: isClearing || requests.length === 0,
+                      onClick: onClearSession,
+                      children: "Clear"
+                    }
+                  ),
+                  /* @__PURE__ */ jsx8(
+                    Button4,
+                    {
+                      variant: "ghost",
+                      size: "xs",
+                      title: "Collapse Requests",
+                      onClick: onToggleCollapse,
+                      style: { width: 22, padding: 0 },
+                      children: "\xAB"
+                    }
+                  )
+                ] })
+              ]
+            }
+          ),
+          /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
+            /* @__PURE__ */ jsx8("div", { style: { flex: 1, minWidth: 0 }, children: /* @__PURE__ */ jsx8(
+              SearchField2,
+              {
+                placeholder: "Filter model / id...",
+                value: searchQuery,
+                onChange: onSearchChange,
+                onClear: () => onSearchChange(""),
+                variant: "box"
+              }
+            ) }),
+            /* @__PURE__ */ jsxs8(
+              Select,
+              {
+                value: statusFilter,
+                onValueChange: (val) => onStatusChange(val),
+                children: [
+                  /* @__PURE__ */ jsx8(SelectTrigger, { style: { height: 28, width: 76, fontSize: 11 }, children: /* @__PURE__ */ jsx8(SelectValue, { placeholder: "Status" }) }),
+                  /* @__PURE__ */ jsxs8(SelectContent, { children: [
+                    /* @__PURE__ */ jsx8(SelectItem, { value: "all", children: "All" }),
+                    /* @__PURE__ */ jsx8(SelectItem, { value: "ok", children: "OK" }),
+                    /* @__PURE__ */ jsx8(SelectItem, { value: "error", children: "Error" })
+                  ] })
+                ]
+              }
+            )
+          ] })
+        ]
+      }
+    ),
+    /* @__PURE__ */ jsx8("div", { className: "lli-scroll", style: { ...PANE_SCROLL_BODY_STYLE, padding: 8 }, children: /* @__PURE__ */ jsxs8("div", { style: { display: "flex", flexDirection: "column", gap: 6 }, children: [
+      isLoading && Array.from({ length: 8 }).map((_, idx) => /* @__PURE__ */ jsx8(Skeleton3, { className: "h-12 w-full rounded-md" }, idx)),
+      !isLoading && requests.length === 0 && /* @__PURE__ */ jsx8(
+        "div",
+        {
+          style: {
+            padding: "32px 12px",
+            textAlign: "center",
+            fontSize: 12,
+            color: "var(--ui-text-tertiary)"
+          },
+          children: "No requests match the current filter."
+        }
+      ),
       requests.map((req) => {
         const active = selectedId === req.id;
         const isError = req.status === "error";
-        return /* @__PURE__ */ jsxs5(
+        return /* @__PURE__ */ jsxs8(
           RowButton,
           {
             onClick: () => onSelect(req.id),
-            className: cn2(
-              "flex w-full flex-col gap-1 rounded-md border border-(--ui-stroke-secondary) px-2.5 py-2 text-left transition-colors",
-              "hover:bg-(--chrome-action-hover)",
-              isError && "border-destructive/40 bg-destructive/5",
-              active && "bg-(--ui-bg-quaternary) ring-1 ring-(--ui-accent)"
-            ),
+            className: "lli-row",
+            style: {
+              display: "flex",
+              flexDirection: "column",
+              gap: 4,
+              width: "100%",
+              borderRadius: 6,
+              border: active ? "1px solid var(--ui-accent)" : isError ? "1px solid rgba(239, 68, 68, 0.45)" : "1px solid var(--ui-stroke-secondary)",
+              backgroundColor: active ? "var(--ui-bg-quaternary)" : isError ? "rgba(239, 68, 68, 0.06)" : "transparent",
+              padding: "8px 10px",
+              textAlign: "left",
+              cursor: "pointer"
+            },
             children: [
-              /* @__PURE__ */ jsxs5("div", { className: "flex items-center justify-between gap-2", children: [
-                /* @__PURE__ */ jsxs5("div", { className: "flex min-w-0 items-center gap-1.5", children: [
-                  /* @__PURE__ */ jsx5(StatusDot2, { tone: isError ? "bad" : "good" }),
-                  /* @__PURE__ */ jsxs5("span", { className: "font-mono text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)", children: [
-                    "#",
-                    req.id,
-                    " ",
-                    formatTimeClock(req.started_at ?? req.recorded_at)
-                  ] }),
-                  /* @__PURE__ */ jsx5("span", { className: "truncate text-xs font-medium text-(--ui-text-primary)", children: req.response_model ?? req.model ?? "unknown" })
-                ] }),
-                /* @__PURE__ */ jsxs5("div", { className: "flex shrink-0 items-center gap-1", children: [
-                  req.is_auxiliary === 1 && /* @__PURE__ */ jsx5(Badge4, { variant: "warn", size: "xs", children: req.aux_task ?? "aux" }),
-                  isError && /* @__PURE__ */ jsx5(Badge4, { variant: "destructive", size: "xs", children: req.status_code ?? "err" })
-                ] })
-              ] }),
-              /* @__PURE__ */ jsxs5("div", { className: "flex items-center justify-between text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)", children: [
-                /* @__PURE__ */ jsxs5("span", { children: [
-                  "\u2B06",
-                  formatTokens(req.input_tokens),
-                  " \u2B07",
-                  formatTokens(req.output_tokens),
-                  req.finish_reason ? ` \xB7 ${req.finish_reason}` : ""
-                ] }),
-                /* @__PURE__ */ jsx5("span", { children: formatDuration(req.duration_ms) })
-              ] })
+              /* @__PURE__ */ jsxs8(
+                "div",
+                {
+                  style: {
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 6,
+                    width: "100%"
+                  },
+                  children: [
+                    /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 }, children: [
+                      /* @__PURE__ */ jsx8(StatusDot3, { tone: isError ? "bad" : "good" }),
+                      /* @__PURE__ */ jsxs8(
+                        "span",
+                        {
+                          style: {
+                            fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                            fontSize: 11,
+                            fontVariantNumeric: "tabular-nums",
+                            color: "var(--ui-text-tertiary)",
+                            flexShrink: 0
+                          },
+                          children: [
+                            "#",
+                            req.id,
+                            " ",
+                            formatTimeClock(req.started_at ?? req.recorded_at)
+                          ]
+                        }
+                      )
+                    ] }),
+                    /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }, children: [
+                      req.is_auxiliary === 1 && /* @__PURE__ */ jsx8(Badge7, { variant: "warn", size: "xs", children: req.aux_task ?? "aux" }),
+                      isError && /* @__PURE__ */ jsx8(Badge7, { variant: "destructive", size: "xs", children: req.status_code ?? "err" })
+                    ] })
+                  ]
+                }
+              ),
+              /* @__PURE__ */ jsx8(
+                "div",
+                {
+                  style: {
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                    fontSize: 12,
+                    fontWeight: 500,
+                    color: "var(--ui-text-primary)",
+                    width: "100%"
+                  },
+                  children: req.response_model ?? req.model ?? "unknown"
+                }
+              ),
+              /* @__PURE__ */ jsxs8(
+                "div",
+                {
+                  style: {
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    width: "100%",
+                    fontSize: 11,
+                    fontVariantNumeric: "tabular-nums",
+                    color: "var(--ui-text-tertiary)"
+                  },
+                  children: [
+                    /* @__PURE__ */ jsxs8("span", { children: [
+                      "\u2B06",
+                      formatTokens(req.input_tokens),
+                      " \u2B07",
+                      formatTokens(req.output_tokens),
+                      req.finish_reason ? ` \xB7 ${req.finish_reason}` : ""
+                    ] }),
+                    /* @__PURE__ */ jsx8("span", { children: formatDuration(req.duration_ms) })
+                  ]
+                }
+              )
             ]
           },
           req.id
         );
       }),
-      hasMore && /* @__PURE__ */ jsx5(
-        Button2,
+      hasMore && /* @__PURE__ */ jsx8(
+        Button4,
         {
           variant: "outline",
           size: "sm",
-          className: "mt-1 w-full",
+          style: { marginTop: 4, width: "100%" },
           disabled: isLoadingMore,
           onClick: onLoadMore,
           children: isLoadingMore ? "Loading..." : "Load older requests"
@@ -880,95 +2096,276 @@ function RequestList({
 }
 
 // components/SessionList.tsx
-import { Badge as Badge5, RowButton as RowButton2, ScrollArea as ScrollArea3, Skeleton as Skeleton3, StatusDot as StatusDot3, cn as cn3, relativeTime } from "@hermes/plugin-sdk";
-import { jsx as jsx6, jsxs as jsxs6 } from "react/jsx-runtime";
-function SessionList({ sessions, selectedId, isLoading, onSelect }) {
-  return /* @__PURE__ */ jsxs6("div", { className: "flex h-full flex-col border-r border-(--ui-stroke-secondary)", children: [
-    /* @__PURE__ */ jsxs6("div", { className: "flex items-center justify-between border-b border-(--ui-stroke-secondary) px-3 py-2", children: [
-      /* @__PURE__ */ jsx6("span", { className: "text-xs font-semibold tracking-wide text-(--ui-text-secondary) uppercase", children: "Sessions" }),
-      /* @__PURE__ */ jsx6(Badge5, { variant: "muted", size: "xs", children: sessions.length })
-    ] }),
-    /* @__PURE__ */ jsx6(ScrollArea3, { className: "flex-1", children: /* @__PURE__ */ jsxs6("div", { className: "flex flex-col gap-1 p-2", children: [
-      isLoading && Array.from({ length: 6 }).map((_, idx) => /* @__PURE__ */ jsx6(Skeleton3, { className: "h-14 w-full rounded-md" }, idx)),
-      !isLoading && sessions.length === 0 && /* @__PURE__ */ jsx6("div", { className: "px-2 py-6 text-center text-xs text-(--ui-text-tertiary)", children: "No captured sessions yet. Send a message in Hermes to record requests." }),
-      sessions.map((session) => {
-        const active = selectedId === session.session_id;
-        const label = session.session_id ? session.session_id.slice(0, 14) : "(no session)";
-        return /* @__PURE__ */ jsxs6(
-          RowButton2,
-          {
-            onClick: () => onSelect(session.session_id),
-            className: cn3(
-              "flex w-full flex-col gap-1 rounded-md border border-(--ui-stroke-secondary) px-2.5 py-2 text-left transition-colors",
-              "hover:bg-(--chrome-action-hover)",
-              active && "bg-(--ui-bg-quaternary) ring-1 ring-(--ui-accent)"
-            ),
-            children: [
-              /* @__PURE__ */ jsxs6("div", { className: "flex items-center justify-between gap-1.5", children: [
-                /* @__PURE__ */ jsxs6("div", { className: "flex min-w-0 items-center gap-1.5", children: [
-                  /* @__PURE__ */ jsx6(StatusDot3, { tone: session.error_count > 0 ? "bad" : "good" }),
-                  /* @__PURE__ */ jsx6("span", { className: "truncate font-mono text-xs font-medium text-(--ui-text-primary)", children: label })
-                ] }),
-                session.platform && /* @__PURE__ */ jsx6(Badge5, { variant: "outline", size: "xs", children: session.platform })
-              ] }),
-              session.models.length > 0 && /* @__PURE__ */ jsxs6("div", { className: "flex flex-wrap gap-1", children: [
-                session.models.slice(0, 2).map((model) => /* @__PURE__ */ jsx6(Badge5, { variant: "muted", size: "xs", className: "max-w-36 truncate", children: model }, model)),
-                session.models.length > 2 && /* @__PURE__ */ jsxs6(Badge5, { variant: "muted", size: "xs", children: [
-                  "+",
-                  session.models.length - 2
-                ] })
-              ] }),
-              /* @__PURE__ */ jsxs6("div", { className: "flex items-center justify-between text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)", children: [
-                /* @__PURE__ */ jsxs6("span", { children: [
-                  session.request_count,
-                  " req",
-                  session.error_count > 0 ? ` \xB7 ${session.error_count} err` : ""
-                ] }),
-                /* @__PURE__ */ jsxs6("span", { children: [
-                  "\u2B06",
-                  formatTokens(session.input_tokens),
-                  " \u2B07",
-                  formatTokens(session.output_tokens),
-                  " \xB7",
-                  " ",
-                  session.last_at ? relativeTime(session.last_at * 1e3) : "\u2014"
-                ] })
-              ] })
-            ]
+import { Badge as Badge8, Button as Button5, RowButton as RowButton2, Skeleton as Skeleton4, StatusDot as StatusDot4, relativeTime } from "@hermes/plugin-sdk";
+import { jsx as jsx9, jsxs as jsxs9 } from "react/jsx-runtime";
+function SessionList({
+  sessions,
+  selectedId,
+  isLoading,
+  collapsed,
+  showDiagnostics,
+  onToggleCollapse,
+  onToggleDiagnostics,
+  onSelect
+}) {
+  if (collapsed) {
+    return /* @__PURE__ */ jsxs9("div", { style: COLLAPSED_PANE_STYLE, children: [
+      /* @__PURE__ */ jsx9(
+        Button5,
+        {
+          variant: "ghost",
+          size: "xs",
+          title: "Expand Sessions",
+          onClick: onToggleCollapse,
+          style: { width: 26, height: 26, padding: 0 },
+          children: "\xBB"
+        }
+      ),
+      /* @__PURE__ */ jsxs9(
+        "div",
+        {
+          style: {
+            writingMode: "vertical-rl",
+            transform: "rotate(180deg)",
+            fontSize: 11,
+            fontWeight: 600,
+            letterSpacing: "0.06em",
+            color: "var(--ui-text-tertiary)",
+            userSelect: "none"
           },
-          session.session_id
-        );
-      })
-    ] }) })
-  ] });
+          children: [
+            "SESSIONS (",
+            sessions.length,
+            ")"
+          ]
+        }
+      ),
+      /* @__PURE__ */ jsx9(
+        Button5,
+        {
+          variant: showDiagnostics ? "secondary" : "ghost",
+          size: "xs",
+          title: "Diagnostics",
+          onClick: onToggleDiagnostics,
+          style: { width: 28, height: 24, padding: 0, fontSize: 10 },
+          children: "Diag"
+        }
+      )
+    ] });
+  }
+  return /* @__PURE__ */ jsxs9(
+    "div",
+    {
+      style: {
+        ...PANE_COLUMN_STYLE,
+        width: 220,
+        flexShrink: 0,
+        borderRight: "1px solid var(--ui-stroke-secondary)"
+      },
+      children: [
+        /* @__PURE__ */ jsxs9("div", { style: PANE_HEADER_STYLE, children: [
+          /* @__PURE__ */ jsxs9("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 }, children: [
+            /* @__PURE__ */ jsx9(
+              "span",
+              {
+                style: {
+                  fontSize: 11,
+                  fontWeight: 600,
+                  letterSpacing: "0.05em",
+                  textTransform: "uppercase",
+                  color: "var(--ui-text-secondary)"
+                },
+                children: "Sessions"
+              }
+            ),
+            /* @__PURE__ */ jsx9(Badge8, { variant: "muted", size: "xs", children: sessions.length })
+          ] }),
+          /* @__PURE__ */ jsxs9("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
+            /* @__PURE__ */ jsx9(
+              Button5,
+              {
+                variant: showDiagnostics ? "secondary" : "ghost",
+                size: "xs",
+                title: "Plugin Diagnostics & Logs",
+                onClick: onToggleDiagnostics,
+                children: "Diag"
+              }
+            ),
+            /* @__PURE__ */ jsx9(
+              Button5,
+              {
+                variant: "ghost",
+                size: "xs",
+                title: "Collapse Sessions",
+                onClick: onToggleCollapse,
+                style: { width: 22, padding: 0 },
+                children: "\xAB"
+              }
+            )
+          ] })
+        ] }),
+        /* @__PURE__ */ jsx9("div", { className: "lli-scroll", style: { ...PANE_SCROLL_BODY_STYLE, padding: 8 }, children: /* @__PURE__ */ jsxs9("div", { style: { display: "flex", flexDirection: "column", gap: 6 }, children: [
+          isLoading && Array.from({ length: 6 }).map((_, idx) => /* @__PURE__ */ jsx9(Skeleton4, { className: "h-14 w-full rounded-md" }, idx)),
+          !isLoading && sessions.length === 0 && /* @__PURE__ */ jsx9(
+            "div",
+            {
+              style: {
+                padding: "24px 8px",
+                textAlign: "center",
+                fontSize: 12,
+                color: "var(--ui-text-tertiary)"
+              },
+              children: "No captured sessions yet. Send a message in Hermes to record requests."
+            }
+          ),
+          sessions.map((session) => {
+            const active = selectedId === session.session_id;
+            const label = session.session_id ? session.session_id.slice(0, 14) : "(no session)";
+            return /* @__PURE__ */ jsxs9(
+              RowButton2,
+              {
+                onClick: () => onSelect(session.session_id),
+                className: "lli-row",
+                style: {
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 4,
+                  width: "100%",
+                  borderRadius: 6,
+                  border: active ? "1px solid var(--ui-accent)" : "1px solid var(--ui-stroke-secondary)",
+                  backgroundColor: active ? "var(--ui-bg-quaternary)" : "transparent",
+                  padding: "8px 10px",
+                  textAlign: "left",
+                  cursor: "pointer"
+                },
+                children: [
+                  /* @__PURE__ */ jsxs9(
+                    "div",
+                    {
+                      style: {
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 6,
+                        width: "100%"
+                      },
+                      children: [
+                        /* @__PURE__ */ jsxs9("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 }, children: [
+                          /* @__PURE__ */ jsx9(StatusDot4, { tone: session.error_count > 0 ? "bad" : "good" }),
+                          /* @__PURE__ */ jsx9(
+                            "span",
+                            {
+                              title: session.session_id,
+                              style: {
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                                fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                                fontSize: 12,
+                                fontWeight: 500,
+                                color: "var(--ui-text-primary)"
+                              },
+                              children: label
+                            }
+                          )
+                        ] }),
+                        session.platform && /* @__PURE__ */ jsx9(Badge8, { variant: "outline", size: "xs", children: session.platform })
+                      ]
+                    }
+                  ),
+                  session.models.length > 0 && /* @__PURE__ */ jsxs9("div", { style: { display: "flex", flexWrap: "wrap", gap: 4 }, children: [
+                    session.models.slice(0, 2).map((model) => /* @__PURE__ */ jsx9(
+                      Badge8,
+                      {
+                        variant: "muted",
+                        size: "xs",
+                        style: {
+                          maxWidth: 140,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap"
+                        },
+                        children: model
+                      },
+                      model
+                    )),
+                    session.models.length > 2 && /* @__PURE__ */ jsxs9(Badge8, { variant: "muted", size: "xs", children: [
+                      "+",
+                      session.models.length - 2
+                    ] })
+                  ] }),
+                  /* @__PURE__ */ jsxs9(
+                    "div",
+                    {
+                      style: {
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        width: "100%",
+                        fontSize: 11,
+                        fontVariantNumeric: "tabular-nums",
+                        color: "var(--ui-text-tertiary)"
+                      },
+                      children: [
+                        /* @__PURE__ */ jsxs9("span", { children: [
+                          session.request_count,
+                          " req",
+                          session.error_count > 0 ? ` \xB7 ${session.error_count} err` : ""
+                        ] }),
+                        /* @__PURE__ */ jsxs9("span", { children: [
+                          "\u2B06",
+                          formatTokens(session.input_tokens),
+                          " \u2B07",
+                          formatTokens(session.output_tokens),
+                          " \xB7",
+                          " ",
+                          session.last_at ? relativeTime(session.last_at * 1e3) : "\u2014"
+                        ] })
+                      ]
+                    }
+                  )
+                ]
+              },
+              session.session_id
+            );
+          })
+        ] }) })
+      ]
+    }
+  );
 }
 
 // components/InspectorPage.tsx
-import { jsx as jsx7, jsxs as jsxs7 } from "react/jsx-runtime";
+import { jsx as jsx10, jsxs as jsxs10 } from "react/jsx-runtime";
 function InspectorPage() {
   const queryClient = useQueryClient2();
   const { data: health, isLoading: healthLoading } = useHealth();
-  const [selectedSessionId, setSelectedSessionId] = useState3(() => {
+  useEffect(() => {
+    ensureInspectorStyles();
+  }, []);
+  const [selectedSessionId, setSelectedSessionId] = useState4(() => {
     try {
       return getContext().storage.get("lastSessionId", null);
     } catch {
       return null;
     }
   });
-  const [selectedRequestId, setSelectedRequestId] = useState3(null);
-  const [detailTab, setDetailTab] = useState3(() => {
+  const [selectedRequestId, setSelectedRequestId] = useState4(null);
+  const [detailTab, setDetailTab] = useState4(() => {
     try {
-      const saved = getContext().storage.get("lastDetailTab", "chat");
-      return saved === "raw" || saved === "usage" ? saved : "chat";
+      return parseDetailTab(getContext().storage.get("lastDetailTab", "chat"));
     } catch {
       return "chat";
     }
   });
-  const [statusFilter, setStatusFilter] = useState3("all");
-  const [searchQuery, setSearchQuery] = useState3("");
-  const [extraRequests, setExtraRequests] = useState3([]);
-  const [extraHasMore, setExtraHasMore] = useState3(null);
-  const [loadingMore, setLoadingMore] = useState3(false);
+  const [sessionsCollapsed, setSessionsCollapsed] = useState4(false);
+  const [requestsCollapsed, setRequestsCollapsed] = useState4(false);
+  const [showDiagnostics, setShowDiagnostics] = useState4(false);
+  const [statusFilter, setStatusFilter] = useState4("all");
+  const [searchQuery, setSearchQuery] = useState4("");
+  const [extraRequests, setExtraRequests] = useState4([]);
+  const [extraHasMore, setExtraHasMore] = useState4(null);
+  const [loadingMore, setLoadingMore] = useState4(false);
   const backendReady = Boolean(health?.ok);
   const sessionsQuery = useSessions(backendReady);
   const sessions = sessionsQuery.data?.sessions ?? [];
@@ -977,7 +2374,7 @@ function InspectorPage() {
       setSelectedSessionId(sessions[0].session_id);
     }
   }, [selectedSessionId, sessions]);
-  const filters = useMemo(
+  const filters = useMemo3(
     () => ({
       status: statusFilter === "all" ? void 0 : statusFilter,
       q: searchQuery.trim() || void 0,
@@ -991,32 +2388,72 @@ function InspectorPage() {
   }, [selectedSessionId, statusFilter, searchQuery]);
   const requestsQuery = useRequests(selectedSessionId, filters, backendReady);
   const clearMutation = useClearData();
-  const mergedRequests = useMemo(() => {
+  const mergedRequests = useMemo3(() => {
     const head = requestsQuery.data?.requests ?? [];
     if (extraRequests.length === 0) return head;
     const seen = new Set(head.map((r) => r.id));
     return [...head, ...extraRequests.filter((r) => !seen.has(r.id))];
   }, [requestsQuery.data?.requests, extraRequests]);
   const hasMore = extraHasMore ?? Boolean(requestsQuery.data?.has_more);
+  useEffect(() => {
+    if (mergedRequests.length === 0) {
+      setSelectedRequestId(null);
+      return;
+    }
+    const stillVisible = selectedRequestId != null && mergedRequests.some((req) => req.id === selectedRequestId);
+    if (!stillVisible) {
+      setSelectedRequestId(mergedRequests[0].id);
+    }
+  }, [mergedRequests, selectedRequestId]);
   if (healthLoading) {
-    return /* @__PURE__ */ jsx7("div", { className: "flex h-full items-center justify-center", children: /* @__PURE__ */ jsx7(GlyphSpinner, {}) });
+    return /* @__PURE__ */ jsx10(
+      "div",
+      {
+        style: {
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: "100%",
+          height: "100%"
+        },
+        children: /* @__PURE__ */ jsx10(GlyphSpinner, {})
+      }
+    );
   }
   if (!backendReady) {
-    return /* @__PURE__ */ jsx7("div", { className: "flex h-full items-center justify-center p-6", children: /* @__PURE__ */ jsx7(
-      EmptyState3,
+    return /* @__PURE__ */ jsx10(
+      "div",
       {
-        title: "LLM Interceptor backend not enabled",
-        description: "Run 'hermes plugins enable llm-interceptor' and restart the Hermes backend to start capturing requests."
+        style: {
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: "100%",
+          height: "100%",
+          padding: 24
+        },
+        children: /* @__PURE__ */ jsx10(
+          EmptyState7,
+          {
+            title: "LLM Interceptor backend not enabled",
+            description: "Run 'hermes plugins enable llm-interceptor' and restart the Hermes backend to start capturing requests."
+          }
+        )
       }
-    ) });
+    );
   }
   const handleSelectSession = (sessionId) => {
     setSelectedSessionId(sessionId);
     setSelectedRequestId(null);
+    setShowDiagnostics(false);
     try {
       getContext().storage.set("lastSessionId", sessionId);
     } catch {
     }
+  };
+  const handleSelectRequest = (id) => {
+    setSelectedRequestId(id);
+    setShowDiagnostics(false);
   };
   const handleLoadMore = async () => {
     if (!selectedSessionId || mergedRequests.length === 0 || loadingMore) return;
@@ -1043,44 +2480,77 @@ function InspectorPage() {
       onError: (err) => host.notifyError(err, "Failed to clear session logs")
     });
   };
-  return /* @__PURE__ */ jsxs7("div", { className: "grid h-full min-h-0 grid-cols-[280px_minmax(320px,1fr)_minmax(400px,1.4fr)] overflow-hidden", children: [
-    /* @__PURE__ */ jsx7(
-      SessionList,
-      {
-        sessions,
-        selectedId: selectedSessionId,
-        isLoading: sessionsQuery.isLoading,
-        onSelect: handleSelectSession
-      }
-    ),
-    /* @__PURE__ */ jsx7(
-      RequestList,
-      {
-        sessionId: selectedSessionId,
-        requests: mergedRequests,
-        hasMore,
-        isLoading: requestsQuery.isLoading,
-        isLoadingMore: loadingMore,
-        selectedId: selectedRequestId,
-        statusFilter,
-        searchQuery,
-        onStatusChange: setStatusFilter,
-        onSearchChange: setSearchQuery,
-        onSelect: setSelectedRequestId,
-        onRefresh: () => invalidateInspectorQueries(queryClient),
-        onLoadMore: () => void handleLoadMore(),
-        onClearSession: handleClearSession,
-        isClearing: clearMutation.isPending
-      }
-    ),
-    /* @__PURE__ */ jsx7(RequestDetail, { requestId: selectedRequestId, tab: detailTab, onTabChange: setDetailTab })
-  ] });
+  return /* @__PURE__ */ jsxs10(
+    "div",
+    {
+      style: {
+        display: "flex",
+        flexDirection: "row",
+        width: "100%",
+        height: "100%",
+        minHeight: 0,
+        minWidth: 0,
+        overflow: "hidden"
+      },
+      children: [
+        /* @__PURE__ */ jsx10(
+          SessionList,
+          {
+            sessions,
+            selectedId: selectedSessionId,
+            isLoading: sessionsQuery.isLoading,
+            collapsed: sessionsCollapsed,
+            showDiagnostics,
+            onToggleCollapse: () => setSessionsCollapsed((prev) => !prev),
+            onToggleDiagnostics: () => setShowDiagnostics((prev) => !prev),
+            onSelect: handleSelectSession
+          }
+        ),
+        /* @__PURE__ */ jsx10(
+          RequestList,
+          {
+            sessionId: selectedSessionId,
+            requests: mergedRequests,
+            hasMore,
+            isLoading: requestsQuery.isLoading,
+            isLoadingMore: loadingMore,
+            selectedId: selectedRequestId,
+            statusFilter,
+            searchQuery,
+            collapsed: requestsCollapsed,
+            onToggleCollapse: () => setRequestsCollapsed((prev) => !prev),
+            onStatusChange: setStatusFilter,
+            onSearchChange: setSearchQuery,
+            onSelect: handleSelectRequest,
+            onRefresh: () => invalidateInspectorQueries(queryClient),
+            onLoadMore: () => void handleLoadMore(),
+            onClearSession: handleClearSession,
+            isClearing: clearMutation.isPending
+          }
+        ),
+        /* @__PURE__ */ jsx10(
+          "div",
+          {
+            style: {
+              display: "flex",
+              flexDirection: "column",
+              flex: 1,
+              minWidth: 0,
+              minHeight: 0,
+              overflow: "hidden"
+            },
+            children: showDiagnostics ? /* @__PURE__ */ jsx10(DiagnosticsView, { onClose: () => setShowDiagnostics(false) }) : /* @__PURE__ */ jsx10(RequestDetail, { requestId: selectedRequestId, tab: detailTab, onTabChange: setDetailTab })
+          }
+        )
+      ]
+    }
+  );
 }
 
 // components/StatusChip.tsx
-import { Tip, cn as cn4, host as host2, useQueryClient as useQueryClient3 } from "@hermes/plugin-sdk";
+import { Tip, cn, host as host2, useQueryClient as useQueryClient3 } from "@hermes/plugin-sdk";
 import { useEffect as useEffect2 } from "react";
-import { jsx as jsx8, jsxs as jsxs8 } from "react/jsx-runtime";
+import { jsx as jsx11, jsxs as jsxs11 } from "react/jsx-runtime";
 function StatusChip({
   subscribe
 }) {
@@ -1097,16 +2567,16 @@ function StatusChip({
   }
   const inp = formatTokens(stats.totals.input_tokens);
   const out = formatTokens(stats.totals.output_tokens);
-  return /* @__PURE__ */ jsx8(Tip, { label: `LLM Interceptor (24h): ${stats.totals.requests} requests, ${stats.totals.errors} errors`, children: /* @__PURE__ */ jsx8(
+  return /* @__PURE__ */ jsx11(Tip, { label: `LLM Interceptor (24h): ${stats.totals.requests} requests, ${stats.totals.errors} errors`, children: /* @__PURE__ */ jsx11(
     "button",
     {
       type: "button",
       onClick: () => host2.navigate("/llm-interceptor"),
-      className: cn4(
+      className: cn(
         "inline-flex h-full items-center gap-1 rounded-none px-1.5 text-[0.6875rem] tabular-nums transition-colors",
         "text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-(--ui-text-primary)"
       ),
-      children: /* @__PURE__ */ jsxs8("span", { children: [
+      children: /* @__PURE__ */ jsxs11("span", { children: [
         "\u2B06",
         inp,
         " \u2B07",
@@ -1117,7 +2587,7 @@ function StatusChip({
 }
 
 // index.tsx
-import { Fragment, jsx as jsx9, jsxs as jsxs9 } from "react/jsx-runtime";
+import { Fragment, jsx as jsx12, jsxs as jsxs12 } from "react/jsx-runtime";
 function EventBridge({ onSubscribe }) {
   const queryClient = useQueryClient4();
   useEffect3(() => {
@@ -1128,9 +2598,9 @@ function EventBridge({ onSubscribe }) {
 function InspectorRoot({
   subscribe
 }) {
-  return /* @__PURE__ */ jsxs9(Fragment, { children: [
-    /* @__PURE__ */ jsx9(EventBridge, { onSubscribe: subscribe }),
-    /* @__PURE__ */ jsx9(InspectorPage, {})
+  return /* @__PURE__ */ jsxs12(Fragment, { children: [
+    /* @__PURE__ */ jsx12(EventBridge, { onSubscribe: subscribe }),
+    /* @__PURE__ */ jsx12(InspectorPage, {})
   ] });
 }
 var plugin = {
@@ -1157,7 +2627,7 @@ var plugin = {
         id: "page",
         area: ROUTES_AREA,
         data: { path: "/llm-interceptor" },
-        render: () => /* @__PURE__ */ jsx9(InspectorRoot, { subscribe })
+        render: () => /* @__PURE__ */ jsx12(InspectorRoot, { subscribe })
       },
       {
         id: "nav",
@@ -1173,7 +2643,7 @@ var plugin = {
         id: "chip",
         area: STATUSBAR_AREAS.right,
         order: 70,
-        render: () => /* @__PURE__ */ jsx9(StatusChip, { subscribe })
+        render: () => /* @__PURE__ */ jsx12(StatusChip, { subscribe })
       },
       {
         id: "open",

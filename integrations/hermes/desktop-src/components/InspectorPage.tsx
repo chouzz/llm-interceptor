@@ -3,13 +3,19 @@ import { EmptyState, GlyphSpinner, host, useQueryClient } from '@hermes/plugin-s
 
 import { fetchRequests, getContext, type RequestRow } from '../api'
 import { invalidateInspectorQueries, useClearData, useHealth, useRequests, useSessions } from '../queries'
-import { RequestDetail, type DetailTab } from './RequestDetail'
+import { DiagnosticsView } from './DiagnosticsView'
+import { parseDetailTab, RequestDetail, type DetailTab } from './RequestDetail'
 import { RequestList } from './RequestList'
 import { SessionList } from './SessionList'
+import { ensureInspectorStyles } from './styles'
 
 export function InspectorPage() {
   const queryClient = useQueryClient()
   const { data: health, isLoading: healthLoading } = useHealth()
+
+  useEffect(() => {
+    ensureInspectorStyles()
+  }, [])
 
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(() => {
     try {
@@ -21,12 +27,14 @@ export function InspectorPage() {
   const [selectedRequestId, setSelectedRequestId] = useState<number | null>(null)
   const [detailTab, setDetailTab] = useState<DetailTab>(() => {
     try {
-      const saved = getContext().storage.get<string>('lastDetailTab', 'chat')
-      return saved === 'raw' || saved === 'usage' ? saved : 'chat'
+      return parseDetailTab(getContext().storage.get<string>('lastDetailTab', 'chat'))
     } catch {
       return 'chat'
     }
   })
+  const [sessionsCollapsed, setSessionsCollapsed] = useState(false)
+  const [requestsCollapsed, setRequestsCollapsed] = useState(false)
+  const [showDiagnostics, setShowDiagnostics] = useState(false)
   const [statusFilter, setStatusFilter] = useState<'all' | 'ok' | 'error'>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [extraRequests, setExtraRequests] = useState<RequestRow[]>([])
@@ -69,9 +77,30 @@ export function InspectorPage() {
 
   const hasMore = extraHasMore ?? Boolean(requestsQuery.data?.has_more)
 
+  // Auto-select newest request on session switch or initial load
+  useEffect(() => {
+    if (mergedRequests.length === 0) {
+      setSelectedRequestId(null)
+      return
+    }
+    const stillVisible =
+      selectedRequestId != null && mergedRequests.some(req => req.id === selectedRequestId)
+    if (!stillVisible) {
+      setSelectedRequestId(mergedRequests[0].id)
+    }
+  }, [mergedRequests, selectedRequestId])
+
   if (healthLoading) {
     return (
-      <div className="flex h-full items-center justify-center">
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: '100%',
+          height: '100%'
+        }}
+      >
         <GlyphSpinner />
       </div>
     )
@@ -79,7 +108,16 @@ export function InspectorPage() {
 
   if (!backendReady) {
     return (
-      <div className="flex h-full items-center justify-center p-6">
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: '100%',
+          height: '100%',
+          padding: 24
+        }}
+      >
         <EmptyState
           title="LLM Interceptor backend not enabled"
           description="Run 'hermes plugins enable llm-interceptor' and restart the Hermes backend to start capturing requests."
@@ -91,11 +129,17 @@ export function InspectorPage() {
   const handleSelectSession = (sessionId: string) => {
     setSelectedSessionId(sessionId)
     setSelectedRequestId(null)
+    setShowDiagnostics(false)
     try {
       getContext().storage.set('lastSessionId', sessionId)
     } catch {
       // ignore storage failures
     }
+  }
+
+  const handleSelectRequest = (id: number) => {
+    setSelectedRequestId(id)
+    setShowDiagnostics(false)
   }
 
   const handleLoadMore = async () => {
@@ -126,11 +170,25 @@ export function InspectorPage() {
   }
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-[280px_minmax(320px,1fr)_minmax(400px,1.4fr)] overflow-hidden">
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'row',
+        width: '100%',
+        height: '100%',
+        minHeight: 0,
+        minWidth: 0,
+        overflow: 'hidden'
+      }}
+    >
       <SessionList
         sessions={sessions}
         selectedId={selectedSessionId}
         isLoading={sessionsQuery.isLoading}
+        collapsed={sessionsCollapsed}
+        showDiagnostics={showDiagnostics}
+        onToggleCollapse={() => setSessionsCollapsed(prev => !prev)}
+        onToggleDiagnostics={() => setShowDiagnostics(prev => !prev)}
         onSelect={handleSelectSession}
       />
       <RequestList
@@ -142,15 +200,32 @@ export function InspectorPage() {
         selectedId={selectedRequestId}
         statusFilter={statusFilter}
         searchQuery={searchQuery}
+        collapsed={requestsCollapsed}
+        onToggleCollapse={() => setRequestsCollapsed(prev => !prev)}
         onStatusChange={setStatusFilter}
         onSearchChange={setSearchQuery}
-        onSelect={setSelectedRequestId}
+        onSelect={handleSelectRequest}
         onRefresh={() => invalidateInspectorQueries(queryClient)}
         onLoadMore={() => void handleLoadMore()}
         onClearSession={handleClearSession}
         isClearing={clearMutation.isPending}
       />
-      <RequestDetail requestId={selectedRequestId} tab={detailTab} onTabChange={setDetailTab} />
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          flex: 1,
+          minWidth: 0,
+          minHeight: 0,
+          overflow: 'hidden'
+        }}
+      >
+        {showDiagnostics ? (
+          <DiagnosticsView onClose={() => setShowDiagnostics(false)} />
+        ) : (
+          <RequestDetail requestId={selectedRequestId} tab={detailTab} onTabChange={setDetailTab} />
+        )}
+      </div>
     </div>
   )
 }

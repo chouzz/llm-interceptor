@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient, type QueryClientLike } from '@he
 
 import {
   clearData,
+  fetchDiagnostics,
   fetchHealth,
   fetchRequestDetail,
   fetchRequests,
@@ -14,6 +15,7 @@ export const INSPECTOR_ROOT_KEY = ['llm-interceptor'] as const
 
 export const queryKeys = {
   health: () => ['llm-interceptor', 'health'] as const,
+  diagnostics: (lines: number) => ['llm-interceptor', 'diagnostics', lines] as const,
   sessions: () => ['llm-interceptor', 'sessions'] as const,
   requests: (sessionId: string, filters: RequestFilters) =>
     ['llm-interceptor', 'requests', sessionId, filters] as const,
@@ -30,6 +32,15 @@ export function useHealth() {
     queryKey: queryKeys.health(),
     queryFn: fetchHealth,
     refetchInterval: 15_000
+  })
+}
+
+export function useDiagnostics(enabled = true, lines = 80) {
+  return useQuery({
+    queryKey: queryKeys.diagnostics(lines),
+    queryFn: () => fetchDiagnostics(lines),
+    enabled,
+    refetchInterval: 10_000
   })
 }
 

@@ -1,0 +1,85 @@
+import type { CSSProperties } from 'react'
+
+const STYLE_ELEMENT_ID = 'llm-interceptor-plugin-styles'
+
+const PLUGIN_CSS = `
+.lli-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-stroke-secondary, rgba(128, 128, 128, 0.35)) transparent;
+}
+.lli-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.lli-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.lli-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--ui-stroke-secondary, rgba(128, 128, 128, 0.35));
+  border-radius: 9999px;
+}
+.lli-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--ui-text-tertiary, rgba(128, 128, 128, 0.55));
+}
+.lli-row {
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.lli-row:hover {
+  background-color: var(--chrome-action-hover, rgba(128, 128, 128, 0.08)) !important;
+}
+`
+
+export function ensureInspectorStyles(): void {
+  if (typeof document === 'undefined') return
+  if (document.getElementById(STYLE_ELEMENT_ID)) return
+  const style = document.createElement('style')
+  style.id = STYLE_ELEMENT_ID
+  style.textContent = PLUGIN_CSS
+  document.head.appendChild(style)
+}
+
+export const PANE_COLUMN_STYLE: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  height: '100%',
+  minHeight: 0,
+  minWidth: 0,
+  overflow: 'hidden'
+}
+
+export const PANE_HEADER_STYLE: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: 6,
+  padding: '8px 10px',
+  borderBottom: '1px solid var(--ui-stroke-secondary)',
+  flexShrink: 0
+}
+
+export const PANE_SCROLL_BODY_STYLE: CSSProperties = {
+  flex: 1,
+  minHeight: 0,
+  overflowY: 'auto',
+  overflowX: 'hidden'
+}
+
+export const COLLAPSED_PANE_STYLE: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  width: 36,
+  flexShrink: 0,
+  height: '100%',
+  minHeight: 0,
+  padding: '8px 4px',
+  borderRight: '1px solid var(--ui-stroke-secondary)',
+  backgroundColor: 'var(--ui-bg-secondary, transparent)'
+}
+
+export const CARD_BOX_STYLE: CSSProperties = {
+  borderRadius: 6,
+  border: '1px solid var(--ui-stroke-secondary)',
+  padding: 10
+}

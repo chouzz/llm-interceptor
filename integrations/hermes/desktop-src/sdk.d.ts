@@ -120,6 +120,7 @@ declare module '@hermes/plugin-sdk' {
     value?: string
     onValueChange?: (value: string) => void
     className?: string
+    style?: React.CSSProperties
     children?: React.ReactNode
   }>
   export const TabsList: React.FC<React.ComponentProps<'div'>>

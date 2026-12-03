@@ -3,12 +3,23 @@ import type { PluginContext } from '@hermes/plugin-sdk'
 export interface HealthResponse {
   ok: boolean
   version: string
+  pid?: number
+  data_dir?: string
+  db_path?: string
+  log_path?: string
   rows: number
   db_bytes: number
   dropped_pending: number
   dropped_rows: number
+  hook_counts?: Record<string, number>
+  last_error?: string | null
   last_recorded_at: number | null
   statusbar_chip: boolean
+}
+
+export interface DiagnosticsResponse {
+  health: HealthResponse
+  log_tail: string[]
 }
 
 export interface SessionSummary {
@@ -114,6 +125,10 @@ export function getContext(): PluginContext {
 
 export async function fetchHealth(): Promise<HealthResponse> {
   return getContext().rest<HealthResponse>('/health')
+}
+
+export async function fetchDiagnostics(lines = 80): Promise<DiagnosticsResponse> {
+  return getContext().rest<DiagnosticsResponse>(`/diagnostics?lines=${lines}`)
 }
 
 export async function fetchSessions(limit = 200): Promise<{ sessions: SessionSummary[] }> {

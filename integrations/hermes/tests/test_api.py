@@ -298,3 +298,42 @@ def test_delete_data_by_session_and_all(
         ("llm-interceptor", "data.pruned", {"deleted": 1}),
         ("llm-interceptor", "data.pruned", {"deleted": 1}),
     ]
+
+
+def test_health_diagnostics_fields_and_diagnostics_route(
+    api_client: tuple[TestClient, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, db_path = api_client
+    log_file = tmp_path / "plugin.log"
+    log_file.write_text("2026-01-01 INFO first\n2026-01-01 INFO second\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        plugin_api._storage,
+        "resolve_plugin_paths",
+        lambda: {"data_dir": str(tmp_path), "db_path": db_path, "log_path": str(log_file)},
+    )
+    monkeypatch.setattr(plugin_api._storage, "get_last_error", lambda: "warn-sample")
+
+    rec = Recorder(
+        lambda: sqlite3.connect(db_path, check_same_thread=False),
+        config={"retention_days": 7, "max_rows": 100, "record_auxiliary": False},
+    )
+    rec.start()
+    rec.on_pre_api_request(api_request_id="diag-1", session_id="s-diag")
+    rec.on_post_api_request(api_request_id="diag-1", session_id="s-diag")
+    rec.close(timeout=2.0)
+
+    health_resp = client.get("/api/plugins/llm-interceptor/health")
+    assert health_resp.status_code == 200
+    health = health_resp.json()
+    assert isinstance(health["pid"], int)
+    assert health["db_path"] == db_path
+    assert health["log_path"] == str(log_file)
+    assert health["last_error"] == "warn-sample"
+    assert health["hook_counts"]["post_api_request"] >= 1
+
+    diag_resp = client.get("/api/plugins/llm-interceptor/diagnostics?lines=1")
+    assert diag_resp.status_code == 200
+    diag = diag_resp.json()
+    assert diag["health"]["rows"] == 1
+    assert diag["log_tail"] == ["2026-01-01 INFO second"]

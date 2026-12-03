@@ -1,4 +1,5 @@
 import { formatDuration, formatTokens, type RequestDetail } from '../api'
+import { CARD_BOX_STYLE } from './styles'
 
 interface UsageViewProps {
   detail: RequestDetail
@@ -34,82 +35,130 @@ export function UsageView({ detail }: UsageViewProps) {
       : []
 
   return (
-    <div className="flex flex-col gap-3 text-xs">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <div className="rounded-md border border-(--ui-stroke-secondary) p-2.5">
-          <div className="text-[0.6875rem] text-(--ui-text-tertiary)">Input Tokens</div>
-          <div className="mt-0.5 text-sm font-semibold tabular-nums">
-            {formatTokens(detail.input_tokens)}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 12 }}>
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+          gap: 8
+        }}
+      >
+        {[
+          ['Input Tokens', formatTokens(detail.input_tokens)],
+          ['Output Tokens', formatTokens(detail.output_tokens)],
+          ['Duration', formatDuration(detail.duration_ms)],
+          ['TTFT', formatDuration(ttftMs)]
+        ].map(([label, val]) => (
+          <div key={label} style={CARD_BOX_STYLE}>
+            <div style={{ fontSize: 11, color: 'var(--ui-text-tertiary)' }}>{label}</div>
+            <div
+              style={{
+                marginTop: 2,
+                fontSize: 14,
+                fontWeight: 600,
+                fontVariantNumeric: 'tabular-nums'
+              }}
+            >
+              {val}
+            </div>
           </div>
-        </div>
-        <div className="rounded-md border border-(--ui-stroke-secondary) p-2.5">
-          <div className="text-[0.6875rem] text-(--ui-text-tertiary)">Output Tokens</div>
-          <div className="mt-0.5 text-sm font-semibold tabular-nums">
-            {formatTokens(detail.output_tokens)}
-          </div>
-        </div>
-        <div className="rounded-md border border-(--ui-stroke-secondary) p-2.5">
-          <div className="text-[0.6875rem] text-(--ui-text-tertiary)">Duration</div>
-          <div className="mt-0.5 text-sm font-semibold tabular-nums">
-            {formatDuration(detail.duration_ms)}
-          </div>
-        </div>
-        <div className="rounded-md border border-(--ui-stroke-secondary) p-2.5">
-          <div className="text-[0.6875rem] text-(--ui-text-tertiary)">TTFT</div>
-          <div className="mt-0.5 text-sm font-semibold tabular-nums">{formatDuration(ttftMs)}</div>
-        </div>
+        ))}
       </div>
 
-      <div className="rounded-md border border-(--ui-stroke-secondary) p-3">
-        <div className="mb-1.5 flex justify-between text-[0.6875rem] text-(--ui-text-secondary)">
+      <div style={CARD_BOX_STYLE}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            marginBottom: 6,
+            fontSize: 11,
+            color: 'var(--ui-text-secondary)'
+          }}
+        >
           <span>Input ({inPct}%)</span>
           <span>Output ({outPct}%)</span>
         </div>
-        <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-(--ui-bg-quaternary)">
-          <div className="h-full bg-(--ui-accent)" style={{ width: `${inPct}%` }} />
-          <div className="h-full bg-emerald-500/80" style={{ width: `${outPct}%` }} />
+        <div
+          style={{
+            display: 'flex',
+            height: 10,
+            width: '100%',
+            overflow: 'hidden',
+            borderRadius: 9999,
+            backgroundColor: 'var(--ui-bg-quaternary, rgba(128,128,128,0.15))'
+          }}
+        >
+          <div style={{ height: '100%', width: `${inPct}%`, backgroundColor: 'var(--ui-accent)' }} />
+          <div style={{ height: '100%', width: `${outPct}%`, backgroundColor: '#10b981' }} />
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 rounded-md border border-(--ui-stroke-secondary) p-3 text-[0.6875rem]">
-        <div>
-          <span className="text-(--ui-text-tertiary)">Finish Reason: </span>
-          <span className="font-mono">{detail.finish_reason ?? '—'}</span>
-        </div>
-        <div>
-          <span className="text-(--ui-text-tertiary)">Retries: </span>
-          <span className="font-mono">{detail.retry_count ?? 0}</span>
-        </div>
-        <div>
-          <span className="text-(--ui-text-tertiary)">Messages / Tools: </span>
-          <span className="font-mono">
-            {detail.message_count ?? '—'} / {detail.tool_count ?? '—'}
-          </span>
-        </div>
-        <div>
-          <span className="text-(--ui-text-tertiary)">Approx Pre Tokens: </span>
-          <span className="font-mono">{formatTokens(detail.approx_input_tokens)}</span>
-        </div>
-        <div>
-          <span className="text-(--ui-text-tertiary)">Input / Msg: </span>
-          <span className="font-mono">{formatTokens(tokensPerMessage)}</span>
-        </div>
-        <div>
-          <span className="text-(--ui-text-tertiary)">Output / Tool Call: </span>
-          <span className="font-mono">{formatTokens(tokensPerTool)}</span>
-        </div>
+      <div
+        style={{
+          ...CARD_BOX_STYLE,
+          display: 'grid',
+          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+          gap: 8,
+          fontSize: 11
+        }}
+      >
+        {[
+          ['Finish Reason', detail.finish_reason ?? '—'],
+          ['Retries', String(detail.retry_count ?? 0)],
+          ['Messages / Tools', `${detail.message_count ?? '—'} / ${detail.tool_count ?? '—'}`],
+          ['Approx Pre Tokens', formatTokens(detail.approx_input_tokens)],
+          ['Input / Msg', formatTokens(tokensPerMessage)],
+          ['Output / Tool Call', formatTokens(tokensPerTool)]
+        ].map(([label, val]) => (
+          <div key={label}>
+            <span style={{ color: 'var(--ui-text-tertiary)' }}>{label}: </span>
+            <span
+              style={{
+                fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)'
+              }}
+            >
+              {val}
+            </span>
+          </div>
+        ))}
       </div>
 
       {usageEntries.length > 0 && (
-        <div className="rounded-md border border-(--ui-stroke-secondary) p-3">
-          <div className="mb-2 text-xs font-semibold text-(--ui-text-primary)">
-            Raw Usage Fields
-          </div>
-          <div className="grid grid-cols-2 gap-x-4 gap-y-1 font-mono text-[0.6875rem]">
+        <div style={CARD_BOX_STYLE}>
+          <div style={{ marginBottom: 8, fontSize: 12, fontWeight: 600 }}>Raw Usage Fields</div>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+              columnGap: 16,
+              rowGap: 4,
+              fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+              fontSize: 11
+            }}
+          >
             {usageEntries.map(([k, v]) => (
-              <div key={k} className="flex items-center justify-between border-b border-(--ui-stroke-secondary)/50 py-0.5">
-                <span className="truncate text-(--ui-text-tertiary)">{k}</span>
-                <span className="text-(--ui-text-primary)">
+              <div
+                key={k}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  borderBottom: '1px solid var(--ui-stroke-secondary)',
+                  padding: '2px 0'
+                }}
+              >
+                <span
+                  style={{
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    color: 'var(--ui-text-tertiary)'
+                  }}
+                >
+                  {k}
+                </span>
+                <span style={{ color: 'var(--ui-text-primary)' }}>
                   {typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v)}
                 </span>
               </div>
