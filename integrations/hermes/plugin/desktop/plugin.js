@@ -1975,7 +1975,6 @@ import {
   Button as Button4,
   EmptyState as EmptyState6,
   RowButton,
-  SearchField as SearchField2,
   Select,
   SelectContent,
   SelectItem,
@@ -1993,11 +1992,9 @@ function RequestList({
   isLoadingMore,
   selectedId,
   statusFilter,
-  searchQuery,
   collapsed,
   onToggleCollapse,
   onStatusChange,
-  onSearchChange,
   onSelect,
   onRefresh,
   onLoadMore,
@@ -2136,51 +2133,28 @@ function RequestList({
                     hasMore ? "+" : ""
                   ] })
                 ] }),
-                /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
-                  /* @__PURE__ */ jsx8(Button4, { variant: "outline", size: "xs", onClick: onRefresh, children: "Refresh" }),
-                  /* @__PURE__ */ jsx8(
-                    Button4,
-                    {
-                      variant: "ghost",
-                      size: "xs",
-                      disabled: isClearing || requests.length === 0,
-                      onClick: onClearSession,
-                      children: "Clear"
-                    }
-                  ),
-                  /* @__PURE__ */ jsx8(
-                    Button4,
-                    {
-                      variant: "ghost",
-                      size: "xs",
-                      title: "Collapse Requests",
-                      onClick: onToggleCollapse,
-                      style: { width: 22, padding: 0 },
-                      children: "\xAB"
-                    }
-                  )
-                ] })
+                /* @__PURE__ */ jsx8("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: /* @__PURE__ */ jsx8(
+                  Button4,
+                  {
+                    variant: "ghost",
+                    size: "xs",
+                    title: "Collapse Requests",
+                    onClick: onToggleCollapse,
+                    style: { width: 22, padding: 0 },
+                    children: "\xAB"
+                  }
+                ) })
               ]
             }
           ),
-          /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
-            /* @__PURE__ */ jsx8("div", { style: { flex: 1, minWidth: 0 }, children: /* @__PURE__ */ jsx8(
-              SearchField2,
-              {
-                placeholder: "Filter model / id...",
-                value: searchQuery,
-                onChange: onSearchChange,
-                onClear: () => onSearchChange(""),
-                variant: "box"
-              }
-            ) }),
+          /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }, children: [
             /* @__PURE__ */ jsxs8(
               Select,
               {
                 value: statusFilter,
                 onValueChange: (val) => onStatusChange(val),
                 children: [
-                  /* @__PURE__ */ jsx8(SelectTrigger, { style: { height: 28, width: 76, fontSize: 11 }, children: /* @__PURE__ */ jsx8(SelectValue, { placeholder: "Status" }) }),
+                  /* @__PURE__ */ jsx8(SelectTrigger, { style: { height: 26, width: 92, fontSize: 11 }, children: /* @__PURE__ */ jsx8(SelectValue, { placeholder: "Status" }) }),
                   /* @__PURE__ */ jsxs8(SelectContent, { children: [
                     /* @__PURE__ */ jsx8(SelectItem, { value: "all", children: "All" }),
                     /* @__PURE__ */ jsx8(SelectItem, { value: "ok", children: "OK" }),
@@ -2188,7 +2162,20 @@ function RequestList({
                   ] })
                 ]
               }
-            )
+            ),
+            /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
+              /* @__PURE__ */ jsx8(Button4, { variant: "outline", size: "xs", onClick: onRefresh, children: "Refresh" }),
+              /* @__PURE__ */ jsx8(
+                Button4,
+                {
+                  variant: "ghost",
+                  size: "xs",
+                  disabled: isClearing || requests.length === 0,
+                  onClick: onClearSession,
+                  children: "Clear"
+                }
+              )
+            ] })
           ] })
         ]
       }
@@ -2332,7 +2319,7 @@ import {
   Badge as Badge8,
   Button as Button5,
   RowButton as RowButton2,
-  SearchField as SearchField3,
+  SearchField as SearchField2,
   Skeleton as Skeleton4,
   StatusDot as StatusDot4,
   relativeTime
@@ -2479,7 +2466,7 @@ function SessionList({
                 }
               ),
               /* @__PURE__ */ jsx9(
-                SearchField3,
+                SearchField2,
                 {
                   placeholder: "Search title / session ID...",
                   value: searchQuery,
@@ -2666,7 +2653,6 @@ function InspectorPage() {
   const [requestsCollapsed, setRequestsCollapsed] = useState5(false);
   const [showDiagnostics, setShowDiagnostics] = useState5(false);
   const [statusFilter, setStatusFilter] = useState5("all");
-  const [searchQuery, setSearchQuery] = useState5("");
   const [extraRequests, setExtraRequests] = useState5([]);
   const [extraHasMore, setExtraHasMore] = useState5(null);
   const [loadingMore, setLoadingMore] = useState5(false);
@@ -2681,15 +2667,14 @@ function InspectorPage() {
   const filters = useMemo5(
     () => ({
       status: statusFilter === "all" ? void 0 : statusFilter,
-      q: searchQuery.trim() || void 0,
       limit: 100
     }),
-    [statusFilter, searchQuery]
+    [statusFilter]
   );
   useEffect(() => {
     setExtraRequests([]);
     setExtraHasMore(null);
-  }, [selectedSessionId, statusFilter, searchQuery]);
+  }, [selectedSessionId, statusFilter]);
   const requestsQuery = useRequests(selectedSessionId, filters, backendReady);
   const clearMutation = useClearData();
   const mergedRequests = useMemo5(() => {
@@ -2821,11 +2806,9 @@ function InspectorPage() {
             isLoadingMore: loadingMore,
             selectedId: selectedRequestId,
             statusFilter,
-            searchQuery,
             collapsed: requestsCollapsed,
             onToggleCollapse: () => setRequestsCollapsed((prev) => !prev),
             onStatusChange: setStatusFilter,
-            onSearchChange: setSearchQuery,
             onSelect: handleSelectRequest,
             onRefresh: () => invalidateInspectorQueries(queryClient),
             onLoadMore: () => void handleLoadMore(),

@@ -36,7 +36,6 @@ export function InspectorPage() {
   const [requestsCollapsed, setRequestsCollapsed] = useState(false)
   const [showDiagnostics, setShowDiagnostics] = useState(false)
   const [statusFilter, setStatusFilter] = useState<'all' | 'ok' | 'error'>('all')
-  const [searchQuery, setSearchQuery] = useState('')
   const [extraRequests, setExtraRequests] = useState<RequestRow[]>([])
   const [extraHasMore, setExtraHasMore] = useState<boolean | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -54,16 +53,15 @@ export function InspectorPage() {
   const filters = useMemo(
     () => ({
       status: statusFilter === 'all' ? undefined : statusFilter,
-      q: searchQuery.trim() || undefined,
       limit: 100
     }),
-    [statusFilter, searchQuery]
+    [statusFilter]
   )
 
   useEffect(() => {
     setExtraRequests([])
     setExtraHasMore(null)
-  }, [selectedSessionId, statusFilter, searchQuery])
+  }, [selectedSessionId, statusFilter])
 
   const requestsQuery = useRequests(selectedSessionId, filters, backendReady)
   const clearMutation = useClearData()
@@ -200,11 +198,9 @@ export function InspectorPage() {
         isLoadingMore={loadingMore}
         selectedId={selectedRequestId}
         statusFilter={statusFilter}
-        searchQuery={searchQuery}
         collapsed={requestsCollapsed}
         onToggleCollapse={() => setRequestsCollapsed(prev => !prev)}
         onStatusChange={setStatusFilter}
-        onSearchChange={setSearchQuery}
         onSelect={handleSelectRequest}
         onRefresh={() => invalidateInspectorQueries(queryClient)}
         onLoadMore={() => void handleLoadMore()}
