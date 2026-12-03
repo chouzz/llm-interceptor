@@ -5,9 +5,10 @@ import { CARD_BOX_STYLE } from './styles'
 interface SystemViewProps {
   systemPrompt: string | null
   truncated: boolean
+  previewRecovered: boolean
 }
 
-export function SystemView({ systemPrompt, truncated }: SystemViewProps) {
+export function SystemView({ systemPrompt, truncated, previewRecovered }: SystemViewProps) {
   if (!systemPrompt) {
     return (
       <div style={{ padding: 24 }}>
@@ -15,7 +16,7 @@ export function SystemView({ systemPrompt, truncated }: SystemViewProps) {
           title="No system prompt"
           description={
             truncated
-              ? 'Request payload was truncated upstream by Hermes before the system prompt could be preserved.'
+              ? 'Request payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS) before any system prompt appeared in preview. Set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 in ~/.hermes/.env and restart Hermes.'
               : 'This request did not include a top-level system or instructions field.'
           }
         />
@@ -38,8 +39,9 @@ export function SystemView({ systemPrompt, truncated }: SystemViewProps) {
             color: 'var(--ui-text-primary)'
           }}
         >
-          Payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). The text below
-          may be incomplete.
+          {previewRecovered
+            ? 'Recovered partial system prompt from Hermes truncated preview (Hermes caps strings at 1,000 chars and JSON at HERMES_PLUGIN_PAYLOAD_MAX_CHARS, default 50,000). Set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 in ~/.hermes/.env and restart Hermes to capture full prompts.'
+            : 'Payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). The text below may be incomplete.'}
         </div>
       )}
 

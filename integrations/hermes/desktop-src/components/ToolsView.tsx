@@ -8,9 +8,10 @@ interface ToolsViewProps {
   tools: NormalizedTool[]
   toolCount: number
   truncated: boolean
+  previewRecovered: boolean
 }
 
-export function ToolsView({ tools, toolCount, truncated }: ToolsViewProps) {
+export function ToolsView({ tools, toolCount, truncated, previewRecovered }: ToolsViewProps) {
   const [filter, setFilter] = useState('')
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({})
 
@@ -28,10 +29,12 @@ export function ToolsView({ tools, toolCount, truncated }: ToolsViewProps) {
     return (
       <div style={{ padding: 24 }}>
         <EmptyState
-          title="No tools attached"
+          title="No tools captured in payload"
           description={
-            truncated && toolCount > 0
-              ? `Payload was truncated upstream (${toolCount} tool count recorded in metadata). Check Raw JSON.`
+            truncated
+              ? previewRecovered
+                ? `Payload was truncated by Hermes at HERMES_PLUGIN_PAYLOAD_MAX_CHARS (${toolCount} tool(s) reported in metadata) before the tools array in preview. Set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 in ~/.hermes/.env and restart Hermes.`
+                : `Payload was truncated upstream (${toolCount} tool count recorded in metadata). Set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 in ~/.hermes/.env and restart Hermes.`
               : 'This LLM request did not declare any function or tool definitions.'
           }
         />

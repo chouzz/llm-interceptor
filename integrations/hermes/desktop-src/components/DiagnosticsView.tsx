@@ -130,7 +130,8 @@ export function DiagnosticsView({ onClose }: DiagnosticsViewProps) {
                 {[
                   ['Data Dir', health.data_dir],
                   ['SQLite DB', health.db_path],
-                  ['Log File', health.log_path]
+                  ['Log File', health.log_path],
+                  ['Payload Cap', health.payload_max_chars ?? '50000 (default)']
                 ].map(([label, value]) => (
                   <div
                     key={String(label)}

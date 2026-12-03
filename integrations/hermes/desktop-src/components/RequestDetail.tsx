@@ -205,6 +205,7 @@ export function RequestDetail({ requestId, tab, onTabChange }: RequestDetailProp
             <SystemView
               systemPrompt={conversation.systemPrompt}
               truncated={conversation.truncated}
+              previewRecovered={conversation.previewRecovered}
             />
           )}
           {tab === 'tools' && (
@@ -212,6 +213,7 @@ export function RequestDetail({ requestId, tab, onTabChange }: RequestDetailProp
               tools={conversation.tools}
               toolCount={toolDisplayCount}
               truncated={conversation.truncated}
+              previewRecovered={conversation.previewRecovered}
             />
           )}
           {tab === 'usage' && <UsageView detail={data} />}

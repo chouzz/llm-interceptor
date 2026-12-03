@@ -29,6 +29,7 @@ export interface NormalizedTool {
 export interface NormalizedConversation {
   recognized: boolean
   truncated: boolean
+  previewRecovered: boolean
   systemPrompt: string | null
   messages: NormalizedMessage[]
   tools: NormalizedTool[]
@@ -58,19 +59,228 @@ function safeParseJson(raw: unknown): unknown {
   }
 }
 
+function stripTrailingBrokenEscape(strPrefix: string): string {
+  // Remove trailing odd number of backslashes (incomplete escape sequence at EOF)
+  let backslashes = 0
+  for (let i = strPrefix.length - 1; i >= 0 && strPrefix[i] === '\\'; i--) {
+    backslashes++
+  }
+  let out = backslashes % 2 === 1 ? strPrefix.slice(0, -1) : strPrefix
+  // Remove incomplete \uXXXX at EOF (e.g. \u, \u4, \u4e, \u4e2) when unescaped
+  const uMatch = out.match(/\\u[0-9a-fA-F]{0,3}$/)
+  if (uMatch && uMatch.index !== undefined) {
+    let prevBs = 0
+    for (let i = uMatch.index - 1; i >= 0 && out[i] === '\\'; i--) {
+      prevBs++
+    }
+    if (prevBs % 2 === 0) {
+      out = out.slice(0, uMatch.index)
+    }
+  }
+  return out
+}
+
+interface JsonFrame {
+  kind: '{' | '['
+  stage: 'key_or_end' | 'key' | 'colon' | 'value_or_end' | 'value' | 'comma_or_end'
+  lastContainerEdge: number
+}
+
+export function recoverTruncatedJson(preview: string): unknown | null {
+  const trimmedStart = preview.trimStart()
+  if (!trimmedStart || (trimmedStart[0] !== '{' && trimmedStart[0] !== '[')) {
+    return null
+  }
+  try {
+    return JSON.parse(trimmedStart)
+  } catch {
+    // Continue to truncated-JSON repair below
+  }
+
+  const stack: JsonFrame[] = []
+  let i = 0
+  const n = trimmedStart.length
+  let inString = false
+  let escaped = false
+  let strStart = -1
+
+  const markValueDone = (posAfter: number) => {
+    const top = stack[stack.length - 1]
+    if (top) {
+      top.stage = 'comma_or_end'
+      top.lastContainerEdge = posAfter
+    }
+  }
+
+  while (i < n) {
+    const ch = trimmedStart[i]
+    if (inString) {
+      if (escaped) {
+        escaped = false
+        i++
+        continue
+      }
+      if (ch === '\\') {
+        escaped = true
+        i++
+        continue
+      }
+      if (ch === '"') {
+        inString = false
+        const top = stack[stack.length - 1]
+        if (top && (top.stage === 'key_or_end' || top.stage === 'key')) {
+          top.stage = 'colon'
+        } else {
+          markValueDone(i + 1)
+        }
+      }
+      i++
+      continue
+    }
+
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      i++
+      continue
+    }
+
+    if (ch === '"') {
+      inString = true
+      strStart = i
+      i++
+      continue
+    }
+
+    if (ch === '{') {
+      stack.push({ kind: '{', stage: 'key_or_end', lastContainerEdge: i + 1 })
+      i++
+      continue
+    }
+
+    if (ch === '[') {
+      stack.push({ kind: '[', stage: 'value_or_end', lastContainerEdge: i + 1 })
+      i++
+      continue
+    }
+
+    if (ch === '}' || ch === ']') {
+      stack.pop()
+      markValueDone(i + 1)
+      i++
+      continue
+    }
+
+    if (ch === ':') {
+      const top = stack[stack.length - 1]
+      if (top && top.kind === '{') {
+        top.stage = 'value'
+      }
+      i++
+      continue
+    }
+
+    if (ch === ',') {
+      const top = stack[stack.length - 1]
+      if (top) {
+        top.stage = top.kind === '{' ? 'key' : 'value'
+        top.lastContainerEdge = i
+      }
+      i++
+      continue
+    }
+
+    // Primitive token (number, true, false, null)
+    const primStart = i
+    while (i < n && !' \t\n\r,]}:{}'.includes(trimmedStart[i])) {
+      i++
+    }
+    if (i < n) {
+      markValueDone(i)
+    } else {
+      // Ended mid-primitive at EOF
+      const rawPrim = trimmedStart.slice(primStart)
+      const isCompleteNumber = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/.test(rawPrim)
+      const isCompleteKeyword = rawPrim === 'true' || rawPrim === 'false' || rawPrim === 'null'
+      const prefix = trimmedStart.slice(0, primStart)
+      let repaired = isCompleteNumber || isCompleteKeyword ? trimmedStart : `${prefix}null`
+      for (let sIdx = stack.length - 1; sIdx >= 0; sIdx--) {
+        repaired += stack[sIdx].kind === '{' ? '}' : ']'
+      }
+      try {
+        return JSON.parse(repaired)
+      } catch {
+        return null
+      }
+    }
+  }
+
+  let out = trimmedStart
+  const top = stack[stack.length - 1]
+
+  if (inString) {
+    if (top && (top.stage === 'key_or_end' || top.stage === 'key')) {
+      // Cut inside an object key: drop the partial key (and comma before it if present)
+      out = trimmedStart.slice(0, Math.min(strStart, top.lastContainerEdge))
+      if (out.endsWith(',')) out = out.slice(0, -1)
+    } else {
+      out = stripTrailingBrokenEscape(trimmedStart) + '"'
+    }
+  } else if (top) {
+    if (top.stage === 'colon') {
+      out += ': null'
+    } else if (top.stage === 'value') {
+      if (top.kind === '{') {
+        out += 'null'
+      } else {
+        out = trimmedStart.slice(0, top.lastContainerEdge)
+      }
+    } else if (top.stage === 'key') {
+      out = trimmedStart.slice(0, top.lastContainerEdge)
+    }
+  }
+
+  for (let sIdx = stack.length - 1; sIdx >= 0; sIdx--) {
+    out += stack[sIdx].kind === '{' ? '}' : ']'
+  }
+
+  try {
+    return JSON.parse(out)
+  } catch {
+    return null
+  }
+}
+
 function extractBody(requestJson: unknown): {
   body: Record<string, unknown> | null
   truncated: boolean
+  previewRecovered: boolean
 } {
-  if (!isRecord(requestJson)) return { body: null, truncated: false }
+  if (!isRecord(requestJson)) return { body: null, truncated: false, previewRecovered: false }
+
+  const unwrapTruncated = (
+    node: Record<string, unknown>
+  ): { body: Record<string, unknown> | null; previewRecovered: boolean } => {
+    if (typeof node.preview === 'string') {
+      const recovered = recoverTruncatedJson(node.preview)
+      if (isRecord(recovered)) {
+        if (isRecord(recovered.body)) {
+          return { body: recovered.body, previewRecovered: true }
+        }
+        return { body: recovered, previewRecovered: true }
+      }
+    }
+    return { body: null, previewRecovered: false }
+  }
+
   if (requestJson._truncated === true) {
-    return { body: null, truncated: true }
+    return { truncated: true, ...unwrapTruncated(requestJson) }
   }
   if (isRecord(requestJson.body)) {
-    const truncated = requestJson.body._truncated === true
-    return { body: requestJson.body, truncated }
+    if (requestJson.body._truncated === true) {
+      return { truncated: true, ...unwrapTruncated(requestJson.body) }
+    }
+    return { body: requestJson.body, truncated: false, previewRecovered: false }
   }
-  return { body: requestJson, truncated: false }
+  return { body: requestJson, truncated: false, previewRecovered: false }
 }
 
 function parseContentBlocks(rawContent: unknown): {
@@ -250,12 +460,13 @@ export function normalizeConversation(
   requestJson: unknown,
   responseJson: unknown
 ): NormalizedConversation {
-  const { body, truncated } = extractBody(requestJson)
+  const { body, truncated, previewRecovered } = extractBody(requestJson)
   if (!body) {
     const respMsg = extractResponseMessage(responseJson)
     return {
       recognized: Boolean(respMsg),
       truncated,
+      previewRecovered,
       systemPrompt: null,
       messages: respMsg ? [respMsg] : [],
       tools: [],
@@ -307,6 +518,7 @@ export function normalizeConversation(
   return {
     recognized,
     truncated,
+    previewRecovered,
     systemPrompt,
     messages: normalized,
     tools,
