@@ -199,6 +199,8 @@ export function RequestDetail({ requestId, tab, onTabChange }: RequestDetailProp
               conversation={conversation}
               requestJson={data.request_json}
               responseJson={data.response_json}
+              errorJson={data.error_json}
+              requestStatus={data.status}
             />
           )}
           {tab === 'system' && (

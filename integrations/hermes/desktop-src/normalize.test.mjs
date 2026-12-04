@@ -14,7 +14,12 @@ const mod = await import(
   `data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`
 )
 
-const { normalizeConversation, recoverTruncatedJson } = mod
+const {
+  formatMessageForCopy,
+  formatToolCallForCopy,
+  normalizeConversation,
+  recoverTruncatedJson
+} = mod
 
 test('recoverTruncatedJson repairs string values, unicode escapes, keys, colons, primitives, and arrays', () => {
   const cases = [
@@ -90,4 +95,69 @@ test('normalizeConversation prefers _hermes_observer untruncated passthroughs ov
   assert.equal(conv.messages.length, 2)
   assert.equal(conv.messages[0].text, 'Actual full user prompt')
   assert.equal(conv.messages[1].text, 'Actual full assistant answer')
+})
+
+test('preserves toolName on tool messages, merges Responses output tool calls, and formats copy output', () => {
+  const req = {
+    body: {
+      messages: [
+        { role: 'user', content: 'List files' },
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            { id: 'call_1', type: 'function', function: { name: 'terminal', arguments: '{"cmd":"ls"}' } }
+          ]
+        },
+        { role: 'tool', tool_call_id: 'call_1', name: 'terminal', content: 'README.md' }
+      ]
+    }
+  }
+  const resp = {
+    output: [
+      { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Inspecting workspace layout' }] },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Checking package' }] },
+      { type: 'function_call', call_id: 'call_2', name: 'read_file', arguments: '{"path":"README.md"}' }
+    ]
+  }
+
+  const conv = normalizeConversation(req, resp)
+  assert.equal(conv.messages.length, 4)
+  assert.equal(conv.messages[2].toolName, 'terminal')
+
+  const assistantOnlyTool = conv.messages[1]
+  assert.equal(assistantOnlyTool.text, '')
+  assert.equal(assistantOnlyTool.toolCalls?.length, 1)
+  const tcCopy = formatToolCallForCopy(assistantOnlyTool.toolCalls[0])
+  assert.match(tcCopy, /\[Tool Call: terminal \(call_1\)\]/)
+  assert.match(tcCopy, /"cmd": "ls"/)
+
+  const bubbleCopy = formatMessageForCopy(assistantOnlyTool)
+  assert.equal(bubbleCopy, tcCopy)
+
+  const responseMsg = conv.messages[3]
+  assert.equal(responseMsg.source, 'response')
+  assert.equal(responseMsg.thinking, 'Inspecting workspace layout')
+  assert.equal(responseMsg.text, 'Checking package')
+  assert.equal(responseMsg.toolCalls?.[0].name, 'read_file')
+  assert.match(formatMessageForCopy(responseMsg), /Checking package/)
+  assert.match(formatMessageForCopy(responseMsg), /\[Tool Call: read_file \(call_2\)\]/)
+})
+
+test('marks responseTruncated and responsePreviewRecovered when response preview is partial', () => {
+  const req = { body: { messages: [{ role: 'user', content: 'Summarize' }] } }
+  const resp = {
+    _truncated: true,
+    original_type: 'dict',
+    preview: '{"model": "m1", "assistant_message": {"role": "assistant", "content": "Partial reply cut mid-way'
+  }
+
+  const conv = normalizeConversation(req, resp)
+  assert.equal(conv.truncated, true)
+  assert.equal(conv.messagesTruncated, false)
+  assert.equal(conv.responseTruncated, true)
+  assert.equal(conv.responsePreviewRecovered, true)
+  assert.equal(conv.messages.length, 2)
+  assert.equal(conv.messages[1].source, 'response')
+  assert.match(conv.messages[1].text, /Partial reply cut mid-way/)
 })
