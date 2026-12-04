@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
-import { Badge, CopyButton } from '@hermes/plugin-sdk'
+import { Badge } from '@hermes/plugin-sdk'
 
 import { recoverTruncatedJson } from '../normalize'
+import { HoverCopyButton } from './HoverCopyButton'
 
 interface JsonNodeProps {
   name?: string
@@ -106,6 +107,7 @@ function JsonSection({ title, data }: { title: string; data: unknown }) {
 
   return (
     <div
+      className="lli-copy-scope"
       style={{
         borderRadius: 6,
         border: '1px solid var(--ui-stroke-secondary)',
@@ -130,7 +132,7 @@ function JsonSection({ title, data }: { title: string; data: unknown }) {
             {keyCount} keys
           </Badge>
         </div>
-        <CopyButton text={raw} label="Copy JSON" showLabel appearance="inline" />
+        <HoverCopyButton text={raw} label="Copy JSON" />
       </div>
       <div className="lli-scroll" style={{ overflowX: 'auto' }}>
         <JsonNode value={data} depth={0} />

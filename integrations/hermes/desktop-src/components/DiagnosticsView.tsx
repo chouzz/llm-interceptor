@@ -1,6 +1,7 @@
-import { Badge, Button, CopyButton, EmptyState, Skeleton, StatusDot } from '@hermes/plugin-sdk'
+import { Badge, Button, EmptyState, Skeleton, StatusDot } from '@hermes/plugin-sdk'
 
 import { useDiagnostics } from '../queries'
+import { HoverCopyButton } from './HoverCopyButton'
 import { CARD_BOX_STYLE, PANE_COLUMN_STYLE, PANE_HEADER_STYLE, PANE_SCROLL_BODY_STYLE } from './styles'
 
 interface DiagnosticsViewProps {
@@ -36,7 +37,9 @@ export function DiagnosticsView({ onClose }: DiagnosticsViewProps) {
           )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          {data && <CopyButton text={reportText} label="Copy Report" showLabel appearance="inline" />}
+          {data && (
+            <HoverCopyButton text={reportText} label="Copy diagnostic report" alwaysVisible />
+          )}
           <Button variant="outline" size="xs" disabled={isFetching} onClick={() => void refetch()}>
             {isFetching ? 'Refreshing...' : 'Refresh'}
           </Button>
@@ -135,6 +138,7 @@ export function DiagnosticsView({ onClose }: DiagnosticsViewProps) {
                 ].map(([label, value]) => (
                   <div
                     key={String(label)}
+                    className="lli-copy-scope"
                     style={{
                       display: 'flex',
                       alignItems: 'center',
@@ -157,7 +161,7 @@ export function DiagnosticsView({ onClose }: DiagnosticsViewProps) {
                     >
                       {value ?? '—'}
                     </span>
-                    {value && <CopyButton text={value} appearance="icon" />}
+                    {value && <HoverCopyButton text={value} label={`Copy ${String(label)}`} />}
                   </div>
                 ))}
               </div>
@@ -178,7 +182,7 @@ export function DiagnosticsView({ onClose }: DiagnosticsViewProps) {
               </div>
             )}
 
-            <div style={CARD_BOX_STYLE}>
+            <div className="lli-copy-scope" style={CARD_BOX_STYLE}>
               <div
                 style={{
                   display: 'flex',
@@ -191,12 +195,7 @@ export function DiagnosticsView({ onClose }: DiagnosticsViewProps) {
                   plugin.log (last {data.log_tail.length} lines)
                 </span>
                 {data.log_tail.length > 0 && (
-                  <CopyButton
-                    text={data.log_tail.join('\n')}
-                    label="Copy Log"
-                    showLabel
-                    appearance="inline"
-                  />
+                  <HoverCopyButton text={data.log_tail.join('\n')} label="Copy log" />
                 )}
               </div>
               {data.log_tail.length === 0 ? (

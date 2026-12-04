@@ -1,4 +1,5 @@
-import { Badge, CopyButton, EmptyState } from '@hermes/plugin-sdk'
+import { Badge, EmptyState } from '@hermes/plugin-sdk'
+import { HoverCopyButton } from './HoverCopyButton'
 
 import { CARD_BOX_STYLE } from './styles'
 
@@ -46,6 +47,7 @@ export function SystemView({ systemPrompt, truncated, previewRecovered }: System
       )}
 
       <div
+        className="lli-copy-scope"
         style={{
           ...CARD_BOX_STYLE,
           backgroundColor: 'var(--ui-bg-secondary)'
@@ -76,7 +78,7 @@ export function SystemView({ systemPrompt, truncated, previewRecovered }: System
               {systemPrompt.length.toLocaleString()} chars · {lineCount.toLocaleString()} lines
             </span>
           </div>
-          <CopyButton text={systemPrompt} label="Copy System Prompt" showLabel appearance="inline" />
+          <HoverCopyButton text={systemPrompt} label="Copy system prompt" />
         </div>
 
         <pre

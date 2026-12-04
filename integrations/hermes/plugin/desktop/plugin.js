@@ -150,7 +150,18 @@ function useClearData() {
 }
 
 // components/DiagnosticsView.tsx
-import { Badge, Button, CopyButton, EmptyState, Skeleton, StatusDot } from "@hermes/plugin-sdk";
+import { Badge, Button, EmptyState, Skeleton, StatusDot } from "@hermes/plugin-sdk";
+
+// components/HoverCopyButton.tsx
+import { CopyButton } from "@hermes/plugin-sdk";
+import { jsx } from "react/jsx-runtime";
+function HoverCopyButton({
+  text,
+  label = "Copy",
+  alwaysVisible = false
+}) {
+  return /* @__PURE__ */ jsx("span", { className: alwaysVisible ? "lli-copy-inline" : "lli-copy-target", children: /* @__PURE__ */ jsx(CopyButton, { text, label, appearance: "icon" }) });
+}
 
 // components/styles.ts
 var STYLE_ELEMENT_ID = "llm-interceptor-plugin-styles";
@@ -189,6 +200,31 @@ var PLUGIN_CSS = `
 .lli-nosel * {
   user-select: none !important;
   -webkit-user-select: none !important;
+}
+.lli-copy-target {
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity 120ms ease;
+}
+.lli-copy-inline {
+  flex-shrink: 0;
+}
+.lli-copy-scope:hover .lli-copy-target,
+.lli-copy-scope:focus-within .lli-copy-target,
+.lli-copy-target:focus-within {
+  opacity: 1;
+}
+.lli-copy-bubble:hover > .lli-copy-bubble-header > .lli-copy-target,
+.lli-copy-bubble:focus-within > .lli-copy-bubble-header > .lli-copy-target {
+  opacity: 1;
+}
+.lli-copy-bubble:has(.lli-copy-scope:hover) > .lli-copy-bubble-header > .lli-copy-target {
+  opacity: 0;
+}
+@media (hover: none) {
+  .lli-copy-target {
+    opacity: 0.85;
+  }
 }
 `;
 function ensureInspectorStyles() {
@@ -242,7 +278,7 @@ var CARD_BOX_STYLE = {
 };
 
 // components/DiagnosticsView.tsx
-import { jsx, jsxs } from "react/jsx-runtime";
+import { jsx as jsx2, jsxs } from "react/jsx-runtime";
 function formatBytes(bytes) {
   if (bytes == null || Number.isNaN(bytes)) return "\u2014";
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
@@ -257,26 +293,26 @@ function DiagnosticsView({ onClose }) {
   return /* @__PURE__ */ jsxs("div", { style: PANE_COLUMN_STYLE, children: [
     /* @__PURE__ */ jsxs("div", { style: PANE_HEADER_STYLE, children: [
       /* @__PURE__ */ jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, minWidth: 0 }, children: [
-        /* @__PURE__ */ jsx(StatusDot, { tone: health?.ok ? health.last_error ? "warn" : "good" : "bad" }),
-        /* @__PURE__ */ jsx("span", { style: { fontSize: 12, fontWeight: 600, color: "var(--ui-text-primary)" }, children: "Plugin Diagnostics" }),
+        /* @__PURE__ */ jsx2(StatusDot, { tone: health?.ok ? health.last_error ? "warn" : "good" : "bad" }),
+        /* @__PURE__ */ jsx2("span", { style: { fontSize: 12, fontWeight: 600, color: "var(--ui-text-primary)" }, children: "Plugin Diagnostics" }),
         health?.version && /* @__PURE__ */ jsxs(Badge, { variant: "muted", size: "xs", children: [
           "v",
           health.version
         ] })
       ] }),
       /* @__PURE__ */ jsxs("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
-        data && /* @__PURE__ */ jsx(CopyButton, { text: reportText, label: "Copy Report", showLabel: true, appearance: "inline" }),
-        /* @__PURE__ */ jsx(Button, { variant: "outline", size: "xs", disabled: isFetching, onClick: () => void refetch(), children: isFetching ? "Refreshing..." : "Refresh" }),
-        onClose && /* @__PURE__ */ jsx(Button, { variant: "ghost", size: "xs", onClick: onClose, children: "Back to Request" })
+        data && /* @__PURE__ */ jsx2(HoverCopyButton, { text: reportText, label: "Copy diagnostic report", alwaysVisible: true }),
+        /* @__PURE__ */ jsx2(Button, { variant: "outline", size: "xs", disabled: isFetching, onClick: () => void refetch(), children: isFetching ? "Refreshing..." : "Refresh" }),
+        onClose && /* @__PURE__ */ jsx2(Button, { variant: "ghost", size: "xs", onClick: onClose, children: "Back to Request" })
       ] })
     ] }),
     /* @__PURE__ */ jsxs("div", { className: "lli-scroll", style: { ...PANE_SCROLL_BODY_STYLE, padding: 12 }, children: [
       isLoading && /* @__PURE__ */ jsxs("div", { style: { display: "flex", flexDirection: "column", gap: 10 }, children: [
-        /* @__PURE__ */ jsx(Skeleton, { className: "h-16 w-full" }),
-        /* @__PURE__ */ jsx(Skeleton, { className: "h-24 w-full" }),
-        /* @__PURE__ */ jsx(Skeleton, { className: "h-48 w-full" })
+        /* @__PURE__ */ jsx2(Skeleton, { className: "h-16 w-full" }),
+        /* @__PURE__ */ jsx2(Skeleton, { className: "h-24 w-full" }),
+        /* @__PURE__ */ jsx2(Skeleton, { className: "h-48 w-full" })
       ] }),
-      !isLoading && (error || !data || !health) && /* @__PURE__ */ jsx(
+      !isLoading && (error || !data || !health) && /* @__PURE__ */ jsx2(
         EmptyState,
         {
           title: "Diagnostics unavailable",
@@ -294,8 +330,8 @@ function DiagnosticsView({ onClose }) {
               padding: "8px 10px"
             },
             children: [
-              /* @__PURE__ */ jsx("div", { style: { fontWeight: 600, color: "#ef4444", marginBottom: 4 }, children: "Last Recorded Error" }),
-              /* @__PURE__ */ jsx(
+              /* @__PURE__ */ jsx2("div", { style: { fontWeight: 600, color: "#ef4444", marginBottom: 4 }, children: "Last Recorded Error" }),
+              /* @__PURE__ */ jsx2(
                 "div",
                 {
                   style: {
@@ -320,15 +356,15 @@ function DiagnosticsView({ onClose }) {
             },
             children: [
               /* @__PURE__ */ jsxs("div", { style: CARD_BOX_STYLE, children: [
-                /* @__PURE__ */ jsx("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: "Rows" }),
-                /* @__PURE__ */ jsx("div", { style: { marginTop: 2, fontSize: 14, fontWeight: 600 }, children: health.rows })
+                /* @__PURE__ */ jsx2("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: "Rows" }),
+                /* @__PURE__ */ jsx2("div", { style: { marginTop: 2, fontSize: 14, fontWeight: 600 }, children: health.rows })
               ] }),
               /* @__PURE__ */ jsxs("div", { style: CARD_BOX_STYLE, children: [
-                /* @__PURE__ */ jsx("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: "DB Size" }),
-                /* @__PURE__ */ jsx("div", { style: { marginTop: 2, fontSize: 14, fontWeight: 600 }, children: formatBytes(health.db_bytes) })
+                /* @__PURE__ */ jsx2("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: "DB Size" }),
+                /* @__PURE__ */ jsx2("div", { style: { marginTop: 2, fontSize: 14, fontWeight: 600 }, children: formatBytes(health.db_bytes) })
               ] }),
               /* @__PURE__ */ jsxs("div", { style: CARD_BOX_STYLE, children: [
-                /* @__PURE__ */ jsx("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: "Dropped" }),
+                /* @__PURE__ */ jsx2("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: "Dropped" }),
                 /* @__PURE__ */ jsxs("div", { style: { marginTop: 2, fontSize: 14, fontWeight: 600 }, children: [
                   health.dropped_pending,
                   " / ",
@@ -336,15 +372,15 @@ function DiagnosticsView({ onClose }) {
                 ] })
               ] }),
               /* @__PURE__ */ jsxs("div", { style: CARD_BOX_STYLE, children: [
-                /* @__PURE__ */ jsx("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: "API PID" }),
-                /* @__PURE__ */ jsx("div", { style: { marginTop: 2, fontSize: 14, fontWeight: 600 }, children: health.pid ?? "\u2014" })
+                /* @__PURE__ */ jsx2("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: "API PID" }),
+                /* @__PURE__ */ jsx2("div", { style: { marginTop: 2, fontSize: 14, fontWeight: 600 }, children: health.pid ?? "\u2014" })
               ] })
             ]
           }
         ),
         /* @__PURE__ */ jsxs("div", { style: CARD_BOX_STYLE, children: [
-          /* @__PURE__ */ jsx("div", { style: { fontWeight: 600, marginBottom: 8, color: "var(--ui-text-primary)" }, children: "Runtime Paths" }),
-          /* @__PURE__ */ jsx("div", { style: { display: "flex", flexDirection: "column", gap: 6, fontSize: 11 }, children: [
+          /* @__PURE__ */ jsx2("div", { style: { fontWeight: 600, marginBottom: 8, color: "var(--ui-text-primary)" }, children: "Runtime Paths" }),
+          /* @__PURE__ */ jsx2("div", { style: { display: "flex", flexDirection: "column", gap: 6, fontSize: 11 }, children: [
             ["Data Dir", health.data_dir],
             ["SQLite DB", health.db_path],
             ["Log File", health.log_path],
@@ -352,6 +388,7 @@ function DiagnosticsView({ onClose }) {
           ].map(([label, value]) => /* @__PURE__ */ jsxs(
             "div",
             {
+              className: "lli-copy-scope",
               style: {
                 display: "flex",
                 alignItems: "center",
@@ -359,8 +396,8 @@ function DiagnosticsView({ onClose }) {
                 gap: 8
               },
               children: [
-                /* @__PURE__ */ jsx("span", { style: { color: "var(--ui-text-tertiary)", width: 76, flexShrink: 0 }, children: label }),
-                /* @__PURE__ */ jsx(
+                /* @__PURE__ */ jsx2("span", { style: { color: "var(--ui-text-tertiary)", width: 76, flexShrink: 0 }, children: label }),
+                /* @__PURE__ */ jsx2(
                   "span",
                   {
                     style: {
@@ -373,21 +410,21 @@ function DiagnosticsView({ onClose }) {
                     children: value ?? "\u2014"
                   }
                 ),
-                value && /* @__PURE__ */ jsx(CopyButton, { text: value, appearance: "icon" })
+                value && /* @__PURE__ */ jsx2(HoverCopyButton, { text: value, label: `Copy ${String(label)}` })
               ]
             },
             String(label)
           )) })
         ] }),
         hookEntries.length > 0 && /* @__PURE__ */ jsxs("div", { style: CARD_BOX_STYLE, children: [
-          /* @__PURE__ */ jsx("div", { style: { fontWeight: 600, marginBottom: 8, color: "var(--ui-text-primary)" }, children: "Hook Counters (persisted across processes)" }),
-          /* @__PURE__ */ jsx("div", { style: { display: "flex", flexWrap: "wrap", gap: 6 }, children: hookEntries.map(([name, count]) => /* @__PURE__ */ jsxs(Badge, { variant: count > 0 ? "default" : "muted", size: "xs", children: [
+          /* @__PURE__ */ jsx2("div", { style: { fontWeight: 600, marginBottom: 8, color: "var(--ui-text-primary)" }, children: "Hook Counters (persisted across processes)" }),
+          /* @__PURE__ */ jsx2("div", { style: { display: "flex", flexWrap: "wrap", gap: 6 }, children: hookEntries.map(([name, count]) => /* @__PURE__ */ jsxs(Badge, { variant: count > 0 ? "default" : "muted", size: "xs", children: [
             name,
             ": ",
             count
           ] }, name)) })
         ] }),
-        /* @__PURE__ */ jsxs("div", { style: CARD_BOX_STYLE, children: [
+        /* @__PURE__ */ jsxs("div", { className: "lli-copy-scope", style: CARD_BOX_STYLE, children: [
           /* @__PURE__ */ jsxs(
             "div",
             {
@@ -403,19 +440,11 @@ function DiagnosticsView({ onClose }) {
                   data.log_tail.length,
                   " lines)"
                 ] }),
-                data.log_tail.length > 0 && /* @__PURE__ */ jsx(
-                  CopyButton,
-                  {
-                    text: data.log_tail.join("\n"),
-                    label: "Copy Log",
-                    showLabel: true,
-                    appearance: "inline"
-                  }
-                )
+                data.log_tail.length > 0 && /* @__PURE__ */ jsx2(HoverCopyButton, { text: data.log_tail.join("\n"), label: "Copy log" })
               ]
             }
           ),
-          data.log_tail.length === 0 ? /* @__PURE__ */ jsx("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: "Log file is empty or has not been created yet." }) : /* @__PURE__ */ jsx(
+          data.log_tail.length === 0 ? /* @__PURE__ */ jsx2("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: "Log file is empty or has not been created yet." }) : /* @__PURE__ */ jsx2(
             "pre",
             {
               className: "lli-scroll",
@@ -801,6 +830,20 @@ function formatToolCallArgs(args) {
     return String(args);
   }
 }
+function formatToolOutput(content) {
+  const trimmed = content.trim();
+  if (!trimmed || trimmed[0] !== "{" && trimmed[0] !== "[") {
+    return content;
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed !== null && typeof parsed === "object") {
+      return JSON.stringify(parsed, null, 2);
+    }
+  } catch {
+  }
+  return content;
+}
 function formatToolCallForCopy(tc) {
   const header = tc.id ? `[Tool Call: ${tc.name} (${tc.id})]` : `[Tool Call: ${tc.name}]`;
   return `${header}
@@ -809,7 +852,7 @@ ${formatToolCallArgs(tc.args)}`;
 function formatMessageForCopy(msg) {
   const sections = [];
   if (msg.text.trim()) {
-    sections.push(msg.text);
+    sections.push(msg.role === "tool" ? formatToolOutput(msg.text) : msg.text);
   }
   if (msg.toolCalls && msg.toolCalls.length > 0) {
     sections.push(msg.toolCalls.map(formatToolCallForCopy).join("\n\n"));
@@ -819,7 +862,7 @@ function formatMessageForCopy(msg) {
       msg.toolResults.map((tr) => {
         const label = tr.toolUseId ? `[Tool Result: ${tr.toolUseId}]` : "[Tool Result]";
         return `${label}
-${tr.content}`;
+${formatToolOutput(tr.content)}`;
       }).join("\n\n")
     );
   }
@@ -1010,8 +1053,8 @@ function normalizeConversation(requestJson, responseJson) {
 
 // components/JsonView.tsx
 import { useMemo, useState } from "react";
-import { Badge as Badge2, CopyButton as CopyButton2 } from "@hermes/plugin-sdk";
-import { jsx as jsx2, jsxs as jsxs2 } from "react/jsx-runtime";
+import { Badge as Badge2 } from "@hermes/plugin-sdk";
+import { jsx as jsx3, jsxs as jsxs2 } from "react/jsx-runtime";
 function JsonNode({ name, value, depth = 0 }) {
   const isArray = Array.isArray(value);
   const isObject = typeof value === "object" && value !== null && !isArray;
@@ -1036,7 +1079,7 @@ function JsonNode({ name, value, depth = 0 }) {
             name,
             '": '
           ] }),
-          /* @__PURE__ */ jsx2("span", { style: { overflowWrap: "anywhere", color }, children: formatted })
+          /* @__PURE__ */ jsx3("span", { style: { overflowWrap: "anywhere", color }, children: formatted })
         ]
       }
     );
@@ -1069,19 +1112,19 @@ function JsonNode({ name, value, depth = 0 }) {
               textAlign: "left"
             },
             children: [
-              /* @__PURE__ */ jsx2("span", { style: { color: "var(--ui-text-tertiary)" }, children: open ? "\u25BE" : "\u25B8" }),
+              /* @__PURE__ */ jsx3("span", { style: { color: "var(--ui-text-tertiary)" }, children: open ? "\u25BE" : "\u25B8" }),
               name !== void 0 && /* @__PURE__ */ jsxs2("span", { style: { color: "var(--ui-text-secondary)" }, children: [
                 '"',
                 name,
                 '": '
               ] }),
-              /* @__PURE__ */ jsx2("span", { style: { color: "var(--ui-text-tertiary)" }, children: open ? openBracket : `${openBracket} ${entries.length} ${isArray ? "items" : "keys"} ${closeBracket}` })
+              /* @__PURE__ */ jsx3("span", { style: { color: "var(--ui-text-tertiary)" }, children: open ? openBracket : `${openBracket} ${entries.length} ${isArray ? "items" : "keys"} ${closeBracket}` })
             ]
           }
         ),
         open && /* @__PURE__ */ jsxs2("div", { style: { borderLeft: "1px solid var(--ui-stroke-secondary)", paddingLeft: 8 }, children: [
-          entries.map(([k, v]) => /* @__PURE__ */ jsx2(JsonNode, { name: isArray ? void 0 : k, value: v, depth: depth + 1 }, k)),
-          /* @__PURE__ */ jsx2("div", { style: { paddingLeft: 12, color: "var(--ui-text-tertiary)" }, children: closeBracket })
+          entries.map(([k, v]) => /* @__PURE__ */ jsx3(JsonNode, { name: isArray ? void 0 : k, value: v, depth: depth + 1 }, k)),
+          /* @__PURE__ */ jsx3("div", { style: { paddingLeft: 12, color: "var(--ui-text-tertiary)" }, children: closeBracket })
         ] })
       ]
     }
@@ -1094,6 +1137,7 @@ function JsonSection({ title, data }) {
   return /* @__PURE__ */ jsxs2(
     "div",
     {
+      className: "lli-copy-scope",
       style: {
         borderRadius: 6,
         border: "1px solid var(--ui-stroke-secondary)",
@@ -1113,17 +1157,17 @@ function JsonSection({ title, data }) {
             },
             children: [
               /* @__PURE__ */ jsxs2("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
-                /* @__PURE__ */ jsx2("span", { style: { fontSize: 12, fontWeight: 600, color: "var(--ui-text-primary)" }, children: title }),
+                /* @__PURE__ */ jsx3("span", { style: { fontSize: 12, fontWeight: 600, color: "var(--ui-text-primary)" }, children: title }),
                 /* @__PURE__ */ jsxs2(Badge2, { variant: "muted", size: "xs", children: [
                   keyCount,
                   " keys"
                 ] })
               ] }),
-              /* @__PURE__ */ jsx2(CopyButton2, { text: raw, label: "Copy JSON", showLabel: true, appearance: "inline" })
+              /* @__PURE__ */ jsx3(HoverCopyButton, { text: raw, label: "Copy JSON" })
             ]
           }
         ),
-        /* @__PURE__ */ jsx2("div", { className: "lli-scroll", style: { overflowX: "auto" }, children: /* @__PURE__ */ jsx2(JsonNode, { value: data, depth: 0 }) })
+        /* @__PURE__ */ jsx3("div", { className: "lli-scroll", style: { overflowX: "auto" }, children: /* @__PURE__ */ jsx3(JsonNode, { value: data, depth: 0 }) })
       ]
     }
   );
@@ -1145,18 +1189,18 @@ function JsonView({ requestJson, responseJson, usageJson, errorJson }) {
     return null;
   }, [requestJson]);
   return /* @__PURE__ */ jsxs2("div", { style: { display: "flex", flexDirection: "column", gap: 12 }, children: [
-    /* @__PURE__ */ jsx2(JsonSection, { title: "Error", data: errorJson }),
-    recoveredPreview != null && /* @__PURE__ */ jsx2(JsonSection, { title: "Request Preview (Parsed Partial JSON)", data: recoveredPreview }),
-    /* @__PURE__ */ jsx2(JsonSection, { title: "Request", data: requestJson }),
-    /* @__PURE__ */ jsx2(JsonSection, { title: "Response", data: responseJson }),
-    /* @__PURE__ */ jsx2(JsonSection, { title: "Usage", data: usageJson })
+    /* @__PURE__ */ jsx3(JsonSection, { title: "Error", data: errorJson }),
+    recoveredPreview != null && /* @__PURE__ */ jsx3(JsonSection, { title: "Request Preview (Parsed Partial JSON)", data: recoveredPreview }),
+    /* @__PURE__ */ jsx3(JsonSection, { title: "Request", data: requestJson }),
+    /* @__PURE__ */ jsx3(JsonSection, { title: "Response", data: responseJson }),
+    /* @__PURE__ */ jsx3(JsonSection, { title: "Usage", data: usageJson })
   ] });
 }
 
 // components/MessageView.tsx
 import { useState as useState2 } from "react";
-import { Badge as Badge3, Button as Button2, CopyButton as CopyButton3, EmptyState as EmptyState2 } from "@hermes/plugin-sdk";
-import { Fragment, jsx as jsx3, jsxs as jsxs3 } from "react/jsx-runtime";
+import { Badge as Badge3, Button as Button2, EmptyState as EmptyState2 } from "@hermes/plugin-sdk";
+import { Fragment, jsx as jsx4, jsxs as jsxs3 } from "react/jsx-runtime";
 var COLLAPSE_THRESHOLD = 2e3;
 var MONO_FONT = "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)";
 function CollapsibleText({
@@ -1169,7 +1213,7 @@ function CollapsibleText({
   const needsFold = text.length > limit;
   const shown = needsFold && !expanded ? `${text.slice(0, limit)}...` : text;
   return /* @__PURE__ */ jsxs3("div", { children: [
-    /* @__PURE__ */ jsx3(
+    /* @__PURE__ */ jsx4(
       "div",
       {
         style: {
@@ -1184,7 +1228,7 @@ function CollapsibleText({
         children: shown
       }
     ),
-    needsFold && /* @__PURE__ */ jsx3(
+    needsFold && /* @__PURE__ */ jsx4(
       Button2,
       {
         variant: "ghost",
@@ -1216,9 +1260,9 @@ function SectionDivider({ label, accentColor }) {
         color: textColor
       },
       children: [
-        /* @__PURE__ */ jsx3("span", { style: { flex: 1, maxWidth: 64, height: 1, backgroundColor: lineColor, opacity: 0.45 } }),
-        /* @__PURE__ */ jsx3("span", { children: label }),
-        /* @__PURE__ */ jsx3("span", { style: { flex: 1, maxWidth: 64, height: 1, backgroundColor: lineColor, opacity: 0.45 } })
+        /* @__PURE__ */ jsx4("span", { style: { flex: 1, maxWidth: 64, height: 1, backgroundColor: lineColor, opacity: 0.45 } }),
+        /* @__PURE__ */ jsx4("span", { children: label }),
+        /* @__PURE__ */ jsx4("span", { style: { flex: 1, maxWidth: 64, height: 1, backgroundColor: lineColor, opacity: 0.45 } })
       ]
     }
   );
@@ -1228,6 +1272,7 @@ function SystemBanner({ systemPrompt }) {
   return /* @__PURE__ */ jsxs3(
     "div",
     {
+      className: "lli-copy-scope",
       style: {
         borderRadius: 8,
         border: "1px solid rgba(239, 68, 68, 0.35)",
@@ -1272,8 +1317,8 @@ function SystemBanner({ systemPrompt }) {
                     color: "#ef4444"
                   },
                   children: [
-                    /* @__PURE__ */ jsx3("span", { children: expanded ? "\u25BE" : "\u25B8" }),
-                    /* @__PURE__ */ jsx3("span", { children: "System Configuration" }),
+                    /* @__PURE__ */ jsx4("span", { children: expanded ? "\u25BE" : "\u25B8" }),
+                    /* @__PURE__ */ jsx4("span", { children: "System Configuration" }),
                     /* @__PURE__ */ jsxs3(
                       "span",
                       {
@@ -1293,11 +1338,11 @@ function SystemBanner({ systemPrompt }) {
                   ]
                 }
               ),
-              /* @__PURE__ */ jsx3(CopyButton3, { text: systemPrompt, label: "Copy", showLabel: true, appearance: "inline" })
+              /* @__PURE__ */ jsx4(HoverCopyButton, { text: systemPrompt, label: "Copy system prompt" })
             ]
           }
         ),
-        expanded && /* @__PURE__ */ jsx3(
+        expanded && /* @__PURE__ */ jsx4(
           "div",
           {
             className: "lli-scroll",
@@ -1306,7 +1351,7 @@ function SystemBanner({ systemPrompt }) {
               maxHeight: 280,
               overflowY: "auto"
             },
-            children: /* @__PURE__ */ jsx3(CollapsibleText, { text: systemPrompt, mono: true })
+            children: /* @__PURE__ */ jsx4(CollapsibleText, { text: systemPrompt, mono: true })
           }
         )
       ]
@@ -1320,6 +1365,7 @@ function ToolCallCard({ tc }) {
   return /* @__PURE__ */ jsxs3(
     "div",
     {
+      className: "lli-copy-scope",
       style: {
         borderRadius: 6,
         border: "1px solid rgba(245, 158, 11, 0.4)",
@@ -1362,7 +1408,7 @@ function ToolCallCard({ tc }) {
                     color: "#d97706"
                   },
                   children: [
-                    /* @__PURE__ */ jsx3("span", { children: expanded ? "\u25BE" : "\u25B8" }),
+                    /* @__PURE__ */ jsx4("span", { children: expanded ? "\u25BE" : "\u25B8" }),
                     /* @__PURE__ */ jsxs3(
                       "span",
                       {
@@ -1377,7 +1423,7 @@ function ToolCallCard({ tc }) {
                         ]
                       }
                     ),
-                    tc.id && /* @__PURE__ */ jsx3(
+                    tc.id && /* @__PURE__ */ jsx4(
                       "span",
                       {
                         style: {
@@ -1392,12 +1438,12 @@ function ToolCallCard({ tc }) {
                   ]
                 }
               ),
-              /* @__PURE__ */ jsx3(CopyButton3, { text: copyText, label: "Copy", showLabel: true, appearance: "inline" })
+              /* @__PURE__ */ jsx4(HoverCopyButton, { text: copyText, label: "Copy tool call" })
             ]
           }
         ),
         expanded && /* @__PURE__ */ jsxs3("div", { style: { padding: "8px 10px" }, children: [
-          /* @__PURE__ */ jsx3(
+          /* @__PURE__ */ jsx4(
             "div",
             {
               className: "lli-nosel",
@@ -1412,7 +1458,7 @@ function ToolCallCard({ tc }) {
               children: "Arguments"
             }
           ),
-          /* @__PURE__ */ jsx3(
+          /* @__PURE__ */ jsx4(
             "pre",
             {
               className: "lli-scroll",
@@ -1441,6 +1487,7 @@ function ThinkingBlock({ thinking, defaultOpen }) {
   return /* @__PURE__ */ jsxs3(
     "div",
     {
+      className: "lli-copy-scope",
       style: {
         borderLeft: "2.5px solid #8b5cf6",
         borderRadius: "0 6px 6px 0",
@@ -1459,7 +1506,7 @@ function ThinkingBlock({ thinking, defaultOpen }) {
               marginBottom: open ? 4 : 0
             },
             children: [
-              /* @__PURE__ */ jsx3(
+              /* @__PURE__ */ jsx4(
                 "button",
                 {
                   type: "button",
@@ -1478,11 +1525,11 @@ function ThinkingBlock({ thinking, defaultOpen }) {
                   children: open ? "\u25BE Thinking" : `\u25B8 Thinking (${thinking.length.toLocaleString()} chars)`
                 }
               ),
-              /* @__PURE__ */ jsx3(CopyButton3, { text: thinking, label: "Copy", showLabel: true, appearance: "inline" })
+              /* @__PURE__ */ jsx4(HoverCopyButton, { text: thinking, label: "Copy thinking" })
             ]
           }
         ),
-        open && /* @__PURE__ */ jsx3(
+        open && /* @__PURE__ */ jsx4(
           "div",
           {
             className: "lli-scroll",
@@ -1490,7 +1537,7 @@ function ThinkingBlock({ thinking, defaultOpen }) {
               maxHeight: 340,
               overflowY: "auto"
             },
-            children: /* @__PURE__ */ jsx3(
+            children: /* @__PURE__ */ jsx4(
               CollapsibleText,
               {
                 text: thinking,
@@ -1510,9 +1557,11 @@ function ToolResultBlock({
 }) {
   const accent = isError ? "#ef4444" : "#10b981";
   const bg = isError ? "rgba(239, 68, 68, 0.07)" : "rgba(16, 185, 129, 0.07)";
+  const formattedContent = formatToolOutput(content);
   return /* @__PURE__ */ jsxs3(
     "div",
     {
+      className: "lli-copy-scope",
       style: {
         borderLeft: `2.5px solid ${accent}`,
         borderRadius: "0 6px 6px 0",
@@ -1532,7 +1581,7 @@ function ToolResultBlock({
             },
             children: [
               /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0, flexWrap: "wrap" }, children: [
-                /* @__PURE__ */ jsx3(
+                /* @__PURE__ */ jsx4(
                   "span",
                   {
                     style: {
@@ -1545,7 +1594,7 @@ function ToolResultBlock({
                     children: isError ? "Tool Result (error)" : "Tool Result"
                   }
                 ),
-                toolCallId && /* @__PURE__ */ jsx3(
+                toolCallId && /* @__PURE__ */ jsx4(
                   "span",
                   {
                     style: {
@@ -1557,11 +1606,11 @@ function ToolResultBlock({
                   }
                 )
               ] }),
-              content && /* @__PURE__ */ jsx3(CopyButton3, { text: content, label: "Copy", showLabel: true, appearance: "inline" })
+              formattedContent && /* @__PURE__ */ jsx4(HoverCopyButton, { text: formattedContent, label: "Copy tool output" })
             ]
           }
         ),
-        /* @__PURE__ */ jsx3(
+        /* @__PURE__ */ jsx4(
           "div",
           {
             className: "lli-scroll",
@@ -1569,7 +1618,7 @@ function ToolResultBlock({
               maxHeight: 360,
               overflowY: "auto"
             },
-            children: /* @__PURE__ */ jsx3(CollapsibleText, { text: content || "(empty output)", mono: true, limit: 1400 })
+            children: /* @__PURE__ */ jsx4(CollapsibleText, { text: formattedContent || "(empty output)", mono: true, limit: 1400 })
           }
         )
       ]
@@ -1581,7 +1630,7 @@ function RoleAvatar({ role }) {
   const isTool = role === "tool";
   const bg = isUser ? "#2563eb" : isTool ? "#10b981" : role === "developer" ? "#0ea5e9" : "#7c3aed";
   const label = isUser ? "U" : isTool ? "T" : role === "developer" ? "D" : "A";
-  return /* @__PURE__ */ jsx3(
+  return /* @__PURE__ */ jsx4(
     "div",
     {
       className: "lli-nosel",
@@ -1627,7 +1676,7 @@ function ChatMessageRow({ msg }) {
     padding: "10px 12px",
     minWidth: 0
   };
-  return /* @__PURE__ */ jsx3(
+  return /* @__PURE__ */ jsx4(
     "div",
     {
       style: {
@@ -1646,11 +1695,12 @@ function ChatMessageRow({ msg }) {
             maxWidth: isRightAligned ? "86%" : "90%"
           },
           children: [
-            /* @__PURE__ */ jsx3(RoleAvatar, { role: msg.role }),
-            /* @__PURE__ */ jsxs3("div", { style: bubbleStyle, children: [
+            /* @__PURE__ */ jsx4(RoleAvatar, { role: msg.role }),
+            /* @__PURE__ */ jsxs3("div", { className: "lli-copy-bubble", style: bubbleStyle, children: [
               /* @__PURE__ */ jsxs3(
                 "div",
                 {
+                  className: "lli-copy-bubble-header",
                   style: {
                     display: "flex",
                     alignItems: "center",
@@ -1660,7 +1710,7 @@ function ChatMessageRow({ msg }) {
                   },
                   children: [
                     /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", minWidth: 0 }, children: [
-                      /* @__PURE__ */ jsx3(
+                      /* @__PURE__ */ jsx4(
                         "span",
                         {
                           style: {
@@ -1673,8 +1723,8 @@ function ChatMessageRow({ msg }) {
                           children: msg.role
                         }
                       ),
-                      isTool && msg.toolName && /* @__PURE__ */ jsx3(Badge3, { variant: "outline", size: "xs", children: msg.toolName }),
-                      isTool && msg.toolCallId && /* @__PURE__ */ jsx3(
+                      isTool && msg.toolName && /* @__PURE__ */ jsx4(Badge3, { variant: "outline", size: "xs", children: msg.toolName }),
+                      isTool && msg.toolCallId && /* @__PURE__ */ jsx4(
                         "span",
                         {
                           style: {
@@ -1685,20 +1735,26 @@ function ChatMessageRow({ msg }) {
                           children: msg.toolCallId
                         }
                       ),
-                      msg.source === "response" && /* @__PURE__ */ jsx3(Badge3, { variant: "success", size: "xs", children: "response" }),
+                      msg.source === "response" && /* @__PURE__ */ jsx4(Badge3, { variant: "success", size: "xs", children: "response" }),
                       msg.toolCalls && msg.toolCalls.length > 0 && /* @__PURE__ */ jsxs3(Badge3, { variant: "warn", size: "xs", children: [
                         msg.toolCalls.length,
                         " tool",
                         msg.toolCalls.length > 1 ? "s" : ""
                       ] })
                     ] }),
-                    copyPayload && /* @__PURE__ */ jsx3(CopyButton3, { text: copyPayload, label: "Copy", showLabel: true, appearance: "inline" })
+                    copyPayload && /* @__PURE__ */ jsx4(
+                      HoverCopyButton,
+                      {
+                        text: copyPayload,
+                        label: isTool ? "Copy tool output" : "Copy message"
+                      }
+                    )
                   ]
                 }
               ),
               /* @__PURE__ */ jsxs3("div", { style: { display: "flex", flexDirection: "column", gap: 8 }, children: [
-                msg.thinking && /* @__PURE__ */ jsx3(ThinkingBlock, { thinking: msg.thinking, defaultOpen: msg.source === "response" }),
-                isTool ? /* @__PURE__ */ jsx3(
+                msg.thinking && /* @__PURE__ */ jsx4(ThinkingBlock, { thinking: msg.thinking, defaultOpen: msg.source === "response" }),
+                isTool ? /* @__PURE__ */ jsx4(
                   "div",
                   {
                     className: "lli-scroll",
@@ -1706,11 +1762,18 @@ function ChatMessageRow({ msg }) {
                       maxHeight: 360,
                       overflowY: "auto"
                     },
-                    children: /* @__PURE__ */ jsx3(CollapsibleText, { text: msg.text || "(empty output)", mono: true, limit: 1400 })
+                    children: /* @__PURE__ */ jsx4(
+                      CollapsibleText,
+                      {
+                        text: msg.text ? formatToolOutput(msg.text) : "(empty output)",
+                        mono: true,
+                        limit: 1400
+                      }
+                    )
                   }
-                ) : msg.text && /* @__PURE__ */ jsx3(CollapsibleText, { text: msg.text }),
-                msg.toolCalls && msg.toolCalls.length > 0 && /* @__PURE__ */ jsx3("div", { style: { display: "flex", flexDirection: "column", gap: 8 }, children: msg.toolCalls.map((tc, idx) => /* @__PURE__ */ jsx3(ToolCallCard, { tc }, `${tc.id ?? tc.name}-${idx}`)) }),
-                msg.toolResults && msg.toolResults.length > 0 && /* @__PURE__ */ jsx3("div", { style: { display: "flex", flexDirection: "column", gap: 8 }, children: msg.toolResults.map((tr, idx) => /* @__PURE__ */ jsx3(
+                ) : msg.text && /* @__PURE__ */ jsx4(CollapsibleText, { text: msg.text }),
+                msg.toolCalls && msg.toolCalls.length > 0 && /* @__PURE__ */ jsx4("div", { style: { display: "flex", flexDirection: "column", gap: 8 }, children: msg.toolCalls.map((tc, idx) => /* @__PURE__ */ jsx4(ToolCallCard, { tc }, `${tc.id ?? tc.name}-${idx}`)) }),
+                msg.toolResults && msg.toolResults.length > 0 && /* @__PURE__ */ jsx4("div", { style: { display: "flex", flexDirection: "column", gap: 8 }, children: msg.toolResults.map((tr, idx) => /* @__PURE__ */ jsx4(
                   ToolResultBlock,
                   {
                     content: tr.content,
@@ -1738,7 +1801,7 @@ function MessageView({
   const responseMessages = conversation.messages.filter((m) => m.source === "response");
   const hasErrorPayload = requestStatus === "error" || errorJson != null;
   return /* @__PURE__ */ jsxs3("div", { style: { display: "flex", flexDirection: "column", gap: 12 }, children: [
-    conversation.messagesTruncated && /* @__PURE__ */ jsx3(
+    conversation.messagesTruncated && /* @__PURE__ */ jsx4(
       "div",
       {
         style: {
@@ -1763,8 +1826,8 @@ function MessageView({
           color: "var(--ui-text-secondary)"
         },
         children: [
-          /* @__PURE__ */ jsx3("div", { style: { marginBottom: 8, fontWeight: 500 }, children: "Unrecognized message payload shape \u2014 inspect the Raw JSON tab for full payload." }),
-          /* @__PURE__ */ jsx3(
+          /* @__PURE__ */ jsx4("div", { style: { marginBottom: 8, fontWeight: 500 }, children: "Unrecognized message payload shape \u2014 inspect the Raw JSON tab for full payload." }),
+          /* @__PURE__ */ jsx4(
             "pre",
             {
               className: "lli-scroll",
@@ -1781,20 +1844,20 @@ function MessageView({
         ]
       }
     ),
-    conversation.systemPrompt && /* @__PURE__ */ jsx3(SystemBanner, { systemPrompt: conversation.systemPrompt }),
+    conversation.systemPrompt && /* @__PURE__ */ jsx4(SystemBanner, { systemPrompt: conversation.systemPrompt }),
     contextMessages.length > 0 && /* @__PURE__ */ jsxs3(Fragment, { children: [
-      /* @__PURE__ */ jsx3(SectionDivider, { label: `Context History (${contextMessages.length})` }),
-      /* @__PURE__ */ jsx3("div", { style: { display: "flex", flexDirection: "column", gap: 10 }, children: contextMessages.map((msg, idx) => /* @__PURE__ */ jsx3(ChatMessageRow, { msg }, `ctx-${idx}`)) })
+      /* @__PURE__ */ jsx4(SectionDivider, { label: `Context History (${contextMessages.length})` }),
+      /* @__PURE__ */ jsx4("div", { style: { display: "flex", flexDirection: "column", gap: 10 }, children: contextMessages.map((msg, idx) => /* @__PURE__ */ jsx4(ChatMessageRow, { msg }, `ctx-${idx}`)) })
     ] }),
     (responseMessages.length > 0 || hasErrorPayload || conversation.responseTruncated) && /* @__PURE__ */ jsxs3(Fragment, { children: [
-      /* @__PURE__ */ jsx3(
+      /* @__PURE__ */ jsx4(
         SectionDivider,
         {
           label: hasErrorPayload && responseMessages.length === 0 ? "Request Error" : "Model Response",
           accentColor: hasErrorPayload && responseMessages.length === 0 ? "#ef4444" : "#10b981"
         }
       ),
-      conversation.responseTruncated && /* @__PURE__ */ jsx3(
+      conversation.responseTruncated && /* @__PURE__ */ jsx4(
         "div",
         {
           style: {
@@ -1808,10 +1871,11 @@ function MessageView({
           children: conversation.responsePreviewRecovered ? "Recovered partial response from Hermes truncated preview (incomplete answer; strings capped at HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Check Raw JSON or set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 for complete responses." : "Response payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Check Raw JSON tab for details."
         }
       ),
-      responseMessages.map((msg, idx) => /* @__PURE__ */ jsx3(ChatMessageRow, { msg }, `resp-${idx}`)),
+      responseMessages.map((msg, idx) => /* @__PURE__ */ jsx4(ChatMessageRow, { msg }, `resp-${idx}`)),
       responseMessages.length === 0 && hasErrorPayload && /* @__PURE__ */ jsxs3(
         "div",
         {
+          className: "lli-copy-scope",
           style: {
             borderRadius: 8,
             border: "1px solid rgba(239, 68, 68, 0.45)",
@@ -1829,20 +1893,18 @@ function MessageView({
                   marginBottom: 6
                 },
                 children: [
-                  /* @__PURE__ */ jsx3(Badge3, { variant: "destructive", size: "xs", children: "error" }),
-                  errorJson != null && /* @__PURE__ */ jsx3(
-                    CopyButton3,
+                  /* @__PURE__ */ jsx4(Badge3, { variant: "destructive", size: "xs", children: "error" }),
+                  errorJson != null && /* @__PURE__ */ jsx4(
+                    HoverCopyButton,
                     {
                       text: JSON.stringify(errorJson, null, 2),
-                      label: "Copy",
-                      showLabel: true,
-                      appearance: "inline"
+                      label: "Copy error JSON"
                     }
                   )
                 ]
               }
             ),
-            /* @__PURE__ */ jsx3(
+            /* @__PURE__ */ jsx4(
               "pre",
               {
                 className: "lli-scroll",
@@ -1862,7 +1924,7 @@ function MessageView({
         }
       )
     ] }),
-    conversation.recognized && conversation.messages.length === 0 && !hasErrorPayload && /* @__PURE__ */ jsx3("div", { style: { padding: 16 }, children: /* @__PURE__ */ jsx3(
+    conversation.recognized && conversation.messages.length === 0 && !hasErrorPayload && /* @__PURE__ */ jsx4("div", { style: { padding: 16 }, children: /* @__PURE__ */ jsx4(
       EmptyState2,
       {
         title: "No messages captured",
@@ -1873,11 +1935,11 @@ function MessageView({
 }
 
 // components/SystemView.tsx
-import { Badge as Badge4, CopyButton as CopyButton4, EmptyState as EmptyState3 } from "@hermes/plugin-sdk";
-import { jsx as jsx4, jsxs as jsxs4 } from "react/jsx-runtime";
+import { Badge as Badge4, EmptyState as EmptyState3 } from "@hermes/plugin-sdk";
+import { jsx as jsx5, jsxs as jsxs4 } from "react/jsx-runtime";
 function SystemView({ systemPrompt, truncated, previewRecovered }) {
   if (!systemPrompt) {
-    return /* @__PURE__ */ jsx4("div", { style: { padding: 24 }, children: /* @__PURE__ */ jsx4(
+    return /* @__PURE__ */ jsx5("div", { style: { padding: 24 }, children: /* @__PURE__ */ jsx5(
       EmptyState3,
       {
         title: "No system prompt",
@@ -1887,7 +1949,7 @@ function SystemView({ systemPrompt, truncated, previewRecovered }) {
   }
   const lineCount = systemPrompt.split("\n").length;
   return /* @__PURE__ */ jsxs4("div", { style: { display: "flex", flexDirection: "column", gap: 10 }, children: [
-    truncated && /* @__PURE__ */ jsx4(
+    truncated && /* @__PURE__ */ jsx5(
       "div",
       {
         style: {
@@ -1904,6 +1966,7 @@ function SystemView({ systemPrompt, truncated, previewRecovered }) {
     /* @__PURE__ */ jsxs4(
       "div",
       {
+        className: "lli-copy-scope",
         style: {
           ...CARD_BOX_STYLE,
           backgroundColor: "var(--ui-bg-secondary)"
@@ -1923,7 +1986,7 @@ function SystemView({ systemPrompt, truncated, previewRecovered }) {
               },
               children: [
                 /* @__PURE__ */ jsxs4("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
-                  /* @__PURE__ */ jsx4(Badge4, { variant: "muted", size: "xs", children: "system" }),
+                  /* @__PURE__ */ jsx5(Badge4, { variant: "muted", size: "xs", children: "system" }),
                   /* @__PURE__ */ jsxs4(
                     "span",
                     {
@@ -1941,11 +2004,11 @@ function SystemView({ systemPrompt, truncated, previewRecovered }) {
                     }
                   )
                 ] }),
-                /* @__PURE__ */ jsx4(CopyButton4, { text: systemPrompt, label: "Copy System Prompt", showLabel: true, appearance: "inline" })
+                /* @__PURE__ */ jsx5(HoverCopyButton, { text: systemPrompt, label: "Copy system prompt" })
               ]
             }
           ),
-          /* @__PURE__ */ jsx4(
+          /* @__PURE__ */ jsx5(
             "pre",
             {
               style: {
@@ -1968,8 +2031,8 @@ function SystemView({ systemPrompt, truncated, previewRecovered }) {
 
 // components/ToolsView.tsx
 import { useMemo as useMemo2, useState as useState3 } from "react";
-import { Badge as Badge5, Button as Button3, CopyButton as CopyButton5, EmptyState as EmptyState4, SearchField } from "@hermes/plugin-sdk";
-import { jsx as jsx5, jsxs as jsxs5 } from "react/jsx-runtime";
+import { Badge as Badge5, Button as Button3, EmptyState as EmptyState4, SearchField } from "@hermes/plugin-sdk";
+import { jsx as jsx6, jsxs as jsxs5 } from "react/jsx-runtime";
 function ToolsView({ tools, toolCount, truncated, previewRecovered }) {
   const [filter, setFilter] = useState3("");
   const [expandedMap, setExpandedMap] = useState3({});
@@ -1981,7 +2044,7 @@ function ToolsView({ tools, toolCount, truncated, previewRecovered }) {
     );
   }, [tools, filter]);
   if (tools.length === 0) {
-    return /* @__PURE__ */ jsx5("div", { style: { padding: 24 }, children: /* @__PURE__ */ jsx5(
+    return /* @__PURE__ */ jsx6("div", { style: { padding: 24 }, children: /* @__PURE__ */ jsx6(
       EmptyState4,
       {
         title: "No tools captured in payload",
@@ -2000,7 +2063,7 @@ function ToolsView({ tools, toolCount, truncated, previewRecovered }) {
   };
   return /* @__PURE__ */ jsxs5("div", { style: { display: "flex", flexDirection: "column", gap: 10 }, children: [
     /* @__PURE__ */ jsxs5("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }, children: [
-      /* @__PURE__ */ jsx5("div", { style: { flex: 1, minWidth: 160 }, children: /* @__PURE__ */ jsx5(
+      /* @__PURE__ */ jsx6("div", { style: { flex: 1, minWidth: 160 }, children: /* @__PURE__ */ jsx6(
         SearchField,
         {
           placeholder: `Filter ${tools.length} tools...`,
@@ -2010,7 +2073,7 @@ function ToolsView({ tools, toolCount, truncated, previewRecovered }) {
           variant: "box"
         }
       ) }),
-      /* @__PURE__ */ jsx5(Button3, { variant: "outline", size: "xs", onClick: toggleAll, children: allExpanded ? "Collapse All" : "Expand All" })
+      /* @__PURE__ */ jsx6(Button3, { variant: "outline", size: "xs", onClick: toggleAll, children: allExpanded ? "Collapse All" : "Expand All" })
     ] }),
     filtered.length === 0 && /* @__PURE__ */ jsxs5(
       "div",
@@ -2034,6 +2097,7 @@ function ToolsView({ tools, toolCount, truncated, previewRecovered }) {
       return /* @__PURE__ */ jsxs5(
         "div",
         {
+          className: "lli-copy-scope",
           style: {
             ...CARD_BOX_STYLE,
             backgroundColor: "var(--ui-bg-secondary)"
@@ -2068,8 +2132,8 @@ function ToolsView({ tools, toolCount, truncated, previewRecovered }) {
                         color: "var(--ui-text-primary)"
                       },
                       children: [
-                        /* @__PURE__ */ jsx5("span", { style: { color: "var(--ui-text-tertiary)", fontSize: 12 }, children: isOpen ? "\u25BE" : "\u25B8" }),
-                        /* @__PURE__ */ jsx5(
+                        /* @__PURE__ */ jsx6("span", { style: { color: "var(--ui-text-tertiary)", fontSize: 12 }, children: isOpen ? "\u25BE" : "\u25B8" }),
+                        /* @__PURE__ */ jsx6(
                           "span",
                           {
                             style: {
@@ -2090,11 +2154,11 @@ function ToolsView({ tools, toolCount, truncated, previewRecovered }) {
                       ]
                     }
                   ),
-                  schemaStr && /* @__PURE__ */ jsx5(CopyButton5, { text: schemaStr, label: "Copy Schema", showLabel: true, appearance: "inline" })
+                  schemaStr && /* @__PURE__ */ jsx6(HoverCopyButton, { text: schemaStr, label: "Copy schema" })
                 ]
               }
             ),
-            tool.description && /* @__PURE__ */ jsx5(
+            tool.description && /* @__PURE__ */ jsx6(
               "div",
               {
                 style: {
@@ -2108,7 +2172,7 @@ function ToolsView({ tools, toolCount, truncated, previewRecovered }) {
                 children: tool.description
               }
             ),
-            isOpen && schemaStr && /* @__PURE__ */ jsx5(
+            isOpen && schemaStr && /* @__PURE__ */ jsx6(
               "pre",
               {
                 className: "lli-scroll",
@@ -2136,7 +2200,7 @@ function ToolsView({ tools, toolCount, truncated, previewRecovered }) {
 }
 
 // components/UsageView.tsx
-import { jsx as jsx6, jsxs as jsxs6 } from "react/jsx-runtime";
+import { jsx as jsx7, jsxs as jsxs6 } from "react/jsx-runtime";
 function UsageView({ detail }) {
   const inp = detail.input_tokens ?? 0;
   const out = detail.output_tokens ?? 0;
@@ -2148,7 +2212,7 @@ function UsageView({ detail }) {
   const tokensPerTool = detail.assistant_tool_call_count && detail.assistant_tool_call_count > 0 && detail.output_tokens != null ? Math.round(detail.output_tokens / detail.assistant_tool_call_count) : null;
   const usageEntries = detail.usage_json && typeof detail.usage_json === "object" ? Object.entries(detail.usage_json) : [];
   return /* @__PURE__ */ jsxs6("div", { style: { display: "flex", flexDirection: "column", gap: 12, fontSize: 12 }, children: [
-    /* @__PURE__ */ jsx6(
+    /* @__PURE__ */ jsx7(
       "div",
       {
         style: {
@@ -2162,8 +2226,8 @@ function UsageView({ detail }) {
           ["Duration", formatDuration(detail.duration_ms)],
           ["TTFT", formatDuration(ttftMs)]
         ].map(([label, val]) => /* @__PURE__ */ jsxs6("div", { style: CARD_BOX_STYLE, children: [
-          /* @__PURE__ */ jsx6("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: label }),
-          /* @__PURE__ */ jsx6(
+          /* @__PURE__ */ jsx7("div", { style: { fontSize: 11, color: "var(--ui-text-tertiary)" }, children: label }),
+          /* @__PURE__ */ jsx7(
             "div",
             {
               style: {
@@ -2215,13 +2279,13 @@ function UsageView({ detail }) {
             backgroundColor: "var(--ui-bg-quaternary, rgba(128,128,128,0.15))"
           },
           children: [
-            /* @__PURE__ */ jsx6("div", { style: { height: "100%", width: `${inPct}%`, backgroundColor: "var(--ui-accent)" } }),
-            /* @__PURE__ */ jsx6("div", { style: { height: "100%", width: `${outPct}%`, backgroundColor: "#10b981" } })
+            /* @__PURE__ */ jsx7("div", { style: { height: "100%", width: `${inPct}%`, backgroundColor: "var(--ui-accent)" } }),
+            /* @__PURE__ */ jsx7("div", { style: { height: "100%", width: `${outPct}%`, backgroundColor: "#10b981" } })
           ]
         }
       )
     ] }),
-    /* @__PURE__ */ jsx6(
+    /* @__PURE__ */ jsx7(
       "div",
       {
         style: {
@@ -2243,7 +2307,7 @@ function UsageView({ detail }) {
             label,
             ": "
           ] }),
-          /* @__PURE__ */ jsx6(
+          /* @__PURE__ */ jsx7(
             "span",
             {
               style: {
@@ -2256,8 +2320,8 @@ function UsageView({ detail }) {
       }
     ),
     usageEntries.length > 0 && /* @__PURE__ */ jsxs6("div", { style: CARD_BOX_STYLE, children: [
-      /* @__PURE__ */ jsx6("div", { style: { marginBottom: 8, fontSize: 12, fontWeight: 600 }, children: "Raw Usage Fields" }),
-      /* @__PURE__ */ jsx6(
+      /* @__PURE__ */ jsx7("div", { style: { marginBottom: 8, fontSize: 12, fontWeight: 600 }, children: "Raw Usage Fields" }),
+      /* @__PURE__ */ jsx7(
         "div",
         {
           style: {
@@ -2280,7 +2344,7 @@ function UsageView({ detail }) {
                 padding: "2px 0"
               },
               children: [
-                /* @__PURE__ */ jsx6(
+                /* @__PURE__ */ jsx7(
                   "span",
                   {
                     style: {
@@ -2292,7 +2356,7 @@ function UsageView({ detail }) {
                     children: k
                   }
                 ),
-                /* @__PURE__ */ jsx6("span", { style: { color: "var(--ui-text-primary)" }, children: typeof v === "object" && v !== null ? JSON.stringify(v) : String(v) })
+                /* @__PURE__ */ jsx7("span", { style: { color: "var(--ui-text-primary)" }, children: typeof v === "object" && v !== null ? JSON.stringify(v) : String(v) })
               ]
             },
             k
@@ -2304,7 +2368,7 @@ function UsageView({ detail }) {
 }
 
 // components/RequestDetail.tsx
-import { jsx as jsx7, jsxs as jsxs7 } from "react/jsx-runtime";
+import { jsx as jsx8, jsxs as jsxs7 } from "react/jsx-runtime";
 var VALID_TABS = /* @__PURE__ */ new Set(["chat", "system", "tools", "usage", "raw"]);
 function parseDetailTab(value) {
   return typeof value === "string" && VALID_TABS.has(value) ? value : "chat";
@@ -2316,7 +2380,7 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
     [data]
   );
   if (requestId == null) {
-    return /* @__PURE__ */ jsx7(
+    return /* @__PURE__ */ jsx8(
       "div",
       {
         style: {
@@ -2326,7 +2390,7 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
           justifyContent: "center",
           padding: 24
         },
-        children: /* @__PURE__ */ jsx7(
+        children: /* @__PURE__ */ jsx8(
           EmptyState5,
           {
             title: "Select a request",
@@ -2338,13 +2402,13 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
   }
   if (isLoading) {
     return /* @__PURE__ */ jsxs7("div", { style: { ...PANE_COLUMN_STYLE, flex: 1, gap: 12, padding: 16 }, children: [
-      /* @__PURE__ */ jsx7(Skeleton2, { className: "h-8 w-full" }),
-      /* @__PURE__ */ jsx7(Skeleton2, { className: "h-24 w-full" }),
-      /* @__PURE__ */ jsx7(Skeleton2, { className: "h-48 w-full" })
+      /* @__PURE__ */ jsx8(Skeleton2, { className: "h-8 w-full" }),
+      /* @__PURE__ */ jsx8(Skeleton2, { className: "h-24 w-full" }),
+      /* @__PURE__ */ jsx8(Skeleton2, { className: "h-48 w-full" })
     ] });
   }
   if (error || !data || !conversation) {
-    return /* @__PURE__ */ jsx7(
+    return /* @__PURE__ */ jsx8(
       "div",
       {
         style: {
@@ -2354,7 +2418,7 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
           justifyContent: "center",
           padding: 24
         },
-        children: /* @__PURE__ */ jsx7(
+        children: /* @__PURE__ */ jsx8(
           EmptyState5,
           {
             title: "Request unavailable",
@@ -2377,7 +2441,7 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
   return /* @__PURE__ */ jsxs7("div", { style: { ...PANE_COLUMN_STYLE, flex: 1 }, children: [
     /* @__PURE__ */ jsxs7("div", { style: { ...PANE_HEADER_STYLE, flexWrap: "wrap" }, children: [
       /* @__PURE__ */ jsxs7("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0, fontSize: 12 }, children: [
-        /* @__PURE__ */ jsx7(StatusDot2, { tone: isError ? "bad" : "good" }),
+        /* @__PURE__ */ jsx8(StatusDot2, { tone: isError ? "bad" : "good" }),
         /* @__PURE__ */ jsxs7(
           "span",
           {
@@ -2391,7 +2455,7 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
             ]
           }
         ),
-        /* @__PURE__ */ jsx7(
+        /* @__PURE__ */ jsx8(
           "span",
           {
             style: {
@@ -2404,8 +2468,8 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
             children: data.response_model ?? data.model ?? "unknown"
           }
         ),
-        data.provider && /* @__PURE__ */ jsx7(Badge6, { variant: "outline", size: "xs", children: data.provider }),
-        data.api_mode && /* @__PURE__ */ jsx7(Badge6, { variant: "muted", size: "xs", children: data.api_mode })
+        data.provider && /* @__PURE__ */ jsx8(Badge6, { variant: "outline", size: "xs", children: data.provider }),
+        data.api_mode && /* @__PURE__ */ jsx8(Badge6, { variant: "muted", size: "xs", children: data.api_mode })
       ] }),
       /* @__PURE__ */ jsxs7(
         "div",
@@ -2425,7 +2489,7 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
               " \u2B07",
               formatTokens(data.output_tokens)
             ] }),
-            /* @__PURE__ */ jsx7("span", { children: formatDuration(data.duration_ms) })
+            /* @__PURE__ */ jsx8("span", { children: formatDuration(data.duration_ms) })
           ]
         }
       )
@@ -2444,7 +2508,7 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
           overflow: "hidden"
         },
         children: [
-          /* @__PURE__ */ jsx7(
+          /* @__PURE__ */ jsx8(
             "div",
             {
               style: {
@@ -2458,19 +2522,19 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
                   conversation.messages.length,
                   ")"
                 ] }),
-                /* @__PURE__ */ jsx7(TabsTrigger, { value: "system", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "System" }),
+                /* @__PURE__ */ jsx8(TabsTrigger, { value: "system", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "System" }),
                 /* @__PURE__ */ jsxs7(TabsTrigger, { value: "tools", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: [
                   "Tools (",
                   toolDisplayCount,
                   ")"
                 ] }),
-                /* @__PURE__ */ jsx7(TabsTrigger, { value: "usage", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "Usage" }),
-                /* @__PURE__ */ jsx7(TabsTrigger, { value: "raw", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "Raw JSON" })
+                /* @__PURE__ */ jsx8(TabsTrigger, { value: "usage", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "Usage" }),
+                /* @__PURE__ */ jsx8(TabsTrigger, { value: "raw", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "Raw JSON" })
               ] })
             }
           ),
           /* @__PURE__ */ jsxs7("div", { className: "lli-scroll", style: { ...PANE_SCROLL_BODY_STYLE, padding: 12 }, children: [
-            tab === "chat" && /* @__PURE__ */ jsx7(
+            tab === "chat" && /* @__PURE__ */ jsx8(
               MessageView,
               {
                 conversation,
@@ -2480,7 +2544,7 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
                 requestStatus: data.status
               }
             ),
-            tab === "system" && /* @__PURE__ */ jsx7(
+            tab === "system" && /* @__PURE__ */ jsx8(
               SystemView,
               {
                 systemPrompt: conversation.systemPrompt,
@@ -2488,7 +2552,7 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
                 previewRecovered: conversation.previewRecovered
               }
             ),
-            tab === "tools" && /* @__PURE__ */ jsx7(
+            tab === "tools" && /* @__PURE__ */ jsx8(
               ToolsView,
               {
                 tools: conversation.tools,
@@ -2497,8 +2561,8 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
                 previewRecovered: conversation.previewRecovered
               }
             ),
-            tab === "usage" && /* @__PURE__ */ jsx7(UsageView, { detail: data }),
-            tab === "raw" && /* @__PURE__ */ jsx7(
+            tab === "usage" && /* @__PURE__ */ jsx8(UsageView, { detail: data }),
+            tab === "raw" && /* @__PURE__ */ jsx8(
               JsonView,
               {
                 requestJson: data.request_json,
@@ -2529,7 +2593,7 @@ import {
   Skeleton as Skeleton3,
   StatusDot as StatusDot3
 } from "@hermes/plugin-sdk";
-import { jsx as jsx8, jsxs as jsxs8 } from "react/jsx-runtime";
+import { jsx as jsx9, jsxs as jsxs8 } from "react/jsx-runtime";
 function RequestList({
   sessionId,
   requests,
@@ -2581,7 +2645,7 @@ function RequestList({
   const badgeCountLabel = statusFilter === "all" ? String(totalCount || requests.length) : `${requests.length}${hasMore ? "+" : ""}/${totalCount || requests.length}`;
   if (collapsed) {
     return /* @__PURE__ */ jsxs8("div", { className: "lli-nosel", style: COLLAPSED_PANE_STYLE, children: [
-      /* @__PURE__ */ jsx8(
+      /* @__PURE__ */ jsx9(
         Button4,
         {
           variant: "ghost",
@@ -2611,7 +2675,7 @@ function RequestList({
           ]
         }
       ),
-      /* @__PURE__ */ jsx8("span", { style: { height: 20 } })
+      /* @__PURE__ */ jsx9("span", { style: { height: 20 } })
     ] });
   }
   const containerStyle = {
@@ -2623,7 +2687,7 @@ function RequestList({
   if (!sessionId) {
     return /* @__PURE__ */ jsxs8("div", { style: containerStyle, children: [
       /* @__PURE__ */ jsxs8("div", { style: PANE_HEADER_STYLE, children: [
-        /* @__PURE__ */ jsx8(
+        /* @__PURE__ */ jsx9(
           "span",
           {
             style: {
@@ -2636,7 +2700,7 @@ function RequestList({
             children: "Requests"
           }
         ),
-        /* @__PURE__ */ jsx8(
+        /* @__PURE__ */ jsx9(
           Button4,
           {
             variant: "ghost",
@@ -2648,7 +2712,7 @@ function RequestList({
           }
         )
       ] }),
-      /* @__PURE__ */ jsx8(
+      /* @__PURE__ */ jsx9(
         "div",
         {
           style: {
@@ -2658,7 +2722,7 @@ function RequestList({
             justifyContent: "center",
             padding: 16
           },
-          children: /* @__PURE__ */ jsx8(
+          children: /* @__PURE__ */ jsx9(
             EmptyState6,
             {
               title: "Select a session",
@@ -2693,7 +2757,7 @@ function RequestList({
               },
               children: [
                 /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
-                  /* @__PURE__ */ jsx8(
+                  /* @__PURE__ */ jsx9(
                     "span",
                     {
                       style: {
@@ -2706,9 +2770,9 @@ function RequestList({
                       children: "Requests"
                     }
                   ),
-                  /* @__PURE__ */ jsx8(Badge7, { variant: "muted", size: "xs", children: badgeCountLabel })
+                  /* @__PURE__ */ jsx9(Badge7, { variant: "muted", size: "xs", children: badgeCountLabel })
                 ] }),
-                /* @__PURE__ */ jsx8("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: /* @__PURE__ */ jsx8(
+                /* @__PURE__ */ jsx9("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: /* @__PURE__ */ jsx9(
                   Button4,
                   {
                     variant: "ghost",
@@ -2729,18 +2793,18 @@ function RequestList({
                 value: statusFilter,
                 onValueChange: (val) => onStatusChange(val),
                 children: [
-                  /* @__PURE__ */ jsx8(SelectTrigger, { style: { height: 26, width: 92, fontSize: 11 }, children: /* @__PURE__ */ jsx8(SelectValue, { placeholder: "Status" }) }),
+                  /* @__PURE__ */ jsx9(SelectTrigger, { style: { height: 26, width: 92, fontSize: 11 }, children: /* @__PURE__ */ jsx9(SelectValue, { placeholder: "Status" }) }),
                   /* @__PURE__ */ jsxs8(SelectContent, { children: [
-                    /* @__PURE__ */ jsx8(SelectItem, { value: "all", children: "All" }),
-                    /* @__PURE__ */ jsx8(SelectItem, { value: "ok", children: "OK" }),
-                    /* @__PURE__ */ jsx8(SelectItem, { value: "error", children: "Error" })
+                    /* @__PURE__ */ jsx9(SelectItem, { value: "all", children: "All" }),
+                    /* @__PURE__ */ jsx9(SelectItem, { value: "ok", children: "OK" }),
+                    /* @__PURE__ */ jsx9(SelectItem, { value: "error", children: "Error" })
                   ] })
                 ]
               }
             ),
             /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
-              /* @__PURE__ */ jsx8(Button4, { variant: "outline", size: "xs", onClick: onRefresh, children: "Refresh" }),
-              /* @__PURE__ */ jsx8(
+              /* @__PURE__ */ jsx9(Button4, { variant: "outline", size: "xs", onClick: onRefresh, children: "Refresh" }),
+              /* @__PURE__ */ jsx9(
                 Button4,
                 {
                   variant: "ghost",
@@ -2755,7 +2819,7 @@ function RequestList({
         ]
       }
     ),
-    /* @__PURE__ */ jsx8(
+    /* @__PURE__ */ jsx9(
       "div",
       {
         ref: scrollRef,
@@ -2763,8 +2827,8 @@ function RequestList({
         className: "lli-scroll",
         style: { ...PANE_SCROLL_BODY_STYLE, padding: 8 },
         children: /* @__PURE__ */ jsxs8("div", { style: { display: "flex", flexDirection: "column", gap: 6 }, children: [
-          isLoading && Array.from({ length: 8 }).map((_, idx) => /* @__PURE__ */ jsx8(Skeleton3, { className: "h-12 w-full rounded-md" }, idx)),
-          !isLoading && requests.length === 0 && /* @__PURE__ */ jsx8(
+          isLoading && Array.from({ length: 8 }).map((_, idx) => /* @__PURE__ */ jsx9(Skeleton3, { className: "h-12 w-full rounded-md" }, idx)),
+          !isLoading && requests.length === 0 && /* @__PURE__ */ jsx9(
             "div",
             {
               style: {
@@ -2811,7 +2875,7 @@ function RequestList({
                       },
                       children: [
                         /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 }, children: [
-                          /* @__PURE__ */ jsx8(StatusDot3, { tone: isError ? "bad" : "good" }),
+                          /* @__PURE__ */ jsx9(StatusDot3, { tone: isError ? "bad" : "good" }),
                           /* @__PURE__ */ jsxs8(
                             "span",
                             {
@@ -2829,7 +2893,7 @@ function RequestList({
                               ]
                             }
                           ),
-                          /* @__PURE__ */ jsx8(
+                          /* @__PURE__ */ jsx9(
                             "span",
                             {
                               style: {
@@ -2843,9 +2907,9 @@ function RequestList({
                           )
                         ] }),
                         /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }, children: [
-                          req.is_auxiliary === 1 && /* @__PURE__ */ jsx8(Badge7, { variant: "warn", size: "xs", children: req.aux_task ?? "aux" }),
-                          isError && /* @__PURE__ */ jsx8(Badge7, { variant: "destructive", size: "xs", children: req.status_code ?? "err" }),
-                          /* @__PURE__ */ jsx8(
+                          req.is_auxiliary === 1 && /* @__PURE__ */ jsx9(Badge7, { variant: "warn", size: "xs", children: req.aux_task ?? "aux" }),
+                          isError && /* @__PURE__ */ jsx9(Badge7, { variant: "destructive", size: "xs", children: req.status_code ?? "err" }),
+                          /* @__PURE__ */ jsx9(
                             "span",
                             {
                               style: {
@@ -2887,7 +2951,7 @@ function RequestList({
                             " tool",
                             toolCallCount > 1 ? "s" : ""
                           ] }),
-                          req.finish_reason && toolCallCount === 0 && /* @__PURE__ */ jsx8("span", { children: req.finish_reason })
+                          req.finish_reason && toolCallCount === 0 && /* @__PURE__ */ jsx9("span", { children: req.finish_reason })
                         ] })
                       ]
                     }
@@ -2897,7 +2961,7 @@ function RequestList({
               req.id
             );
           }),
-          hasMore && /* @__PURE__ */ jsx8(
+          hasMore && /* @__PURE__ */ jsx9(
             "div",
             {
               ref: sentinelRef,
@@ -2908,8 +2972,8 @@ function RequestList({
                 color: "var(--ui-text-tertiary)"
               },
               children: isLoadingMore ? "Loading older requests..." : loadMoreError ? /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }, children: [
-                /* @__PURE__ */ jsx8("span", { style: { color: "#ef4444" }, children: "Failed to load more." }),
-                /* @__PURE__ */ jsx8(Button4, { variant: "outline", size: "xs", onClick: () => onLoadMore(true), children: "Retry" })
+                /* @__PURE__ */ jsx9("span", { style: { color: "#ef4444" }, children: "Failed to load more." }),
+                /* @__PURE__ */ jsx9(Button4, { variant: "outline", size: "xs", onClick: () => onLoadMore(true), children: "Retry" })
               ] }) : `Scroll to load more (${requests.length}/${totalCount})`
             }
           )
@@ -2930,7 +2994,7 @@ import {
   StatusDot as StatusDot4,
   relativeTime
 } from "@hermes/plugin-sdk";
-import { jsx as jsx9, jsxs as jsxs9 } from "react/jsx-runtime";
+import { jsx as jsx10, jsxs as jsxs9 } from "react/jsx-runtime";
 function SessionList({
   sessions,
   selectedId,
@@ -2953,7 +3017,7 @@ function SessionList({
   }, [sessions, searchQuery]);
   if (collapsed) {
     return /* @__PURE__ */ jsxs9("div", { className: "lli-nosel", style: COLLAPSED_PANE_STYLE, children: [
-      /* @__PURE__ */ jsx9(
+      /* @__PURE__ */ jsx10(
         Button5,
         {
           variant: "ghost",
@@ -2983,7 +3047,7 @@ function SessionList({
           ]
         }
       ),
-      /* @__PURE__ */ jsx9(
+      /* @__PURE__ */ jsx10(
         Button5,
         {
           variant: showDiagnostics ? "secondary" : "ghost",
@@ -3029,7 +3093,7 @@ function SessionList({
                   },
                   children: [
                     /* @__PURE__ */ jsxs9("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 }, children: [
-                      /* @__PURE__ */ jsx9(
+                      /* @__PURE__ */ jsx10(
                         "span",
                         {
                           className: "lli-nosel",
@@ -3043,10 +3107,10 @@ function SessionList({
                           children: "Sessions"
                         }
                       ),
-                      /* @__PURE__ */ jsx9(Badge8, { variant: "muted", size: "xs", children: isFiltered ? `${filteredSessions.length}/${sessions.length}` : sessions.length })
+                      /* @__PURE__ */ jsx10(Badge8, { variant: "muted", size: "xs", children: isFiltered ? `${filteredSessions.length}/${sessions.length}` : sessions.length })
                     ] }),
                     /* @__PURE__ */ jsxs9("div", { className: "lli-nosel", style: { display: "flex", alignItems: "center", gap: 4 }, children: [
-                      /* @__PURE__ */ jsx9(
+                      /* @__PURE__ */ jsx10(
                         Button5,
                         {
                           variant: showDiagnostics ? "secondary" : "ghost",
@@ -3056,7 +3120,7 @@ function SessionList({
                           children: "Diag"
                         }
                       ),
-                      /* @__PURE__ */ jsx9(
+                      /* @__PURE__ */ jsx10(
                         Button5,
                         {
                           variant: "ghost",
@@ -3071,7 +3135,7 @@ function SessionList({
                   ]
                 }
               ),
-              /* @__PURE__ */ jsx9(
+              /* @__PURE__ */ jsx10(
                 SearchField2,
                 {
                   placeholder: "Search title / session ID...",
@@ -3084,9 +3148,9 @@ function SessionList({
             ]
           }
         ),
-        /* @__PURE__ */ jsx9("div", { className: "lli-scroll", style: { ...PANE_SCROLL_BODY_STYLE, padding: 8 }, children: /* @__PURE__ */ jsxs9("div", { style: { display: "flex", flexDirection: "column", gap: 6 }, children: [
-          isLoading && Array.from({ length: 6 }).map((_, idx) => /* @__PURE__ */ jsx9(Skeleton4, { className: "h-14 w-full rounded-md" }, idx)),
-          !isLoading && filteredSessions.length === 0 && /* @__PURE__ */ jsx9(
+        /* @__PURE__ */ jsx10("div", { className: "lli-scroll", style: { ...PANE_SCROLL_BODY_STYLE, padding: 8 }, children: /* @__PURE__ */ jsxs9("div", { style: { display: "flex", flexDirection: "column", gap: 6 }, children: [
+          isLoading && Array.from({ length: 6 }).map((_, idx) => /* @__PURE__ */ jsx10(Skeleton4, { className: "h-14 w-full rounded-md" }, idx)),
+          !isLoading && filteredSessions.length === 0 && /* @__PURE__ */ jsx10(
             "div",
             {
               style: {
@@ -3133,8 +3197,8 @@ function SessionList({
                       },
                       children: [
                         /* @__PURE__ */ jsxs9("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 }, children: [
-                          /* @__PURE__ */ jsx9(StatusDot4, { tone: session.error_count > 0 ? "bad" : "good" }),
-                          /* @__PURE__ */ jsx9(
+                          /* @__PURE__ */ jsx10(StatusDot4, { tone: session.error_count > 0 ? "bad" : "good" }),
+                          /* @__PURE__ */ jsx10(
                             "span",
                             {
                               title: hasDistinctTitle ? `${session.title} (${session.session_id})` : session.session_id,
@@ -3151,11 +3215,11 @@ function SessionList({
                             }
                           )
                         ] }),
-                        session.platform && /* @__PURE__ */ jsx9(Badge8, { variant: "outline", size: "xs", children: session.platform })
+                        session.platform && /* @__PURE__ */ jsx10(Badge8, { variant: "outline", size: "xs", children: session.platform })
                       ]
                     }
                   ),
-                  hasDistinctTitle && /* @__PURE__ */ jsx9(
+                  hasDistinctTitle && /* @__PURE__ */ jsx10(
                     "div",
                     {
                       title: session.session_id,
@@ -3171,7 +3235,7 @@ function SessionList({
                     }
                   ),
                   session.models.length > 0 && /* @__PURE__ */ jsxs9("div", { style: { display: "flex", flexWrap: "wrap", gap: 4 }, children: [
-                    session.models.slice(0, 2).map((model) => /* @__PURE__ */ jsx9(
+                    session.models.slice(0, 2).map((model) => /* @__PURE__ */ jsx10(
                       Badge8,
                       {
                         variant: "muted",
@@ -3233,7 +3297,7 @@ function SessionList({
 }
 
 // components/InspectorPage.tsx
-import { jsx as jsx10, jsxs as jsxs10 } from "react/jsx-runtime";
+import { jsx as jsx11, jsxs as jsxs10 } from "react/jsx-runtime";
 var MAX_REMEMBERED_SESSIONS = 100;
 function loadRememberedRequests() {
   try {
@@ -3372,7 +3436,7 @@ function InspectorPage() {
     rememberRequestForSession
   ]);
   if (backendDisabled || !healthLoading && !health?.ok && sessionsQuery.error != null) {
-    return /* @__PURE__ */ jsx10(
+    return /* @__PURE__ */ jsx11(
       "div",
       {
         style: {
@@ -3383,7 +3447,7 @@ function InspectorPage() {
           height: "100%",
           padding: 24
         },
-        children: /* @__PURE__ */ jsx10(
+        children: /* @__PURE__ */ jsx11(
           EmptyState7,
           {
             title: "LLM Interceptor backend not enabled",
@@ -3470,7 +3534,7 @@ function InspectorPage() {
         overflow: "hidden"
       },
       children: [
-        /* @__PURE__ */ jsx10(
+        /* @__PURE__ */ jsx11(
           SessionList,
           {
             sessions,
@@ -3483,7 +3547,7 @@ function InspectorPage() {
             onSelect: handleSelectSession
           }
         ),
-        /* @__PURE__ */ jsx10(
+        /* @__PURE__ */ jsx11(
           RequestList,
           {
             sessionId: selectedSessionId,
@@ -3505,7 +3569,7 @@ function InspectorPage() {
             isClearing: clearMutation.isPending
           }
         ),
-        /* @__PURE__ */ jsx10(
+        /* @__PURE__ */ jsx11(
           "div",
           {
             style: {
@@ -3516,7 +3580,7 @@ function InspectorPage() {
               minHeight: 0,
               overflow: "hidden"
             },
-            children: showDiagnostics ? /* @__PURE__ */ jsx10(DiagnosticsView, { onClose: () => setShowDiagnostics(false) }) : /* @__PURE__ */ jsx10(
+            children: showDiagnostics ? /* @__PURE__ */ jsx11(DiagnosticsView, { onClose: () => setShowDiagnostics(false) }) : /* @__PURE__ */ jsx11(
               RequestDetail,
               {
                 requestId: selectedRequestId,
@@ -3535,7 +3599,7 @@ function InspectorPage() {
 // components/StatusChip.tsx
 import { Tip, cn, host as host2, useQueryClient as useQueryClient3 } from "@hermes/plugin-sdk";
 import { useEffect as useEffect3 } from "react";
-import { jsx as jsx11, jsxs as jsxs11 } from "react/jsx-runtime";
+import { jsx as jsx12, jsxs as jsxs11 } from "react/jsx-runtime";
 function StatusChip({
   subscribe
 }) {
@@ -3552,7 +3616,7 @@ function StatusChip({
   }
   const inp = formatTokens(stats.totals.input_tokens);
   const out = formatTokens(stats.totals.output_tokens);
-  return /* @__PURE__ */ jsx11(Tip, { label: `LLM Interceptor (24h): ${stats.totals.requests} requests, ${stats.totals.errors} errors`, children: /* @__PURE__ */ jsx11(
+  return /* @__PURE__ */ jsx12(Tip, { label: `LLM Interceptor (24h): ${stats.totals.requests} requests, ${stats.totals.errors} errors`, children: /* @__PURE__ */ jsx12(
     "button",
     {
       type: "button",
@@ -3572,7 +3636,7 @@ function StatusChip({
 }
 
 // index.tsx
-import { Fragment as Fragment2, jsx as jsx12, jsxs as jsxs12 } from "react/jsx-runtime";
+import { Fragment as Fragment2, jsx as jsx13, jsxs as jsxs12 } from "react/jsx-runtime";
 function EventBridge({ onSubscribe }) {
   const queryClient = useQueryClient4();
   useEffect4(() => {
@@ -3584,8 +3648,8 @@ function InspectorRoot({
   subscribe
 }) {
   return /* @__PURE__ */ jsxs12(Fragment2, { children: [
-    /* @__PURE__ */ jsx12(EventBridge, { onSubscribe: subscribe }),
-    /* @__PURE__ */ jsx12(InspectorPage, {})
+    /* @__PURE__ */ jsx13(EventBridge, { onSubscribe: subscribe }),
+    /* @__PURE__ */ jsx13(InspectorPage, {})
   ] });
 }
 var plugin = {
@@ -3612,7 +3676,7 @@ var plugin = {
         id: "page",
         area: ROUTES_AREA,
         data: { path: "/llm-interceptor" },
-        render: () => /* @__PURE__ */ jsx12(InspectorRoot, { subscribe })
+        render: () => /* @__PURE__ */ jsx13(InspectorRoot, { subscribe })
       },
       {
         id: "nav",
@@ -3628,7 +3692,7 @@ var plugin = {
         id: "chip",
         area: STATUSBAR_AREAS.right,
         order: 70,
-        render: () => /* @__PURE__ */ jsx12(StatusChip, { subscribe })
+        render: () => /* @__PURE__ */ jsx13(StatusChip, { subscribe })
       },
       {
         id: "open",

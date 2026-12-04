@@ -38,6 +38,31 @@ const PLUGIN_CSS = `
   user-select: none !important;
   -webkit-user-select: none !important;
 }
+.lli-copy-target {
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity 120ms ease;
+}
+.lli-copy-inline {
+  flex-shrink: 0;
+}
+.lli-copy-scope:hover .lli-copy-target,
+.lli-copy-scope:focus-within .lli-copy-target,
+.lli-copy-target:focus-within {
+  opacity: 1;
+}
+.lli-copy-bubble:hover > .lli-copy-bubble-header > .lli-copy-target,
+.lli-copy-bubble:focus-within > .lli-copy-bubble-header > .lli-copy-target {
+  opacity: 1;
+}
+.lli-copy-bubble:has(.lli-copy-scope:hover) > .lli-copy-bubble-header > .lli-copy-target {
+  opacity: 0;
+}
+@media (hover: none) {
+  .lli-copy-target {
+    opacity: 0.85;
+  }
+}
 `
 
 export function ensureInspectorStyles(): void {

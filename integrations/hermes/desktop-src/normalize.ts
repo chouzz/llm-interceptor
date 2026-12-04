@@ -463,6 +463,23 @@ export function formatToolCallArgs(args: unknown): string {
   }
 }
 
+/** Pretty-print tool output when it is a valid JSON object/array string; leave plain text untouched. */
+export function formatToolOutput(content: string): string {
+  const trimmed = content.trim()
+  if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) {
+    return content
+  }
+  try {
+    const parsed = JSON.parse(trimmed)
+    if (parsed !== null && typeof parsed === 'object') {
+      return JSON.stringify(parsed, null, 2)
+    }
+  } catch {
+    // Non-JSON text (e.g. timestamped logs or truncated preview) -> return verbatim
+  }
+  return content
+}
+
 export function formatToolCallForCopy(tc: NormalizedToolCall): string {
   const header = tc.id ? `[Tool Call: ${tc.name} (${tc.id})]` : `[Tool Call: ${tc.name}]`
   return `${header}\n${formatToolCallArgs(tc.args)}`
@@ -471,7 +488,7 @@ export function formatToolCallForCopy(tc: NormalizedToolCall): string {
 export function formatMessageForCopy(msg: NormalizedMessage): string {
   const sections: string[] = []
   if (msg.text.trim()) {
-    sections.push(msg.text)
+    sections.push(msg.role === 'tool' ? formatToolOutput(msg.text) : msg.text)
   }
   if (msg.toolCalls && msg.toolCalls.length > 0) {
     sections.push(msg.toolCalls.map(formatToolCallForCopy).join('\n\n'))
@@ -481,7 +498,7 @@ export function formatMessageForCopy(msg: NormalizedMessage): string {
       msg.toolResults
         .map(tr => {
           const label = tr.toolUseId ? `[Tool Result: ${tr.toolUseId}]` : '[Tool Result]'
-          return `${label}\n${tr.content}`
+          return `${label}\n${formatToolOutput(tr.content)}`
         })
         .join('\n\n')
     )
