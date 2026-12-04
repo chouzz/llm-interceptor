@@ -47,8 +47,8 @@ async function fetchRequests(sessionId, filters = {}) {
 async function fetchRequestDetail(id) {
   return getContext().rest(`/requests/${id}`);
 }
-async function fetchStats(window = "24h") {
-  return getContext().rest(`/stats?window=${window}`);
+async function fetchStats(window2 = "24h") {
+  return getContext().rest(`/stats?window=${window2}`);
 }
 async function clearData(sessionId) {
   const suffix = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
@@ -87,7 +87,7 @@ var queryKeys = {
   sessions: () => ["llm-interceptor", "sessions"],
   requests: (sessionId, filters) => ["llm-interceptor", "requests", sessionId, filters],
   request: (id) => ["llm-interceptor", "request", id],
-  stats: (window) => ["llm-interceptor", "stats", window]
+  stats: (window2) => ["llm-interceptor", "stats", window2]
 };
 function invalidateInspectorQueries(queryClient) {
   void queryClient.invalidateQueries({ queryKey: INSPECTOR_ROOT_KEY });
@@ -131,10 +131,10 @@ function useRequestDetail(id) {
     refetchInterval: 5e3
   });
 }
-function useStats(window = "24h", enabled = true) {
+function useStats(window2 = "24h", enabled = true) {
   return useQuery({
-    queryKey: queryKeys.stats(window),
-    queryFn: () => fetchStats(window),
+    queryKey: queryKeys.stats(window2),
+    queryFn: () => fetchStats(window2),
     enabled,
     refetchInterval: 15e3
   });
@@ -2375,7 +2375,7 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
             },
             children: [
               "#",
-              requestSeq ?? data.id
+              data.session_seq ?? requestSeq ?? data.id
             ]
           }
         ),
@@ -2525,6 +2525,7 @@ function RequestList({
   hasMore,
   isLoading,
   isLoadingMore,
+  loadMoreError,
   selectedId,
   statusFilter,
   collapsed,
@@ -2539,13 +2540,13 @@ function RequestList({
   const scrollRef = useRef(null);
   const sentinelRef = useRef(null);
   const maybeLoadMore = useCallback(() => {
-    if (!hasMore || isLoading || isLoadingMore) return;
-    onLoadMore();
-  }, [hasMore, isLoading, isLoadingMore, onLoadMore]);
+    if (!hasMore || isLoading || isLoadingMore || loadMoreError) return;
+    onLoadMore(false);
+  }, [hasMore, isLoading, isLoadingMore, loadMoreError, onLoadMore]);
   useEffect(() => {
     const root = scrollRef.current;
     const target = sentinelRef.current;
-    if (!root || !target || !hasMore) return;
+    if (!root || !target || !hasMore || loadMoreError) return;
     if (typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
       (entries) => {
@@ -2557,7 +2558,7 @@ function RequestList({
     );
     observer.observe(target);
     return () => observer.disconnect();
-  }, [hasMore, maybeLoadMore, requests.length]);
+  }, [hasMore, loadMoreError, maybeLoadMore, requests.length]);
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -2894,7 +2895,10 @@ function RequestList({
                 fontSize: 11,
                 color: "var(--ui-text-tertiary)"
               },
-              children: isLoadingMore ? "Loading older requests..." : `Scroll to load more (${requests.length}/${totalCount})`
+              children: isLoadingMore ? "Loading older requests..." : loadMoreError ? /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }, children: [
+                /* @__PURE__ */ jsx8("span", { style: { color: "#ef4444" }, children: "Failed to load more." }),
+                /* @__PURE__ */ jsx8(Button4, { variant: "outline", size: "xs", onClick: () => onLoadMore(true), children: "Retry" })
+              ] }) : `Scroll to load more (${requests.length}/${totalCount})`
             }
           )
         ] })
@@ -3234,7 +3238,6 @@ function InspectorPage() {
     ensureInspectorStyles();
   }, []);
   const selectedBySessionRef = useRef2(loadRememberedRequests());
-  const loadMoreCooldownUntilRef = useRef2(0);
   const [selectedSessionId, setSelectedSessionId] = useState5(() => {
     try {
       return getContext().storage.get("lastSessionId", null);
@@ -3257,8 +3260,13 @@ function InspectorPage() {
   const [requestsCollapsed, setRequestsCollapsed] = useState5(false);
   const [showDiagnostics, setShowDiagnostics] = useState5(false);
   const [statusFilter, setStatusFilter] = useState5("all");
-  const [extraRequests, setExtraRequests] = useState5([]);
-  const [extraHasMore, setExtraHasMore] = useState5(null);
+  const scopeKey = `${selectedSessionId ?? ""}:${statusFilter}`;
+  const [pagingState, setPagingState] = useState5({
+    scopeKey,
+    requests: [],
+    hasMore: null,
+    error: false
+  });
   const [loadingMore, setLoadingMore] = useState5(false);
   const rememberRequestForSession = useCallback2((sessionId, requestId) => {
     const next = { ...selectedBySessionRef.current };
@@ -3302,19 +3310,25 @@ function InspectorPage() {
     }),
     [statusFilter]
   );
-  useEffect2(() => {
-    setExtraRequests([]);
-    setExtraHasMore(null);
-  }, [selectedSessionId, statusFilter]);
   const requestsQuery = useRequests(selectedSessionId, filters, !backendDisabled);
   const clearMutation = useClearData();
+  const activePaging = pagingState.scopeKey === scopeKey ? pagingState : null;
+  const extraRequests = activePaging?.requests ?? [];
+  const loadMoreError = Boolean(activePaging?.error);
+  useEffect2(() => {
+    if (!loadMoreError) return;
+    const timer = window.setTimeout(() => {
+      setPagingState((prev) => prev.scopeKey === scopeKey ? { ...prev, error: false } : prev);
+    }, 5e3);
+    return () => window.clearTimeout(timer);
+  }, [loadMoreError, scopeKey]);
   const mergedRequests = useMemo5(() => {
     const head = requestsQuery.data?.requests ?? [];
     if (extraRequests.length === 0) return head;
     const seen = new Set(head.map((r) => r.id));
     return [...head, ...extraRequests.filter((r) => !seen.has(r.id))];
   }, [requestsQuery.data?.requests, extraRequests]);
-  const hasMore = extraHasMore ?? Boolean(requestsQuery.data?.has_more);
+  const hasMore = activePaging?.hasMore ?? Boolean(requestsQuery.data?.has_more);
   const totalCount = requestsQuery.data?.total_count ?? mergedRequests.length;
   useEffect2(() => {
     if (!selectedSessionId || requestsQuery.isLoading || !requestsQuery.data) return;
@@ -3383,18 +3397,35 @@ function InspectorPage() {
       rememberRequestForSession(selectedSessionId, id);
     }
   };
-  const handleLoadMore = async () => {
+  const handleLoadMore = async (force = false) => {
     if (!selectedSessionId || mergedRequests.length === 0 || loadingMore || !hasMore) return;
-    if (Date.now() < loadMoreCooldownUntilRef.current) return;
+    if (loadMoreError && !force) return;
+    const targetScope = scopeKey;
     const oldest = mergedRequests[mergedRequests.length - 1];
     setLoadingMore(true);
+    if (force) {
+      setPagingState(
+        (prev) => prev.scopeKey === targetScope ? { ...prev, error: false } : { scopeKey: targetScope, requests: [], hasMore: null, error: false }
+      );
+    }
     try {
       const page = await fetchRequests(selectedSessionId, { ...filters, beforeId: oldest.id });
-      setExtraRequests((prev) => [...prev, ...page.requests]);
-      setExtraHasMore(page.has_more);
-      loadMoreCooldownUntilRef.current = 0;
+      setPagingState((prev) => {
+        const base = prev.scopeKey === targetScope ? prev.requests : [];
+        return {
+          scopeKey: targetScope,
+          requests: [...base, ...page.requests],
+          hasMore: page.has_more,
+          error: false
+        };
+      });
     } catch (err) {
-      loadMoreCooldownUntilRef.current = Date.now() + 5e3;
+      setPagingState((prev) => ({
+        scopeKey: targetScope,
+        requests: prev.scopeKey === targetScope ? prev.requests : [],
+        hasMore: prev.scopeKey === targetScope ? prev.hasMore : null,
+        error: true
+      }));
       host.notifyError(err, "Failed to load older requests");
     } finally {
       setLoadingMore(false);
@@ -3407,8 +3438,7 @@ function InspectorPage() {
       onSuccess: () => {
         clearRememberedForSession(clearedSid);
         setSelectedRequestId(null);
-        setExtraRequests([]);
-        setExtraHasMore(null);
+        setPagingState({ scopeKey, requests: [], hasMore: null, error: false });
       },
       onError: (err) => host.notifyError(err, "Failed to clear session logs")
     });
@@ -3450,6 +3480,7 @@ function InspectorPage() {
             hasMore,
             isLoading: requestsQuery.isLoading,
             isLoadingMore: loadingMore,
+            loadMoreError,
             selectedId: selectedRequestId,
             statusFilter,
             collapsed: requestsCollapsed,
@@ -3457,7 +3488,7 @@ function InspectorPage() {
             onStatusChange: setStatusFilter,
             onSelect: handleSelectRequest,
             onRefresh: () => invalidateInspectorQueries(queryClient),
-            onLoadMore: () => void handleLoadMore(),
+            onLoadMore: (force) => void handleLoadMore(force),
             onClearSession: handleClearSession,
             isClearing: clearMutation.isPending
           }

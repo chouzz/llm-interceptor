@@ -228,6 +228,9 @@ def test_requests_per_session_seq_and_total_count(api_client: tuple[TestClient, 
     assert err_only["total_count"] == 3
     assert [(r["id"], r["session_seq"]) for r in err_only["requests"]] == [(r2, 2)]
 
+    detail = client.get(f"/api/plugins/llm-interceptor/requests/{r2}").json()
+    assert detail["session_seq"] == 2
+
 
 def test_request_detail_parses_json_and_handles_corrupt_and_404(
     api_client: tuple[TestClient, str],

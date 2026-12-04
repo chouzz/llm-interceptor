@@ -11,6 +11,13 @@ import { ensureInspectorStyles } from './styles'
 
 const MAX_REMEMBERED_SESSIONS = 100
 
+interface PagingState {
+  scopeKey: string
+  requests: RequestRow[]
+  hasMore: boolean | null
+  error: boolean
+}
+
 function loadRememberedRequests(): Record<string, number> {
   try {
     const raw = getContext().storage.get<Record<string, number>>('selectedRequestBySession', {})
@@ -29,7 +36,6 @@ export function InspectorPage() {
   }, [])
 
   const selectedBySessionRef = useRef<Record<string, number>>(loadRememberedRequests())
-  const loadMoreCooldownUntilRef = useRef<number>(0)
 
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(() => {
     try {
@@ -53,8 +59,14 @@ export function InspectorPage() {
   const [requestsCollapsed, setRequestsCollapsed] = useState(false)
   const [showDiagnostics, setShowDiagnostics] = useState(false)
   const [statusFilter, setStatusFilter] = useState<'all' | 'ok' | 'error'>('all')
-  const [extraRequests, setExtraRequests] = useState<RequestRow[]>([])
-  const [extraHasMore, setExtraHasMore] = useState<boolean | null>(null)
+
+  const scopeKey = `${selectedSessionId ?? ''}:${statusFilter}`
+  const [pagingState, setPagingState] = useState<PagingState>({
+    scopeKey,
+    requests: [],
+    hasMore: null,
+    error: false
+  })
   const [loadingMore, setLoadingMore] = useState(false)
 
   const rememberRequestForSession = useCallback((sessionId: string, requestId: number) => {
@@ -106,13 +118,22 @@ export function InspectorPage() {
     [statusFilter]
   )
 
-  useEffect(() => {
-    setExtraRequests([])
-    setExtraHasMore(null)
-  }, [selectedSessionId, statusFilter])
-
   const requestsQuery = useRequests(selectedSessionId, filters, !backendDisabled)
   const clearMutation = useClearData()
+
+  // Only read paging state belonging to the active (sessionId, statusFilter) scope
+  const activePaging = pagingState.scopeKey === scopeKey ? pagingState : null
+  const extraRequests = activePaging?.requests ?? []
+  const loadMoreError = Boolean(activePaging?.error)
+
+  // Automatically clear load-more error after 5s so IntersectionObserver/scroll retries
+  useEffect(() => {
+    if (!loadMoreError) return
+    const timer = window.setTimeout(() => {
+      setPagingState(prev => (prev.scopeKey === scopeKey ? { ...prev, error: false } : prev))
+    }, 5000)
+    return () => window.clearTimeout(timer)
+  }, [loadMoreError, scopeKey])
 
   const mergedRequests = useMemo(() => {
     const head = requestsQuery.data?.requests ?? []
@@ -121,7 +142,7 @@ export function InspectorPage() {
     return [...head, ...extraRequests.filter(r => !seen.has(r.id))]
   }, [requestsQuery.data?.requests, extraRequests])
 
-  const hasMore = extraHasMore ?? Boolean(requestsQuery.data?.has_more)
+  const hasMore = activePaging?.hasMore ?? Boolean(requestsQuery.data?.has_more)
   const totalCount = requestsQuery.data?.total_count ?? mergedRequests.length
 
   // Auto-select newest request when no selection is remembered for the session
@@ -198,18 +219,37 @@ export function InspectorPage() {
     }
   }
 
-  const handleLoadMore = async () => {
+  const handleLoadMore = async (force = false) => {
     if (!selectedSessionId || mergedRequests.length === 0 || loadingMore || !hasMore) return
-    if (Date.now() < loadMoreCooldownUntilRef.current) return
+    if (loadMoreError && !force) return
+    const targetScope = scopeKey
     const oldest = mergedRequests[mergedRequests.length - 1]
     setLoadingMore(true)
+    if (force) {
+      setPagingState(prev =>
+        prev.scopeKey === targetScope
+          ? { ...prev, error: false }
+          : { scopeKey: targetScope, requests: [], hasMore: null, error: false }
+      )
+    }
     try {
       const page = await fetchRequests(selectedSessionId, { ...filters, beforeId: oldest.id })
-      setExtraRequests(prev => [...prev, ...page.requests])
-      setExtraHasMore(page.has_more)
-      loadMoreCooldownUntilRef.current = 0
+      setPagingState(prev => {
+        const base = prev.scopeKey === targetScope ? prev.requests : []
+        return {
+          scopeKey: targetScope,
+          requests: [...base, ...page.requests],
+          hasMore: page.has_more,
+          error: false
+        }
+      })
     } catch (err) {
-      loadMoreCooldownUntilRef.current = Date.now() + 5000
+      setPagingState(prev => ({
+        scopeKey: targetScope,
+        requests: prev.scopeKey === targetScope ? prev.requests : [],
+        hasMore: prev.scopeKey === targetScope ? prev.hasMore : null,
+        error: true
+      }))
       host.notifyError(err, 'Failed to load older requests')
     } finally {
       setLoadingMore(false)
@@ -223,8 +263,7 @@ export function InspectorPage() {
       onSuccess: () => {
         clearRememberedForSession(clearedSid)
         setSelectedRequestId(null)
-        setExtraRequests([])
-        setExtraHasMore(null)
+        setPagingState({ scopeKey, requests: [], hasMore: null, error: false })
       },
       onError: err => host.notifyError(err, 'Failed to clear session logs')
     })
@@ -265,6 +304,7 @@ export function InspectorPage() {
         hasMore={hasMore}
         isLoading={requestsQuery.isLoading}
         isLoadingMore={loadingMore}
+        loadMoreError={loadMoreError}
         selectedId={selectedRequestId}
         statusFilter={statusFilter}
         collapsed={requestsCollapsed}
@@ -272,7 +312,7 @@ export function InspectorPage() {
         onStatusChange={setStatusFilter}
         onSelect={handleSelectRequest}
         onRefresh={() => invalidateInspectorQueries(queryClient)}
-        onLoadMore={() => void handleLoadMore()}
+        onLoadMore={force => void handleLoadMore(force)}
         onClearSession={handleClearSession}
         isClearing={clearMutation.isPending}
       />

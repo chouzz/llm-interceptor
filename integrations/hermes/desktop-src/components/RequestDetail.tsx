@@ -115,7 +115,7 @@ export function RequestDetail({ requestId, requestSeq, tab, onTabChange }: Reque
               color: 'var(--ui-text-tertiary)'
             }}
           >
-            #{requestSeq ?? data.id}
+            #{data.session_seq ?? requestSeq ?? data.id}
           </span>
           <span
             style={{

@@ -524,13 +524,17 @@ def get_request_detail(request_id: int) -> dict[str, Any]:
     conn = _connect()
     try:
         row = conn.execute("SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Request not found")
+        seq_row = conn.execute(
+            "SELECT COUNT(*) FROM requests WHERE session_id = ? AND id <= ?",
+            (row["session_id"], request_id),
+        ).fetchone()
     finally:
         conn.close()
 
-    if row is None:
-        raise HTTPException(status_code=404, detail="Request not found")
-
     detail = dict(row)
+    detail["session_seq"] = max(1, int(seq_row[0] or 0)) if seq_row else 1
     for col in ("error_json", "usage_json", "request_json", "response_json"):
         detail[col] = _decode_json_field(detail.get(col))
     return detail

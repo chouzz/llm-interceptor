@@ -28,6 +28,7 @@ interface RequestListProps {
   hasMore: boolean
   isLoading: boolean
   isLoadingMore: boolean
+  loadMoreError: boolean
   selectedId: number | null
   statusFilter: 'all' | 'ok' | 'error'
   collapsed: boolean
@@ -35,7 +36,7 @@ interface RequestListProps {
   onStatusChange: (status: 'all' | 'ok' | 'error') => void
   onSelect: (id: number) => void
   onRefresh: () => void
-  onLoadMore: () => void
+  onLoadMore: (force?: boolean) => void
   onClearSession: () => void
   isClearing: boolean
 }
@@ -47,6 +48,7 @@ export function RequestList({
   hasMore,
   isLoading,
   isLoadingMore,
+  loadMoreError,
   selectedId,
   statusFilter,
   collapsed,
@@ -62,14 +64,14 @@ export function RequestList({
   const sentinelRef = useRef<HTMLDivElement>(null)
 
   const maybeLoadMore = useCallback(() => {
-    if (!hasMore || isLoading || isLoadingMore) return
-    onLoadMore()
-  }, [hasMore, isLoading, isLoadingMore, onLoadMore])
+    if (!hasMore || isLoading || isLoadingMore || loadMoreError) return
+    onLoadMore(false)
+  }, [hasMore, isLoading, isLoadingMore, loadMoreError, onLoadMore])
 
   useEffect(() => {
     const root = scrollRef.current
     const target = sentinelRef.current
-    if (!root || !target || !hasMore) return
+    if (!root || !target || !hasMore || loadMoreError) return
 
     if (typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver(
@@ -82,7 +84,7 @@ export function RequestList({
     )
     observer.observe(target)
     return () => observer.disconnect()
-  }, [hasMore, maybeLoadMore, requests.length])
+  }, [hasMore, loadMoreError, maybeLoadMore, requests.length])
 
   const handleScroll = () => {
     const el = scrollRef.current
@@ -412,9 +414,18 @@ export function RequestList({
                 color: 'var(--ui-text-tertiary)'
               }}
             >
-              {isLoadingMore
-                ? 'Loading older requests...'
-                : `Scroll to load more (${requests.length}/${totalCount})`}
+              {isLoadingMore ? (
+                'Loading older requests...'
+              ) : loadMoreError ? (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                  <span style={{ color: '#ef4444' }}>Failed to load more.</span>
+                  <Button variant="outline" size="xs" onClick={() => onLoadMore(true)}>
+                    Retry
+                  </Button>
+                </div>
+              ) : (
+                `Scroll to load more (${requests.length}/${totalCount})`
+              )}
             </div>
           )}
         </div>
