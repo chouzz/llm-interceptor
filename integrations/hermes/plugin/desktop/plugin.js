@@ -1505,11 +1505,8 @@ function ThinkingBlock({ thinking, defaultOpen }) {
 }
 function ToolResultBlock({
   content,
-  toolName,
   toolCallId,
-  isError,
-  roleLabel = "Tool Result",
-  headerExtras
+  isError
 }) {
   const accent = isError ? "#ef4444" : "#10b981";
   const bg = isError ? "rgba(239, 68, 68, 0.07)" : "rgba(16, 185, 129, 0.07)";
@@ -1545,10 +1542,9 @@ function ToolResultBlock({
                       textTransform: "uppercase",
                       color: accent
                     },
-                    children: isError ? `${roleLabel} (error)` : roleLabel
+                    children: isError ? "Tool Result (error)" : "Tool Result"
                   }
                 ),
-                toolName && /* @__PURE__ */ jsx3(Badge3, { variant: "outline", size: "xs", children: toolName }),
                 toolCallId && /* @__PURE__ */ jsx3(
                   "span",
                   {
@@ -1559,8 +1555,7 @@ function ToolResultBlock({
                     },
                     children: toolCallId
                   }
-                ),
-                headerExtras
+                )
               ] }),
               content && /* @__PURE__ */ jsx3(CopyButton3, { text: content, label: "Copy", showLabel: true, appearance: "inline" })
             ]
@@ -1583,8 +1578,9 @@ function ToolResultBlock({
 }
 function RoleAvatar({ role }) {
   const isUser = role === "user";
-  const bg = isUser ? "#2563eb" : role === "developer" ? "#0ea5e9" : "#7c3aed";
-  const label = isUser ? "U" : role === "developer" ? "D" : "A";
+  const isTool = role === "tool";
+  const bg = isUser ? "#2563eb" : isTool ? "#10b981" : role === "developer" ? "#0ea5e9" : "#7c3aed";
+  const label = isUser ? "U" : isTool ? "T" : role === "developer" ? "D" : "A";
   return /* @__PURE__ */ jsx3(
     "div",
     {
@@ -1608,33 +1604,28 @@ function RoleAvatar({ role }) {
   );
 }
 function ChatMessageRow({ msg }) {
-  if (msg.role === "tool") {
-    return /* @__PURE__ */ jsx3("div", { style: { display: "flex", justifyContent: "flex-start", width: "100%" }, children: /* @__PURE__ */ jsx3("div", { style: { width: "94%" }, children: /* @__PURE__ */ jsx3(
-      ToolResultBlock,
-      {
-        content: msg.text,
-        toolName: msg.toolName,
-        toolCallId: msg.toolCallId,
-        roleLabel: "Tool Output"
-      }
-    ) }) });
-  }
   const isUser = msg.role === "user";
+  const isTool = msg.role === "tool";
+  const isRightAligned = isUser || isTool;
   const copyPayload = formatMessageForCopy(msg);
   const bubbleStyle = isUser ? {
     borderRadius: "12px 3px 12px 12px",
     border: "1px solid rgba(37, 99, 235, 0.35)",
     backgroundColor: "rgba(37, 99, 235, 0.08)",
     padding: "10px 12px",
-    minWidth: 0,
-    flex: 1
+    minWidth: 0
+  } : isTool ? {
+    borderRadius: "12px 3px 12px 12px",
+    border: "1px solid rgba(16, 185, 129, 0.38)",
+    backgroundColor: "rgba(16, 185, 129, 0.07)",
+    padding: "10px 12px",
+    minWidth: 0
   } : {
     borderRadius: "3px 12px 12px 12px",
     border: msg.source === "response" ? "1px solid rgba(16, 185, 129, 0.45)" : "1px solid var(--ui-stroke-secondary)",
     backgroundColor: "var(--ui-bg-secondary)",
     padding: "10px 12px",
-    minWidth: 0,
-    flex: 1
+    minWidth: 0
   };
   return /* @__PURE__ */ jsx3(
     "div",
@@ -1642,18 +1633,17 @@ function ChatMessageRow({ msg }) {
       style: {
         display: "flex",
         width: "100%",
-        justifyContent: isUser ? "flex-end" : "flex-start"
+        justifyContent: isRightAligned ? "flex-end" : "flex-start"
       },
       children: /* @__PURE__ */ jsxs3(
         "div",
         {
           style: {
             display: "flex",
-            flexDirection: isUser ? "row-reverse" : "row",
+            flexDirection: isRightAligned ? "row-reverse" : "row",
             alignItems: "flex-start",
             gap: 8,
-            maxWidth: isUser ? "88%" : "96%",
-            width: msg.toolCalls && msg.toolCalls.length > 0 ? "96%" : void 0
+            maxWidth: isRightAligned ? "86%" : "90%"
           },
           children: [
             /* @__PURE__ */ jsx3(RoleAvatar, { role: msg.role }),
@@ -1669,7 +1659,7 @@ function ChatMessageRow({ msg }) {
                     marginBottom: 6
                   },
                   children: [
-                    /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
+                    /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", minWidth: 0 }, children: [
                       /* @__PURE__ */ jsx3(
                         "span",
                         {
@@ -1678,9 +1668,21 @@ function ChatMessageRow({ msg }) {
                             fontWeight: 700,
                             letterSpacing: "0.07em",
                             textTransform: "uppercase",
-                            color: "var(--ui-text-tertiary)"
+                            color: isTool ? "#10b981" : "var(--ui-text-tertiary)"
                           },
                           children: msg.role
+                        }
+                      ),
+                      isTool && msg.toolName && /* @__PURE__ */ jsx3(Badge3, { variant: "outline", size: "xs", children: msg.toolName }),
+                      isTool && msg.toolCallId && /* @__PURE__ */ jsx3(
+                        "span",
+                        {
+                          style: {
+                            fontFamily: MONO_FONT,
+                            fontSize: 10,
+                            color: "var(--ui-text-tertiary)"
+                          },
+                          children: msg.toolCallId
                         }
                       ),
                       msg.source === "response" && /* @__PURE__ */ jsx3(Badge3, { variant: "success", size: "xs", children: "response" }),
@@ -1696,7 +1698,17 @@ function ChatMessageRow({ msg }) {
               ),
               /* @__PURE__ */ jsxs3("div", { style: { display: "flex", flexDirection: "column", gap: 8 }, children: [
                 msg.thinking && /* @__PURE__ */ jsx3(ThinkingBlock, { thinking: msg.thinking, defaultOpen: msg.source === "response" }),
-                msg.text && /* @__PURE__ */ jsx3(CollapsibleText, { text: msg.text }),
+                isTool ? /* @__PURE__ */ jsx3(
+                  "div",
+                  {
+                    className: "lli-scroll",
+                    style: {
+                      maxHeight: 360,
+                      overflowY: "auto"
+                    },
+                    children: /* @__PURE__ */ jsx3(CollapsibleText, { text: msg.text || "(empty output)", mono: true, limit: 1400 })
+                  }
+                ) : msg.text && /* @__PURE__ */ jsx3(CollapsibleText, { text: msg.text }),
                 msg.toolCalls && msg.toolCalls.length > 0 && /* @__PURE__ */ jsx3("div", { style: { display: "flex", flexDirection: "column", gap: 8 }, children: msg.toolCalls.map((tc, idx) => /* @__PURE__ */ jsx3(ToolCallCard, { tc }, `${tc.id ?? tc.name}-${idx}`)) }),
                 msg.toolResults && msg.toolResults.length > 0 && /* @__PURE__ */ jsx3("div", { style: { display: "flex", flexDirection: "column", gap: 8 }, children: msg.toolResults.map((tr, idx) => /* @__PURE__ */ jsx3(
                   ToolResultBlock,

@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type ReactNode } from 'react'
+import { useState, type CSSProperties } from 'react'
 import { Badge, Button, CopyButton, EmptyState } from '@hermes/plugin-sdk'
 
 import {
@@ -337,18 +337,12 @@ function ThinkingBlock({ thinking, defaultOpen }: { thinking: string; defaultOpe
 
 function ToolResultBlock({
   content,
-  toolName,
   toolCallId,
-  isError,
-  roleLabel = 'Tool Result',
-  headerExtras
+  isError
 }: {
   content: string
-  toolName?: string
   toolCallId?: string
   isError?: boolean
-  roleLabel?: string
-  headerExtras?: ReactNode
 }) {
   const accent = isError ? '#ef4444' : '#10b981'
   const bg = isError ? 'rgba(239, 68, 68, 0.07)' : 'rgba(16, 185, 129, 0.07)'
@@ -381,13 +375,8 @@ function ToolResultBlock({
               color: accent
             }}
           >
-            {isError ? `${roleLabel} (error)` : roleLabel}
+            {isError ? 'Tool Result (error)' : 'Tool Result'}
           </span>
-          {toolName && (
-            <Badge variant="outline" size="xs">
-              {toolName}
-            </Badge>
-          )}
           {toolCallId && (
             <span
               style={{
@@ -399,7 +388,6 @@ function ToolResultBlock({
               {toolCallId}
             </span>
           )}
-          {headerExtras}
         </div>
         {content && <CopyButton text={content} label="Copy" showLabel appearance="inline" />}
       </div>
@@ -418,8 +406,15 @@ function ToolResultBlock({
 
 function RoleAvatar({ role }: { role: NormalizedMessage['role'] }) {
   const isUser = role === 'user'
-  const bg = isUser ? '#2563eb' : role === 'developer' ? '#0ea5e9' : '#7c3aed'
-  const label = isUser ? 'U' : role === 'developer' ? 'D' : 'A'
+  const isTool = role === 'tool'
+  const bg = isUser
+    ? '#2563eb'
+    : isTool
+      ? '#10b981'
+      : role === 'developer'
+        ? '#0ea5e9'
+        : '#7c3aed'
+  const label = isUser ? 'U' : isTool ? 'T' : role === 'developer' ? 'D' : 'A'
   return (
     <div
       className="lli-nosel"
@@ -444,22 +439,9 @@ function RoleAvatar({ role }: { role: NormalizedMessage['role'] }) {
 }
 
 function ChatMessageRow({ msg }: { msg: NormalizedMessage }) {
-  if (msg.role === 'tool') {
-    return (
-      <div style={{ display: 'flex', justifyContent: 'flex-start', width: '100%' }}>
-        <div style={{ width: '94%' }}>
-          <ToolResultBlock
-            content={msg.text}
-            toolName={msg.toolName}
-            toolCallId={msg.toolCallId}
-            roleLabel="Tool Output"
-          />
-        </div>
-      </div>
-    )
-  }
-
   const isUser = msg.role === 'user'
+  const isTool = msg.role === 'tool'
+  const isRightAligned = isUser || isTool
   const copyPayload = formatMessageForCopy(msg)
 
   const bubbleStyle: CSSProperties = isUser
@@ -468,37 +450,42 @@ function ChatMessageRow({ msg }: { msg: NormalizedMessage }) {
         border: '1px solid rgba(37, 99, 235, 0.35)',
         backgroundColor: 'rgba(37, 99, 235, 0.08)',
         padding: '10px 12px',
-        minWidth: 0,
-        flex: 1
+        minWidth: 0
       }
-    : {
-        borderRadius: '3px 12px 12px 12px',
-        border:
-          msg.source === 'response'
-            ? '1px solid rgba(16, 185, 129, 0.45)'
-            : '1px solid var(--ui-stroke-secondary)',
-        backgroundColor: 'var(--ui-bg-secondary)',
-        padding: '10px 12px',
-        minWidth: 0,
-        flex: 1
-      }
+    : isTool
+      ? {
+          borderRadius: '12px 3px 12px 12px',
+          border: '1px solid rgba(16, 185, 129, 0.38)',
+          backgroundColor: 'rgba(16, 185, 129, 0.07)',
+          padding: '10px 12px',
+          minWidth: 0
+        }
+      : {
+          borderRadius: '3px 12px 12px 12px',
+          border:
+            msg.source === 'response'
+              ? '1px solid rgba(16, 185, 129, 0.45)'
+              : '1px solid var(--ui-stroke-secondary)',
+          backgroundColor: 'var(--ui-bg-secondary)',
+          padding: '10px 12px',
+          minWidth: 0
+        }
 
   return (
     <div
       style={{
         display: 'flex',
         width: '100%',
-        justifyContent: isUser ? 'flex-end' : 'flex-start'
+        justifyContent: isRightAligned ? 'flex-end' : 'flex-start'
       }}
     >
       <div
         style={{
           display: 'flex',
-          flexDirection: isUser ? 'row-reverse' : 'row',
+          flexDirection: isRightAligned ? 'row-reverse' : 'row',
           alignItems: 'flex-start',
           gap: 8,
-          maxWidth: isUser ? '88%' : '96%',
-          width: msg.toolCalls && msg.toolCalls.length > 0 ? '96%' : undefined
+          maxWidth: isRightAligned ? '86%' : '90%'
         }}
       >
         <RoleAvatar role={msg.role} />
@@ -512,18 +499,34 @@ function ChatMessageRow({ msg }: { msg: NormalizedMessage }) {
               marginBottom: 6
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
               <span
                 style={{
                   fontSize: 10.5,
                   fontWeight: 700,
                   letterSpacing: '0.07em',
                   textTransform: 'uppercase',
-                  color: 'var(--ui-text-tertiary)'
+                  color: isTool ? '#10b981' : 'var(--ui-text-tertiary)'
                 }}
               >
                 {msg.role}
               </span>
+              {isTool && msg.toolName && (
+                <Badge variant="outline" size="xs">
+                  {msg.toolName}
+                </Badge>
+              )}
+              {isTool && msg.toolCallId && (
+                <span
+                  style={{
+                    fontFamily: MONO_FONT,
+                    fontSize: 10,
+                    color: 'var(--ui-text-tertiary)'
+                  }}
+                >
+                  {msg.toolCallId}
+                </span>
+              )}
               {msg.source === 'response' && (
                 <Badge variant="success" size="xs">
                   response
@@ -545,7 +548,19 @@ function ChatMessageRow({ msg }: { msg: NormalizedMessage }) {
               <ThinkingBlock thinking={msg.thinking} defaultOpen={msg.source === 'response'} />
             )}
 
-            {msg.text && <CollapsibleText text={msg.text} />}
+            {isTool ? (
+              <div
+                className="lli-scroll"
+                style={{
+                  maxHeight: 360,
+                  overflowY: 'auto'
+                }}
+              >
+                <CollapsibleText text={msg.text || '(empty output)'} mono limit={1400} />
+              </div>
+            ) : (
+              msg.text && <CollapsibleText text={msg.text} />
+            )}
 
             {msg.toolCalls && msg.toolCalls.length > 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
