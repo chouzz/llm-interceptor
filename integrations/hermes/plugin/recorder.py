@@ -660,6 +660,11 @@ class Recorder:
                 cutoff = time.time() - retention_days * 86400.0
                 cur = conn.execute("DELETE FROM requests WHERE recorded_at < ?", (cutoff,))
                 deleted += max(0, cur.rowcount)
+            if deleted > 0:
+                conn.execute(
+                    "DELETE FROM session_titles WHERE NOT EXISTS "
+                    "(SELECT 1 FROM requests r WHERE r.session_id = session_titles.session_id)"
+                )
         return deleted
 
     def stats(self) -> dict[str, Any]:

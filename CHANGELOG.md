@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Hermes Desktop plugin session titles, search, text selection, and truncated preview recovery** - Enriched `/sessions` with Hermes session titles (falling back to the first captured user message), added title/ID search filtering in `SessionList`, enabled `user-select: text` across all inspection tabs so content can be dragged and copied, recovered partial JSON from Hermes `_truncated.preview` blobs into `System` / `Chat` / `Tools` / `Raw JSON`, and surfaced active `HERMES_PLUGIN_PAYLOAD_MAX_CHARS` in Diagnostics
 - **Hermes Desktop plugin Chat UI redesign** - Aligned the `Chat` tab with `lli` Web UI semantics adapted for Hermes Agent (`System Configuration` summary bar, `Context History` vs `Model Response` sections, expanded-by-default amber `Tool Call` blocks, emerald `Tool Output`/`Tool Result` cards with tool name badges, violet `Thinking` blocks, and one-click `CopyButton` controls on every message, thinking block, tool output, and individual tool call)
 
+### Performance
+
+- **Faster `/sessions` loading and scaling** - Replaced `list_sessions(limit=1000)` full-preview scan in `_read_hermes_session_titles` with O(N) primary-key `get_title(sid)` lookups, added `session_titles` SQLite title caching with TTL revalidation, added covering index `idx_req_session_summary` on `requests`, and eliminated the `useHealth` -> `useSessions`/`useRequests` startup waterfall in `InspectorPage`
+
 ## [2.10.0] - 2026-09-07
 
 ### Added

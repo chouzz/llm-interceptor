@@ -76,7 +76,7 @@ function formatTimeClock(epochSec) {
 
 // components/InspectorPage.tsx
 import { useEffect, useMemo as useMemo5, useState as useState5 } from "react";
-import { EmptyState as EmptyState7, GlyphSpinner, host, useQueryClient as useQueryClient2 } from "@hermes/plugin-sdk";
+import { EmptyState as EmptyState7, host, useQueryClient as useQueryClient2 } from "@hermes/plugin-sdk";
 
 // queries.ts
 import { useMutation, useQuery, useQueryClient } from "@hermes/plugin-sdk";
@@ -3189,8 +3189,8 @@ function InspectorPage() {
   const [extraRequests, setExtraRequests] = useState5([]);
   const [extraHasMore, setExtraHasMore] = useState5(null);
   const [loadingMore, setLoadingMore] = useState5(false);
-  const backendReady = Boolean(health?.ok);
-  const sessionsQuery = useSessions(backendReady);
+  const backendDisabled = !healthLoading && health !== void 0 && !health.ok;
+  const sessionsQuery = useSessions(!backendDisabled);
   const sessions = sessionsQuery.data?.sessions ?? [];
   useEffect(() => {
     if (!selectedSessionId && sessions.length > 0) {
@@ -3208,7 +3208,7 @@ function InspectorPage() {
     setExtraRequests([]);
     setExtraHasMore(null);
   }, [selectedSessionId, statusFilter]);
-  const requestsQuery = useRequests(selectedSessionId, filters, backendReady);
+  const requestsQuery = useRequests(selectedSessionId, filters, !backendDisabled);
   const clearMutation = useClearData();
   const mergedRequests = useMemo5(() => {
     const head = requestsQuery.data?.requests ?? [];
@@ -3227,22 +3227,7 @@ function InspectorPage() {
       setSelectedRequestId(mergedRequests[0].id);
     }
   }, [mergedRequests, selectedRequestId]);
-  if (healthLoading) {
-    return /* @__PURE__ */ jsx10(
-      "div",
-      {
-        style: {
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          width: "100%",
-          height: "100%"
-        },
-        children: /* @__PURE__ */ jsx10(GlyphSpinner, {})
-      }
-    );
-  }
-  if (!backendReady) {
+  if (backendDisabled || !healthLoading && !health?.ok && sessionsQuery.error != null) {
     return /* @__PURE__ */ jsx10(
       "div",
       {

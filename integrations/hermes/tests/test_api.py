@@ -430,3 +430,60 @@ def test_session_titles_from_hermes_store_and_truncated_fallback(
     assert by_id["sess-normal-user"] == "Explain Hermes hook architecture"
     assert by_id["sess-large-payload"] == "Title after 70k system prompt"
     assert by_id["sess-text-block-preview"] == "Explain this image block"
+
+
+def test_session_titles_cached_and_revalidated_after_ttl(
+    api_client: tuple[TestClient, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, db_path = api_client
+    _seed_row(
+        db_path,
+        api_request_id="c-1",
+        session_id="sess-cached",
+        request_json=json.dumps(
+            {"body": {"messages": [{"role": "user", "content": "Initial user"}]}}
+        ),
+        recorded_at=100.0,
+    )
+
+    now = 1_000.0
+    calls = 0
+    hermes_title: str | None = None
+
+    def fake_hermes_titles(target_ids: set[str]) -> dict[str, str]:
+        nonlocal calls
+        calls += 1
+        if hermes_title and "sess-cached" in target_ids:
+            return {"sess-cached": hermes_title}
+        return {}
+
+    monkeypatch.setattr(plugin_api, "_read_hermes_session_titles", fake_hermes_titles)
+    monkeypatch.setattr(plugin_api.time, "time", lambda: now)
+
+    r1 = client.get("/api/plugins/llm-interceptor/sessions")
+    assert r1.status_code == 200
+    assert r1.json()["sessions"][0]["title"] == "Initial user"
+    assert calls == 1
+
+    # Immediate poll hits SQLite session_titles cache without re-opening Hermes store
+    now += 5.0
+    r2 = client.get("/api/plugins/llm-interceptor/sessions")
+    assert r2.json()["sessions"][0]["title"] == "Initial user"
+    assert calls == 1
+
+    # Once fallback TTL expires and Hermes generates an AI title, it refreshes seamlessly
+    now += 25.0
+    hermes_title = "Generated Hermes Title"
+    r3 = client.get("/api/plugins/llm-interceptor/sessions")
+    assert r3.json()["sessions"][0]["title"] == "Generated Hermes Title"
+    assert calls == 2
+
+    # Deleting session data cleans up session_titles cache cleanly
+    del_resp = client.delete("/api/plugins/llm-interceptor/data?session_id=sess-cached")
+    assert del_resp.status_code == 200
+    conn = sqlite3.connect(db_path)
+    try:
+        remaining = conn.execute("SELECT COUNT(*) FROM session_titles").fetchone()[0]
+    finally:
+        conn.close()
+    assert remaining == 0

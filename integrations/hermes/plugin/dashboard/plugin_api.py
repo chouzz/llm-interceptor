@@ -262,12 +262,16 @@ def _extract_first_user_snippet(raw_request_json: str | None) -> str | None:
     return None
 
 
+_HERMES_TITLE_RECHECK_SEC = 120.0
+_FALLBACK_TITLE_RECHECK_SEC = 20.0
+_TOP_RECHECK_LIMIT = 30
+
+
 def _read_hermes_session_titles(target_ids: set[str]) -> dict[str, str]:
-    """Read session titles/previews from Hermes state.db via read-only persistence API."""
+    """Read session titles from Hermes state.db using O(N) indexed primary-key lookups."""
     if not target_ids:
         return {}
     try:
-        from persistence.conversation.sessions import SessionQuery, SessionWindow
         from persistence_assembly import open_persistence_reader, profile_scope
     except Exception:
         return {}
@@ -275,16 +279,8 @@ def _read_hermes_session_titles(target_ids: set[str]) -> dict[str, str]:
     titles: dict[str, str] = {}
     try:
         with open_persistence_reader(profile_scope().profile_dir) as store:
-            entries = store.sessions.list_sessions(
-                SessionQuery(include_children=True, project_compression_tips=False),
-                SessionWindow(limit=1000),
-            )
-            for entry in entries:
-                row = entry.session
-                sid = getattr(row, "session_id", None)
-                if sid not in target_ids:
-                    continue
-                raw_title = getattr(row, "title", None) or getattr(entry, "preview", None)
+            for sid in target_ids:
+                raw_title = store.sessions.get_title(sid)
                 title = _compact_title(str(raw_title) if raw_title else None)
                 if title:
                     titles[sid] = title
@@ -294,34 +290,108 @@ def _read_hermes_session_titles(target_ids: set[str]) -> dict[str, str]:
 
 
 def _resolve_session_titles(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, str]:
-    titles = _read_hermes_session_titles(set(session_ids))
-    missing = [sid for sid in session_ids if sid and sid not in titles]
-    if not missing:
-        return titles
+    if not session_ids:
+        return {}
 
+    now = time.time()
+    cached: dict[str, tuple[str | None, int, float]] = {}
     chunk_size = 200
-    for i in range(0, len(missing), chunk_size):
-        chunk = missing[i : i + chunk_size]
+    for i in range(0, len(session_ids), chunk_size):
+        chunk = session_ids[i : i + chunk_size]
         placeholders = ",".join("?" for _ in chunk)
         rows = conn.execute(
-            f"""
-            SELECT session_id, request_json
-            FROM requests
-            WHERE id IN (
-                SELECT MIN(id) FROM requests
-                WHERE session_id IN ({placeholders})
-                GROUP BY session_id
-            )
-            """,
+            f"SELECT session_id, title, is_hermes_title, updated_at "
+            f"FROM session_titles WHERE session_id IN ({placeholders})",
             chunk,
         ).fetchall()
         for row in rows:
-            sid = row["session_id"]
-            if sid in titles:
-                continue
-            snippet = _extract_first_user_snippet(row["request_json"])
-            if snippet:
-                titles[sid] = snippet
+            cached[str(row["session_id"])] = (
+                row["title"],
+                int(row["is_hermes_title"] or 0),
+                float(row["updated_at"] or 0.0),
+            )
+
+    hermes_check_ids: set[str] = set()
+    for idx, sid in enumerate(session_ids):
+        if not sid:
+            continue
+        entry = cached.get(sid)
+        if entry is None:
+            hermes_check_ids.add(sid)
+            continue
+        _, is_hermes, updated_at = entry
+        age = now - updated_at
+        if is_hermes == 0 and age >= _FALLBACK_TITLE_RECHECK_SEC:
+            hermes_check_ids.add(sid)
+        elif is_hermes == 1 and idx < _TOP_RECHECK_LIMIT and age >= _HERMES_TITLE_RECHECK_SEC:
+            hermes_check_ids.add(sid)
+
+    titles: dict[str, str] = {}
+    for sid, (title, _, _) in cached.items():
+        if title:
+            titles[sid] = title
+
+    to_persist: list[tuple[str, str | None, int, float]] = []
+    if hermes_check_ids:
+        hermes_titles = _read_hermes_session_titles(hermes_check_ids)
+        for sid, htitle in hermes_titles.items():
+            titles[sid] = htitle
+            to_persist.append((sid, htitle, 1, now))
+        for sid in hermes_check_ids - set(hermes_titles):
+            if sid in cached:
+                old_title, _, _ = cached[sid]
+                if old_title is not None:
+                    # Preserve existing fallback snippet while refreshing its check timestamp
+                    to_persist.append((sid, old_title, 0, now))
+
+    need_snippet = [
+        sid
+        for sid in session_ids
+        if sid and sid not in titles and (sid not in cached or sid in hermes_check_ids)
+    ]
+    if need_snippet:
+        found_sids: set[str] = set()
+        for i in range(0, len(need_snippet), chunk_size):
+            chunk = need_snippet[i : i + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                SELECT session_id, request_json
+                FROM requests
+                WHERE id IN (
+                    SELECT MIN(id) FROM requests
+                    WHERE session_id IN ({placeholders})
+                    GROUP BY session_id
+                )
+                """,
+                chunk,
+            ).fetchall()
+            for row in rows:
+                sid = str(row["session_id"])
+                found_sids.add(sid)
+                snippet = _extract_first_user_snippet(row["request_json"])
+                if snippet:
+                    titles[sid] = snippet
+                to_persist.append((sid, snippet, 0, now))
+        for sid in need_snippet:
+            if sid not in found_sids:
+                to_persist.append((sid, None, 0, now))
+
+    if to_persist:
+        try:
+            with conn:
+                conn.executemany(
+                    "INSERT INTO session_titles (session_id, title, is_hermes_title, updated_at) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(session_id) DO UPDATE SET "
+                    "title = excluded.title, "
+                    "is_hermes_title = excluded.is_hermes_title, "
+                    "updated_at = excluded.updated_at",
+                    to_persist,
+                )
+        except sqlite3.OperationalError:
+            logger.debug("failed to persist session_titles cache", exc_info=True)
+
     return titles
 
 
@@ -486,11 +556,12 @@ def delete_data(session_id: str | None = Query(default=None)) -> dict[str, int]:
     try:
         with conn:
             if session_id and session_id.strip():
-                cur = conn.execute(
-                    "DELETE FROM requests WHERE session_id = ?", (session_id.strip(),)
-                )
+                sid = session_id.strip()
+                cur = conn.execute("DELETE FROM requests WHERE session_id = ?", (sid,))
+                conn.execute("DELETE FROM session_titles WHERE session_id = ?", (sid,))
             else:
                 cur = conn.execute("DELETE FROM requests")
+                conn.execute("DELETE FROM session_titles")
             deleted = max(0, int(cur.rowcount or 0))
     finally:
         conn.close()

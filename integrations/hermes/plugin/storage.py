@@ -112,8 +112,18 @@ CREATE TABLE IF NOT EXISTS requests (
   recorded_at               REAL NOT NULL,
   UNIQUE(api_request_id, retry_count)
 );
-CREATE INDEX IF NOT EXISTS idx_req_session  ON requests(session_id, id DESC);
-CREATE INDEX IF NOT EXISTS idx_req_recorded ON requests(recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_req_session         ON requests(session_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_req_recorded        ON requests(recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_req_session_summary ON requests(
+  session_id, recorded_at, platform, model, status, input_tokens, output_tokens
+);
+
+CREATE TABLE IF NOT EXISTS session_titles (
+  session_id      TEXT PRIMARY KEY,
+  title           TEXT,
+  is_hermes_title INTEGER NOT NULL DEFAULT 0,
+  updated_at      REAL NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS recorder_meta (
   key   TEXT PRIMARY KEY,

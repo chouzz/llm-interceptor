@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { EmptyState, GlyphSpinner, host, useQueryClient } from '@hermes/plugin-sdk'
+import { EmptyState, host, useQueryClient } from '@hermes/plugin-sdk'
 
 import { fetchRequests, getContext, type RequestRow } from '../api'
 import { invalidateInspectorQueries, useClearData, useHealth, useRequests, useSessions } from '../queries'
@@ -40,8 +40,8 @@ export function InspectorPage() {
   const [extraHasMore, setExtraHasMore] = useState<boolean | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
 
-  const backendReady = Boolean(health?.ok)
-  const sessionsQuery = useSessions(backendReady)
+  const backendDisabled = !healthLoading && health !== undefined && !health.ok
+  const sessionsQuery = useSessions(!backendDisabled)
   const sessions = sessionsQuery.data?.sessions ?? []
 
   useEffect(() => {
@@ -63,7 +63,7 @@ export function InspectorPage() {
     setExtraHasMore(null)
   }, [selectedSessionId, statusFilter])
 
-  const requestsQuery = useRequests(selectedSessionId, filters, backendReady)
+  const requestsQuery = useRequests(selectedSessionId, filters, !backendDisabled)
   const clearMutation = useClearData()
 
   const mergedRequests = useMemo(() => {
@@ -88,23 +88,7 @@ export function InspectorPage() {
     }
   }, [mergedRequests, selectedRequestId])
 
-  if (healthLoading) {
-    return (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: '100%',
-          height: '100%'
-        }}
-      >
-        <GlyphSpinner />
-      </div>
-    )
-  }
-
-  if (!backendReady) {
+  if (backendDisabled || (!healthLoading && !health?.ok && sessionsQuery.error != null)) {
     return (
       <div
         style={{
