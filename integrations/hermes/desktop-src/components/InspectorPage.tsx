@@ -292,6 +292,43 @@ export function InspectorPage() {
     rememberRequestForSession
   ])
 
+  const effectiveWidths = useMemo(() => {
+    if (containerWidth <= 0) {
+      return { sessions: sessionsWidth, requests: requestsWidth }
+    }
+    const sFixed = sessionsCollapsed ? COLLAPSED_PANE_WIDTH : 0
+    const rFixed = requestsCollapsed ? COLLAPSED_PANE_WIDTH : 0
+    const budget = Math.max(0, containerWidth - MIN_DETAIL_WIDTH - sFixed - rFixed)
+    if (!sessionsCollapsed && !requestsCollapsed) {
+      const total = sessionsWidth + requestsWidth
+      if (total <= budget || total === 0) {
+        return { sessions: sessionsWidth, requests: requestsWidth }
+      }
+      const sTarget = Math.max(
+        Math.min(MIN_SESSIONS_WIDTH, budget),
+        Math.round((budget * sessionsWidth) / total)
+      )
+      const rTarget = Math.max(0, budget - sTarget)
+      return {
+        sessions: Math.max(120, Math.min(sessionsWidth, sTarget)),
+        requests: Math.max(140, Math.min(requestsWidth, rTarget))
+      }
+    }
+    if (!sessionsCollapsed) {
+      return {
+        sessions: Math.min(sessionsWidth, Math.max(MIN_SESSIONS_WIDTH, budget)),
+        requests: requestsWidth
+      }
+    }
+    if (!requestsCollapsed) {
+      return {
+        sessions: sessionsWidth,
+        requests: Math.min(requestsWidth, Math.max(MIN_REQUESTS_WIDTH, budget))
+      }
+    }
+    return { sessions: sessionsWidth, requests: requestsWidth }
+  }, [containerWidth, sessionsCollapsed, requestsCollapsed, sessionsWidth, requestsWidth])
+
   if (backendUnavailable) {
     return (
       <div
@@ -404,42 +441,19 @@ export function InspectorPage() {
     return { min: MIN_REQUESTS_WIDTH, max: Math.min(MAX_REQUESTS_WIDTH, available) }
   }
 
-  const effectiveWidths = useMemo(() => {
-    if (containerWidth <= 0) {
-      return { sessions: sessionsWidth, requests: requestsWidth }
+  const reconcileOtherPane = (activePane: 'sessions' | 'requests') => {
+    if (activePane === 'sessions' && !requestsCollapsed && effectiveWidths.requests !== requestsWidth) {
+      setRequestsWidth(effectiveWidths.requests)
+      persistPaneWidth('requestsPaneWidth', effectiveWidths.requests)
+    } else if (
+      activePane === 'requests' &&
+      !sessionsCollapsed &&
+      effectiveWidths.sessions !== sessionsWidth
+    ) {
+      setSessionsWidth(effectiveWidths.sessions)
+      persistPaneWidth('sessionsPaneWidth', effectiveWidths.sessions)
     }
-    const sFixed = sessionsCollapsed ? COLLAPSED_PANE_WIDTH : 0
-    const rFixed = requestsCollapsed ? COLLAPSED_PANE_WIDTH : 0
-    const budget = Math.max(0, containerWidth - MIN_DETAIL_WIDTH - sFixed - rFixed)
-    if (!sessionsCollapsed && !requestsCollapsed) {
-      const total = sessionsWidth + requestsWidth
-      if (total <= budget || total === 0) {
-        return { sessions: sessionsWidth, requests: requestsWidth }
-      }
-      const sTarget = Math.max(
-        Math.min(MIN_SESSIONS_WIDTH, budget),
-        Math.round((budget * sessionsWidth) / total)
-      )
-      const rTarget = Math.max(0, budget - sTarget)
-      return {
-        sessions: Math.max(120, Math.min(sessionsWidth, sTarget)),
-        requests: Math.max(140, Math.min(requestsWidth, rTarget))
-      }
-    }
-    if (!sessionsCollapsed) {
-      return {
-        sessions: Math.min(sessionsWidth, Math.max(MIN_SESSIONS_WIDTH, budget)),
-        requests: requestsWidth
-      }
-    }
-    if (!requestsCollapsed) {
-      return {
-        sessions: sessionsWidth,
-        requests: Math.min(requestsWidth, Math.max(MIN_REQUESTS_WIDTH, budget))
-      }
-    }
-    return { sessions: sessionsWidth, requests: requestsWidth }
-  }, [containerWidth, sessionsCollapsed, requestsCollapsed, sessionsWidth, requestsWidth])
+  }
 
   const startPaneDrag = (pane: 'sessions' | 'requests') => (e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault()
@@ -447,11 +461,24 @@ export function InspectorPage() {
 
     const startX = e.clientX
     const startWidth = pane === 'sessions' ? effectiveWidths.sessions : effectiveWidths.requests
+    const otherCollapsed = pane === 'sessions' ? requestsCollapsed : sessionsCollapsed
+    const otherDisplayed =
+      pane === 'sessions' ? effectiveWidths.requests : effectiveWidths.sessions
+    const otherStored = pane === 'sessions' ? requestsWidth : sessionsWidth
     const bounds =
       pane === 'sessions'
         ? getSessionsBounds(effectiveWidths.requests)
         : getRequestsBounds(effectiveWidths.sessions)
     let latestWidth = startWidth
+    let reconciledOther: number | null = null
+    if (!otherCollapsed && otherDisplayed !== otherStored) {
+      reconciledOther = otherDisplayed
+      if (pane === 'sessions') {
+        setRequestsWidth(otherDisplayed)
+      } else {
+        setSessionsWidth(otherDisplayed)
+      }
+    }
     const prevCursor = document.body.style.cursor
     const prevUserSelect = document.body.style.userSelect
 
@@ -483,6 +510,12 @@ export function InspectorPage() {
       cleanup()
       setDraggingPane(null)
       persistPaneWidth(pane === 'sessions' ? 'sessionsPaneWidth' : 'requestsPaneWidth', latestWidth)
+      if (reconciledOther !== null) {
+        persistPaneWidth(
+          pane === 'sessions' ? 'requestsPaneWidth' : 'sessionsPaneWidth',
+          reconciledOther
+        )
+      }
     }
 
     dragCleanupRef.current = cleanup
@@ -496,24 +529,28 @@ export function InspectorPage() {
   const requestsBounds = getRequestsBounds(effectiveWidths.sessions)
 
   const stepSessionsWidth = (delta: number) => {
+    reconcileOtherPane('sessions')
     const next = Math.max(sessionsBounds.min, Math.min(sessionsBounds.max, effectiveWidths.sessions + delta))
     setSessionsWidth(next)
     persistPaneWidth('sessionsPaneWidth', next)
   }
 
   const stepRequestsWidth = (delta: number) => {
+    reconcileOtherPane('requests')
     const next = Math.max(requestsBounds.min, Math.min(requestsBounds.max, effectiveWidths.requests + delta))
     setRequestsWidth(next)
     persistPaneWidth('requestsPaneWidth', next)
   }
 
   const resetSessionsWidth = () => {
+    reconcileOtherPane('sessions')
     const next = Math.max(sessionsBounds.min, Math.min(sessionsBounds.max, DEFAULT_SESSIONS_WIDTH))
     setSessionsWidth(next)
     persistPaneWidth('sessionsPaneWidth', next)
   }
 
   const resetRequestsWidth = () => {
+    reconcileOtherPane('requests')
     const next = Math.max(requestsBounds.min, Math.min(requestsBounds.max, DEFAULT_REQUESTS_WIDTH))
     setRequestsWidth(next)
     persistPaneWidth('requestsPaneWidth', next)
