@@ -115,6 +115,7 @@ test('preserves toolName on tool messages, merges Responses output tool calls, a
   }
   const resp = {
     output: [
+      { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Inspecting workspace layout' }] },
       { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Checking package' }] },
       { type: 'function_call', call_id: 'call_2', name: 'read_file', arguments: '{"path":"README.md"}' }
     ]
@@ -136,8 +137,27 @@ test('preserves toolName on tool messages, merges Responses output tool calls, a
 
   const responseMsg = conv.messages[3]
   assert.equal(responseMsg.source, 'response')
+  assert.equal(responseMsg.thinking, 'Inspecting workspace layout')
   assert.equal(responseMsg.text, 'Checking package')
   assert.equal(responseMsg.toolCalls?.[0].name, 'read_file')
   assert.match(formatMessageForCopy(responseMsg), /Checking package/)
   assert.match(formatMessageForCopy(responseMsg), /\[Tool Call: read_file \(call_2\)\]/)
+})
+
+test('marks responseTruncated and responsePreviewRecovered when response preview is partial', () => {
+  const req = { body: { messages: [{ role: 'user', content: 'Summarize' }] } }
+  const resp = {
+    _truncated: true,
+    original_type: 'dict',
+    preview: '{"model": "m1", "assistant_message": {"role": "assistant", "content": "Partial reply cut mid-way'
+  }
+
+  const conv = normalizeConversation(req, resp)
+  assert.equal(conv.truncated, true)
+  assert.equal(conv.messagesTruncated, false)
+  assert.equal(conv.responseTruncated, true)
+  assert.equal(conv.responsePreviewRecovered, true)
+  assert.equal(conv.messages.length, 2)
+  assert.equal(conv.messages[1].source, 'response')
+  assert.match(conv.messages[1].text, /Partial reply cut mid-way/)
 })

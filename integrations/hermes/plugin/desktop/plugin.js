@@ -752,6 +752,29 @@ function normalizeWireMessage(raw, source) {
       source
     };
   }
+  if (itemType === "reasoning") {
+    const summaryParts = [];
+    if (Array.isArray(raw.summary)) {
+      for (const entry of raw.summary) {
+        if (typeof entry === "string" && entry.trim()) {
+          summaryParts.push(entry.trim());
+        } else if (isRecord(entry) && typeof entry.text === "string" && entry.text.trim()) {
+          summaryParts.push(entry.text.trim());
+        }
+      }
+    } else if (typeof raw.summary === "string" && raw.summary.trim()) {
+      summaryParts.push(raw.summary.trim());
+    }
+    const contentBlocks = parseContentBlocks(raw.content);
+    const thinking2 = summaryParts.join("\n\n").trim() || contentBlocks.thinking || contentBlocks.text || (typeof raw.text === "string" ? raw.text.trim() : "");
+    if (!thinking2) return null;
+    return {
+      role: "assistant",
+      text: "",
+      thinking: thinking2,
+      source
+    };
+  }
   const rawRole = typeof raw.role === "string" ? raw.role : itemType === "message" ? "assistant" : "";
   if (!rawRole) return null;
   const role = rawRole === "system" || rawRole === "developer" || rawRole === "user" || rawRole === "assistant" || rawRole === "tool" ? rawRole : "assistant";
@@ -805,29 +828,60 @@ ${tr.content}`;
   }
   return sections.join("\n\n");
 }
-function extractResponseMessage(responseJson) {
-  if (!isRecord(responseJson)) return null;
-  if (isRecord(responseJson._hermes_observer_assistant)) {
-    return normalizeWireMessage(
-      { role: "assistant", ...responseJson._hermes_observer_assistant },
-      "response"
-    );
+function extractResponseInfo(responseJson) {
+  if (!isRecord(responseJson)) {
+    return { message: null, responseTruncated: false, responsePreviewRecovered: false };
   }
-  if (responseJson._truncated === true && typeof responseJson.preview === "string") {
-    const recovered = recoverTruncatedJson(responseJson.preview);
-    if (isRecord(recovered)) {
-      return extractResponseMessage(recovered);
+  if (isRecord(responseJson._hermes_observer_assistant)) {
+    return {
+      message: normalizeWireMessage(
+        { role: "assistant", ...responseJson._hermes_observer_assistant },
+        "response"
+      ),
+      responseTruncated: false,
+      responsePreviewRecovered: false
+    };
+  }
+  if (responseJson._truncated === true) {
+    if (typeof responseJson.preview === "string") {
+      const recovered = recoverTruncatedJson(responseJson.preview);
+      if (isRecord(recovered)) {
+        const inner = extractResponseInfo(recovered);
+        return {
+          message: inner.message,
+          responseTruncated: true,
+          responsePreviewRecovered: inner.message !== null
+        };
+      }
     }
+    return { message: null, responseTruncated: true, responsePreviewRecovered: false };
   }
   if (isRecord(responseJson.assistant_message)) {
-    return normalizeWireMessage({ role: "assistant", ...responseJson.assistant_message }, "response");
+    return {
+      message: normalizeWireMessage(
+        { role: "assistant", ...responseJson.assistant_message },
+        "response"
+      ),
+      responseTruncated: false,
+      responsePreviewRecovered: false
+    };
   }
   if (Array.isArray(responseJson.choices) && isRecord(responseJson.choices[0])) {
     const msg = responseJson.choices[0].message;
-    if (isRecord(msg)) return normalizeWireMessage(msg, "response");
+    if (isRecord(msg)) {
+      return {
+        message: normalizeWireMessage(msg, "response"),
+        responseTruncated: false,
+        responsePreviewRecovered: false
+      };
+    }
   }
   if (Array.isArray(responseJson.content)) {
-    return normalizeWireMessage({ role: "assistant", content: responseJson.content }, "response");
+    return {
+      message: normalizeWireMessage({ role: "assistant", content: responseJson.content }, "response"),
+      responseTruncated: false,
+      responsePreviewRecovered: false
+    };
   }
   if (Array.isArray(responseJson.output)) {
     const texts = [];
@@ -844,15 +898,19 @@ function extractResponseMessage(responseJson) {
     }
     if (recognized) {
       return {
-        role: "assistant",
-        text: texts.join("\n").trim(),
-        thinking: thinkingParts.join("\n\n").trim() || void 0,
-        toolCalls: toolCalls.length > 0 ? toolCalls : void 0,
-        source: "response"
+        message: {
+          role: "assistant",
+          text: texts.join("\n").trim(),
+          thinking: thinkingParts.join("\n\n").trim() || void 0,
+          toolCalls: toolCalls.length > 0 ? toolCalls : void 0,
+          source: "response"
+        },
+        responseTruncated: false,
+        responsePreviewRecovered: false
       };
     }
   }
-  return null;
+  return { message: null, responseTruncated: false, responsePreviewRecovered: false };
 }
 function extractTools(rawTools) {
   if (!Array.isArray(rawTools)) return [];
@@ -887,17 +945,19 @@ function normalizeConversation(requestJson, responseJson) {
     }
   }
   const observerMessages = observer && Array.isArray(observer.messages) ? observer.messages : null;
+  const respInfo = extractResponseInfo(responseJson);
   if (!body && !observerSystem && !observerMessages) {
-    const respMsg2 = extractResponseMessage(responseJson);
     return {
-      recognized: Boolean(respMsg2),
-      truncated,
-      previewRecovered,
+      recognized: Boolean(respInfo.message),
+      truncated: truncated || respInfo.responseTruncated,
+      previewRecovered: previewRecovered || respInfo.responsePreviewRecovered,
       systemTruncated: truncated,
       messagesTruncated: truncated,
+      responseTruncated: respInfo.responseTruncated,
+      responsePreviewRecovered: respInfo.responsePreviewRecovered,
       toolsTruncated: truncated,
       systemPrompt: null,
-      messages: respMsg2 ? [respMsg2] : [],
+      messages: respInfo.message ? [respInfo.message] : [],
       tools: [],
       toolCount: 0
     };
@@ -927,18 +987,19 @@ function normalizeConversation(requestJson, responseJson) {
       normalized.push(msg);
     }
   }
-  const respMsg = extractResponseMessage(responseJson);
-  if (respMsg) {
+  if (respInfo.message) {
     recognized = true;
-    normalized.push(respMsg);
+    normalized.push(respInfo.message);
   }
   const tools = body ? extractTools(body.tools) : [];
   return {
     recognized,
-    truncated,
-    previewRecovered,
+    truncated: truncated || respInfo.responseTruncated,
+    previewRecovered: previewRecovered || respInfo.responsePreviewRecovered,
     systemTruncated: Boolean(truncated && !observerSystem),
     messagesTruncated: Boolean(truncated && !observerMessages),
+    responseTruncated: respInfo.responseTruncated,
+    responsePreviewRecovered: respInfo.responsePreviewRecovered,
     toolsTruncated: truncated,
     systemPrompt,
     messages: normalized,
@@ -1713,12 +1774,26 @@ function MessageView({
       /* @__PURE__ */ jsx3(SectionDivider, { label: `Context History (${contextMessages.length})` }),
       /* @__PURE__ */ jsx3("div", { style: { display: "flex", flexDirection: "column", gap: 10 }, children: contextMessages.map((msg, idx) => /* @__PURE__ */ jsx3(ChatMessageRow, { msg }, `ctx-${idx}`)) })
     ] }),
-    (responseMessages.length > 0 || hasErrorPayload) && /* @__PURE__ */ jsxs3(Fragment, { children: [
+    (responseMessages.length > 0 || hasErrorPayload || conversation.responseTruncated) && /* @__PURE__ */ jsxs3(Fragment, { children: [
       /* @__PURE__ */ jsx3(
         SectionDivider,
         {
           label: hasErrorPayload && responseMessages.length === 0 ? "Request Error" : "Model Response",
           accentColor: hasErrorPayload && responseMessages.length === 0 ? "#ef4444" : "#10b981"
+        }
+      ),
+      conversation.responseTruncated && /* @__PURE__ */ jsx3(
+        "div",
+        {
+          style: {
+            borderRadius: 6,
+            border: "1px solid rgba(245, 158, 11, 0.45)",
+            backgroundColor: "rgba(245, 158, 11, 0.1)",
+            padding: "8px 10px",
+            fontSize: 12,
+            color: "var(--ui-text-primary)"
+          },
+          children: conversation.responsePreviewRecovered ? "Recovered partial response from Hermes truncated preview (incomplete answer; strings capped at HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Check Raw JSON or set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 for complete responses." : "Response payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Check Raw JSON tab for details."
         }
       ),
       responseMessages.map((msg, idx) => /* @__PURE__ */ jsx3(ChatMessageRow, { msg }, `resp-${idx}`)),

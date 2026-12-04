@@ -645,12 +645,28 @@ export function MessageView({
         </>
       )}
 
-      {(responseMessages.length > 0 || hasErrorPayload) && (
+      {(responseMessages.length > 0 || hasErrorPayload || conversation.responseTruncated) && (
         <>
           <SectionDivider
             label={hasErrorPayload && responseMessages.length === 0 ? 'Request Error' : 'Model Response'}
             accentColor={hasErrorPayload && responseMessages.length === 0 ? '#ef4444' : '#10b981'}
           />
+          {conversation.responseTruncated && (
+            <div
+              style={{
+                borderRadius: 6,
+                border: '1px solid rgba(245, 158, 11, 0.45)',
+                backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                padding: '8px 10px',
+                fontSize: 12,
+                color: 'var(--ui-text-primary)'
+              }}
+            >
+              {conversation.responsePreviewRecovered
+                ? 'Recovered partial response from Hermes truncated preview (incomplete answer; strings capped at HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Check Raw JSON or set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 for complete responses.'
+                : 'Response payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Check Raw JSON tab for details.'}
+            </div>
+          )}
           {responseMessages.map((msg, idx) => (
             <ChatMessageRow key={`resp-${idx}`} msg={msg} />
           ))}

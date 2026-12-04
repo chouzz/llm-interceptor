@@ -33,6 +33,8 @@ export interface NormalizedConversation {
   previewRecovered: boolean
   systemTruncated: boolean
   messagesTruncated: boolean
+  responseTruncated: boolean
+  responsePreviewRecovered: boolean
   toolsTruncated: boolean
   systemPrompt: string | null
   messages: NormalizedMessage[]
@@ -392,6 +394,33 @@ function normalizeWireMessage(raw: unknown, source: 'request' | 'response'): Nor
       source
     }
   }
+  if (itemType === 'reasoning') {
+    const summaryParts: string[] = []
+    if (Array.isArray(raw.summary)) {
+      for (const entry of raw.summary) {
+        if (typeof entry === 'string' && entry.trim()) {
+          summaryParts.push(entry.trim())
+        } else if (isRecord(entry) && typeof entry.text === 'string' && entry.text.trim()) {
+          summaryParts.push(entry.text.trim())
+        }
+      }
+    } else if (typeof raw.summary === 'string' && raw.summary.trim()) {
+      summaryParts.push(raw.summary.trim())
+    }
+    const contentBlocks = parseContentBlocks(raw.content)
+    const thinking =
+      summaryParts.join('\n\n').trim() ||
+      contentBlocks.thinking ||
+      contentBlocks.text ||
+      (typeof raw.text === 'string' ? raw.text.trim() : '')
+    if (!thinking) return null
+    return {
+      role: 'assistant',
+      text: '',
+      thinking,
+      source
+    }
+  }
 
   const rawRole = typeof raw.role === 'string' ? raw.role : itemType === 'message' ? 'assistant' : ''
   if (!rawRole) return null
@@ -463,29 +492,64 @@ export function formatMessageForCopy(msg: NormalizedMessage): string {
   return sections.join('\n\n')
 }
 
-function extractResponseMessage(responseJson: unknown): NormalizedMessage | null {
-  if (!isRecord(responseJson)) return null
-  if (isRecord(responseJson._hermes_observer_assistant)) {
-    return normalizeWireMessage(
-      { role: 'assistant', ...responseJson._hermes_observer_assistant },
-      'response'
-    )
+function extractResponseInfo(responseJson: unknown): {
+  message: NormalizedMessage | null
+  responseTruncated: boolean
+  responsePreviewRecovered: boolean
+} {
+  if (!isRecord(responseJson)) {
+    return { message: null, responseTruncated: false, responsePreviewRecovered: false }
   }
-  if (responseJson._truncated === true && typeof responseJson.preview === 'string') {
-    const recovered = recoverTruncatedJson(responseJson.preview)
-    if (isRecord(recovered)) {
-      return extractResponseMessage(recovered)
+  if (isRecord(responseJson._hermes_observer_assistant)) {
+    return {
+      message: normalizeWireMessage(
+        { role: 'assistant', ...responseJson._hermes_observer_assistant },
+        'response'
+      ),
+      responseTruncated: false,
+      responsePreviewRecovered: false
     }
   }
+  if (responseJson._truncated === true) {
+    if (typeof responseJson.preview === 'string') {
+      const recovered = recoverTruncatedJson(responseJson.preview)
+      if (isRecord(recovered)) {
+        const inner = extractResponseInfo(recovered)
+        return {
+          message: inner.message,
+          responseTruncated: true,
+          responsePreviewRecovered: inner.message !== null
+        }
+      }
+    }
+    return { message: null, responseTruncated: true, responsePreviewRecovered: false }
+  }
   if (isRecord(responseJson.assistant_message)) {
-    return normalizeWireMessage({ role: 'assistant', ...responseJson.assistant_message }, 'response')
+    return {
+      message: normalizeWireMessage(
+        { role: 'assistant', ...responseJson.assistant_message },
+        'response'
+      ),
+      responseTruncated: false,
+      responsePreviewRecovered: false
+    }
   }
   if (Array.isArray(responseJson.choices) && isRecord(responseJson.choices[0])) {
     const msg = responseJson.choices[0].message
-    if (isRecord(msg)) return normalizeWireMessage(msg, 'response')
+    if (isRecord(msg)) {
+      return {
+        message: normalizeWireMessage(msg, 'response'),
+        responseTruncated: false,
+        responsePreviewRecovered: false
+      }
+    }
   }
   if (Array.isArray(responseJson.content)) {
-    return normalizeWireMessage({ role: 'assistant', content: responseJson.content }, 'response')
+    return {
+      message: normalizeWireMessage({ role: 'assistant', content: responseJson.content }, 'response'),
+      responseTruncated: false,
+      responsePreviewRecovered: false
+    }
   }
   if (Array.isArray(responseJson.output)) {
     const texts: string[] = []
@@ -502,15 +566,19 @@ function extractResponseMessage(responseJson: unknown): NormalizedMessage | null
     }
     if (recognized) {
       return {
-        role: 'assistant',
-        text: texts.join('\n').trim(),
-        thinking: thinkingParts.join('\n\n').trim() || undefined,
-        toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
-        source: 'response'
+        message: {
+          role: 'assistant',
+          text: texts.join('\n').trim(),
+          thinking: thinkingParts.join('\n\n').trim() || undefined,
+          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+          source: 'response'
+        },
+        responseTruncated: false,
+        responsePreviewRecovered: false
       }
     }
   }
-  return null
+  return { message: null, responseTruncated: false, responsePreviewRecovered: false }
 }
 
 function extractTools(rawTools: unknown): NormalizedTool[] {
@@ -555,17 +623,20 @@ export function normalizeConversation(
   }
   const observerMessages = observer && Array.isArray(observer.messages) ? observer.messages : null
 
+  const respInfo = extractResponseInfo(responseJson)
+
   if (!body && !observerSystem && !observerMessages) {
-    const respMsg = extractResponseMessage(responseJson)
     return {
-      recognized: Boolean(respMsg),
-      truncated,
-      previewRecovered,
+      recognized: Boolean(respInfo.message),
+      truncated: truncated || respInfo.responseTruncated,
+      previewRecovered: previewRecovered || respInfo.responsePreviewRecovered,
       systemTruncated: truncated,
       messagesTruncated: truncated,
+      responseTruncated: respInfo.responseTruncated,
+      responsePreviewRecovered: respInfo.responsePreviewRecovered,
       toolsTruncated: truncated,
       systemPrompt: null,
-      messages: respMsg ? [respMsg] : [],
+      messages: respInfo.message ? [respInfo.message] : [],
       tools: [],
       toolCount: 0
     }
@@ -610,20 +681,21 @@ export function normalizeConversation(
     }
   }
 
-  const respMsg = extractResponseMessage(responseJson)
-  if (respMsg) {
+  if (respInfo.message) {
     recognized = true
-    normalized.push(respMsg)
+    normalized.push(respInfo.message)
   }
 
   const tools = body ? extractTools(body.tools) : []
 
   return {
     recognized,
-    truncated,
-    previewRecovered,
+    truncated: truncated || respInfo.responseTruncated,
+    previewRecovered: previewRecovered || respInfo.responsePreviewRecovered,
     systemTruncated: Boolean(truncated && !observerSystem),
     messagesTruncated: Boolean(truncated && !observerMessages),
+    responseTruncated: respInfo.responseTruncated,
+    responsePreviewRecovered: respInfo.responsePreviewRecovered,
     toolsTruncated: truncated,
     systemPrompt,
     messages: normalized,
