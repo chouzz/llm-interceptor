@@ -1,15 +1,17 @@
 import { useState, type CSSProperties } from 'react'
-import { Badge, Button, CopyButton, EmptyState } from '@hermes/plugin-sdk'
+import { Badge, Button, EmptyState } from '@hermes/plugin-sdk'
 
 import {
   formatMessageForCopy,
   formatToolCallArgs,
   formatToolCallForCopy,
+  formatToolOutput,
   type NormalizedConversation,
   type NormalizedMessage,
   type NormalizedToolCall,
   type NormalizedToolResult
 } from '../normalize'
+import { HoverCopyButton } from './HoverCopyButton'
 
 const COLLAPSE_THRESHOLD = 2000
 
@@ -98,6 +100,7 @@ function SystemBanner({ systemPrompt }: { systemPrompt: string }) {
 
   return (
     <div
+      className="lli-copy-scope"
       style={{
         borderRadius: 8,
         border: '1px solid rgba(239, 68, 68, 0.35)',
@@ -151,7 +154,7 @@ function SystemBanner({ systemPrompt }: { systemPrompt: string }) {
             ({systemPrompt.length.toLocaleString()} chars)
           </span>
         </button>
-        <CopyButton text={systemPrompt} label="Copy" showLabel appearance="inline" />
+        <HoverCopyButton text={systemPrompt} label="Copy system prompt" />
       </div>
       {expanded && (
         <div
@@ -176,6 +179,7 @@ function ToolCallCard({ tc }: { tc: NormalizedToolCall }) {
 
   return (
     <div
+      className="lli-copy-scope"
       style={{
         borderRadius: 6,
         border: '1px solid rgba(245, 158, 11, 0.4)',
@@ -237,7 +241,7 @@ function ToolCallCard({ tc }: { tc: NormalizedToolCall }) {
             </span>
           )}
         </button>
-        <CopyButton text={copyText} label="Copy" showLabel appearance="inline" />
+        <HoverCopyButton text={copyText} label="Copy tool call" />
       </div>
 
       {expanded && (
@@ -282,6 +286,7 @@ function ThinkingBlock({ thinking, defaultOpen }: { thinking: string; defaultOpe
   const [open, setOpen] = useState(defaultOpen)
   return (
     <div
+      className="lli-copy-scope"
       style={{
         borderLeft: '2.5px solid #8b5cf6',
         borderRadius: '0 6px 6px 0',
@@ -315,7 +320,7 @@ function ThinkingBlock({ thinking, defaultOpen }: { thinking: string; defaultOpe
         >
           {open ? '▾ Thinking' : `▸ Thinking (${thinking.length.toLocaleString()} chars)`}
         </button>
-        <CopyButton text={thinking} label="Copy" showLabel appearance="inline" />
+        <HoverCopyButton text={thinking} label="Copy thinking" />
       </div>
       {open && (
         <div
@@ -346,9 +351,11 @@ function ToolResultBlock({
 }) {
   const accent = isError ? '#ef4444' : '#10b981'
   const bg = isError ? 'rgba(239, 68, 68, 0.07)' : 'rgba(16, 185, 129, 0.07)'
+  const formattedContent = formatToolOutput(content)
 
   return (
     <div
+      className="lli-copy-scope"
       style={{
         borderLeft: `2.5px solid ${accent}`,
         borderRadius: '0 6px 6px 0',
@@ -389,7 +396,9 @@ function ToolResultBlock({
             </span>
           )}
         </div>
-        {content && <CopyButton text={content} label="Copy" showLabel appearance="inline" />}
+        {formattedContent && (
+          <HoverCopyButton text={formattedContent} label="Copy tool output" />
+        )}
       </div>
       <div
         className="lli-scroll"
@@ -398,7 +407,7 @@ function ToolResultBlock({
           overflowY: 'auto'
         }}
       >
-        <CollapsibleText text={content || '(empty output)'} mono limit={1400} />
+        <CollapsibleText text={formattedContent || '(empty output)'} mono limit={1400} />
       </div>
     </div>
   )
@@ -489,8 +498,9 @@ function ChatMessageRow({ msg }: { msg: NormalizedMessage }) {
         }}
       >
         <RoleAvatar role={msg.role} />
-        <div style={bubbleStyle}>
+        <div className="lli-copy-bubble" style={bubbleStyle}>
           <div
+            className="lli-copy-bubble-header"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -539,7 +549,10 @@ function ChatMessageRow({ msg }: { msg: NormalizedMessage }) {
               )}
             </div>
             {copyPayload && (
-              <CopyButton text={copyPayload} label="Copy" showLabel appearance="inline" />
+              <HoverCopyButton
+                text={copyPayload}
+                label={isTool ? 'Copy tool output' : 'Copy message'}
+              />
             )}
           </div>
 
@@ -556,7 +569,11 @@ function ChatMessageRow({ msg }: { msg: NormalizedMessage }) {
                   overflowY: 'auto'
                 }}
               >
-                <CollapsibleText text={msg.text || '(empty output)'} mono limit={1400} />
+                <CollapsibleText
+                  text={msg.text ? formatToolOutput(msg.text) : '(empty output)'}
+                  mono
+                  limit={1400}
+                />
               </div>
             ) : (
               msg.text && <CollapsibleText text={msg.text} />
@@ -687,6 +704,7 @@ export function MessageView({
           ))}
           {responseMessages.length === 0 && hasErrorPayload && (
             <div
+              className="lli-copy-scope"
               style={{
                 borderRadius: 8,
                 border: '1px solid rgba(239, 68, 68, 0.45)',
@@ -706,11 +724,9 @@ export function MessageView({
                   error
                 </Badge>
                 {errorJson != null && (
-                  <CopyButton
+                  <HoverCopyButton
                     text={JSON.stringify(errorJson, null, 2)}
-                    label="Copy"
-                    showLabel
-                    appearance="inline"
+                    label="Copy error JSON"
                   />
                 )}
               </div>

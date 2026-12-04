@@ -17,6 +17,7 @@ const mod = await import(
 const {
   formatMessageForCopy,
   formatToolCallForCopy,
+  formatToolOutput,
   normalizeConversation,
   recoverTruncatedJson
 } = mod
@@ -160,4 +161,34 @@ test('marks responseTruncated and responsePreviewRecovered when response preview
   assert.equal(conv.messages.length, 2)
   assert.equal(conv.messages[1].source, 'response')
   assert.match(conv.messages[1].text, /Partial reply cut mid-way/)
+})
+
+test('formatToolOutput pretty-prints valid JSON object/array strings and preserves non-JSON text', () => {
+  assert.equal(
+    formatToolOutput('{"ok":true,"items":[1,2]}'),
+    '{\n  "ok": true,\n  "items": [\n    1,\n    2\n  ]\n}'
+  )
+  assert.equal(formatToolOutput('  [{"id":"a"}]  '), '[\n  {\n    "id": "a"\n  }\n]')
+  assert.equal(
+    formatToolOutput('{"id":9007199254740993,"value":1e400,"empty":{},"arr":[]}'),
+    '{\n  "id": 9007199254740993,\n  "value": 1e400,\n  "empty": {},\n  "arr": []\n}'
+  )
+  assert.equal(formatToolOutput('[2026-12-04] plain log line'), '[2026-12-04] plain log line')
+  assert.equal(formatToolOutput('{"truncated": '), '{"truncated": ')
+  assert.equal(formatToolOutput('123'), '123')
+
+  const toolCopy = formatMessageForCopy({
+    role: 'tool',
+    text: '{"status":"ok"}',
+    source: 'request'
+  })
+  assert.equal(toolCopy, '{\n  "status": "ok"\n}')
+
+  const resultCopy = formatMessageForCopy({
+    role: 'user',
+    text: '',
+    toolResults: [{ toolUseId: 'tu_1', content: '{"rows":[1]}' }],
+    source: 'request'
+  })
+  assert.equal(resultCopy, '[Tool Result: tu_1]\n{\n  "rows": [\n    1\n  ]\n}')
 })

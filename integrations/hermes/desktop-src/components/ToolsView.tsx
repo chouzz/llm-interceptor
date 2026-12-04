@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
-import { Badge, Button, CopyButton, EmptyState, SearchField } from '@hermes/plugin-sdk'
+import { Badge, Button, EmptyState, SearchField } from '@hermes/plugin-sdk'
 
 import type { NormalizedTool } from '../normalize'
+import { HoverCopyButton } from './HoverCopyButton'
 import { CARD_BOX_STYLE } from './styles'
 
 interface ToolsViewProps {
@@ -90,6 +91,7 @@ export function ToolsView({ tools, toolCount, truncated, previewRecovered }: Too
         return (
           <div
             key={`${tool.name}-${idx}`}
+            className="lli-copy-scope"
             style={{
               ...CARD_BOX_STYLE,
               backgroundColor: 'var(--ui-bg-secondary)'
@@ -141,9 +143,7 @@ export function ToolsView({ tools, toolCount, truncated, previewRecovered }: Too
                   #{idx + 1}
                 </Badge>
               </button>
-              {schemaStr && (
-                <CopyButton text={schemaStr} label="Copy Schema" showLabel appearance="inline" />
-              )}
+              {schemaStr && <HoverCopyButton text={schemaStr} label="Copy schema" />}
             </div>
 
             {tool.description && (

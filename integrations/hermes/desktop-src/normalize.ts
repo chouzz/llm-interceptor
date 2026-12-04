@@ -463,6 +463,96 @@ export function formatToolCallArgs(args: unknown): string {
   }
 }
 
+/** Format already-validated JSON with 2-space indentation while preserving exact number tokens. */
+function prettyPrintValidJson(trimmed: string): string {
+  let out = ''
+  let indent = 0
+  let i = 0
+  const n = trimmed.length
+
+  while (i < n) {
+    const ch = trimmed[i]
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      i++
+      continue
+    }
+    if (ch === '"') {
+      const start = i++
+      while (i < n) {
+        if (trimmed[i] === '\\') {
+          i += 2
+        } else if (trimmed[i] === '"') {
+          i++
+          break
+        } else {
+          i++
+        }
+      }
+      out += trimmed.slice(start, i)
+      continue
+    }
+    if (ch === '{' || ch === '[') {
+      let j = i + 1
+      while (
+        j < n &&
+        (trimmed[j] === ' ' || trimmed[j] === '\t' || trimmed[j] === '\n' || trimmed[j] === '\r')
+      ) {
+        j++
+      }
+      const closer = ch === '{' ? '}' : ']'
+      if (j < n && trimmed[j] === closer) {
+        out += ch + closer
+        i = j + 1
+      } else {
+        indent++
+        out += `${ch}\n${'  '.repeat(indent)}`
+        i++
+      }
+      continue
+    }
+    if (ch === '}' || ch === ']') {
+      indent = Math.max(0, indent - 1)
+      out += `\n${'  '.repeat(indent)}${ch}`
+      i++
+      continue
+    }
+    if (ch === ':') {
+      out += ': '
+      i++
+      continue
+    }
+    if (ch === ',') {
+      out += `,\n${'  '.repeat(indent)}`
+      i++
+      continue
+    }
+    const start = i
+    while (i < n && !' \t\n\r{}[],:"'.includes(trimmed[i])) {
+      i++
+    }
+    out += trimmed.slice(start, i)
+  }
+
+  return out
+}
+
+/** Pretty-print tool output when it is a valid JSON object/array string; leave plain text untouched. */
+export function formatToolOutput(content: string): string {
+  const trimmed = content.trim()
+  if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) {
+    return content
+  }
+  try {
+    const parsed = JSON.parse(trimmed)
+    if (parsed !== null && typeof parsed === 'object') {
+      return prettyPrintValidJson(trimmed)
+    }
+  } catch {
+    // Non-JSON text (e.g. timestamped logs or truncated preview) -> return verbatim
+  }
+  return content
+}
+
 export function formatToolCallForCopy(tc: NormalizedToolCall): string {
   const header = tc.id ? `[Tool Call: ${tc.name} (${tc.id})]` : `[Tool Call: ${tc.name}]`
   return `${header}\n${formatToolCallArgs(tc.args)}`
@@ -471,7 +561,7 @@ export function formatToolCallForCopy(tc: NormalizedToolCall): string {
 export function formatMessageForCopy(msg: NormalizedMessage): string {
   const sections: string[] = []
   if (msg.text.trim()) {
-    sections.push(msg.text)
+    sections.push(msg.role === 'tool' ? formatToolOutput(msg.text) : msg.text)
   }
   if (msg.toolCalls && msg.toolCalls.length > 0) {
     sections.push(msg.toolCalls.map(formatToolCallForCopy).join('\n\n'))
@@ -481,7 +571,7 @@ export function formatMessageForCopy(msg: NormalizedMessage): string {
       msg.toolResults
         .map(tr => {
           const label = tr.toolUseId ? `[Tool Result: ${tr.toolUseId}]` : '[Tool Result]'
-          return `${label}\n${tr.content}`
+          return `${label}\n${formatToolOutput(tr.content)}`
         })
         .join('\n\n')
     )
