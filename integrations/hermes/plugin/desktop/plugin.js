@@ -748,6 +748,7 @@ function normalizeWireMessage(raw, source) {
       role: "tool",
       text: stringifyContent(raw.output),
       toolCallId: typeof raw.call_id === "string" ? raw.call_id : void 0,
+      toolName: typeof raw.name === "string" && raw.name ? raw.name : void 0,
       source
     };
   }
@@ -765,8 +766,44 @@ function normalizeWireMessage(raw, source) {
     toolCalls: toolCalls.length > 0 ? toolCalls : void 0,
     toolResults: blocks.toolResults.length > 0 ? blocks.toolResults : void 0,
     toolCallId: typeof raw.tool_call_id === "string" ? raw.tool_call_id : void 0,
+    toolName: typeof raw.name === "string" && raw.name ? raw.name : void 0,
     source
   };
+}
+function formatToolCallArgs(args) {
+  if (typeof args === "string") return args;
+  try {
+    return JSON.stringify(args ?? {}, null, 2);
+  } catch {
+    return String(args);
+  }
+}
+function formatToolCallForCopy(tc) {
+  const header = tc.id ? `[Tool Call: ${tc.name} (${tc.id})]` : `[Tool Call: ${tc.name}]`;
+  return `${header}
+${formatToolCallArgs(tc.args)}`;
+}
+function formatMessageForCopy(msg) {
+  const sections = [];
+  if (msg.text.trim()) {
+    sections.push(msg.text);
+  }
+  if (msg.toolCalls && msg.toolCalls.length > 0) {
+    sections.push(msg.toolCalls.map(formatToolCallForCopy).join("\n\n"));
+  }
+  if (msg.toolResults && msg.toolResults.length > 0) {
+    sections.push(
+      msg.toolResults.map((tr) => {
+        const label = tr.toolUseId ? `[Tool Result: ${tr.toolUseId}]` : "[Tool Result]";
+        return `${label}
+${tr.content}`;
+      }).join("\n\n")
+    );
+  }
+  if (sections.length === 0 && msg.thinking?.trim()) {
+    sections.push(msg.thinking);
+  }
+  return sections.join("\n\n");
 }
 function extractResponseMessage(responseJson) {
   if (!isRecord(responseJson)) return null;
@@ -775,6 +812,12 @@ function extractResponseMessage(responseJson) {
       { role: "assistant", ...responseJson._hermes_observer_assistant },
       "response"
     );
+  }
+  if (responseJson._truncated === true && typeof responseJson.preview === "string") {
+    const recovered = recoverTruncatedJson(responseJson.preview);
+    if (isRecord(recovered)) {
+      return extractResponseMessage(recovered);
+    }
   }
   if (isRecord(responseJson.assistant_message)) {
     return normalizeWireMessage({ role: "assistant", ...responseJson.assistant_message }, "response");
@@ -785,6 +828,29 @@ function extractResponseMessage(responseJson) {
   }
   if (Array.isArray(responseJson.content)) {
     return normalizeWireMessage({ role: "assistant", content: responseJson.content }, "response");
+  }
+  if (Array.isArray(responseJson.output)) {
+    const texts = [];
+    const thinkingParts = [];
+    const toolCalls = [];
+    let recognized = false;
+    for (const item of responseJson.output) {
+      const msg = normalizeWireMessage(item, "response");
+      if (!msg) continue;
+      recognized = true;
+      if (msg.text) texts.push(msg.text);
+      if (msg.thinking) thinkingParts.push(msg.thinking);
+      if (msg.toolCalls) toolCalls.push(...msg.toolCalls);
+    }
+    if (recognized) {
+      return {
+        role: "assistant",
+        text: texts.join("\n").trim(),
+        thinking: thinkingParts.join("\n\n").trim() || void 0,
+        toolCalls: toolCalls.length > 0 ? toolCalls : void 0,
+        source: "response"
+      };
+    }
   }
   return null;
 }
@@ -1028,23 +1094,29 @@ function JsonView({ requestJson, responseJson, usageJson, errorJson }) {
 
 // components/MessageView.tsx
 import { useState as useState2 } from "react";
-import { Badge as Badge3, Button as Button2, EmptyState as EmptyState2 } from "@hermes/plugin-sdk";
-import { jsx as jsx3, jsxs as jsxs3 } from "react/jsx-runtime";
+import { Badge as Badge3, Button as Button2, CopyButton as CopyButton3, EmptyState as EmptyState2 } from "@hermes/plugin-sdk";
+import { Fragment, jsx as jsx3, jsxs as jsxs3 } from "react/jsx-runtime";
 var COLLAPSE_THRESHOLD = 2e3;
-function CollapsibleText({ text, mono, style }) {
+var MONO_FONT = "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)";
+function CollapsibleText({
+  text,
+  mono,
+  limit = COLLAPSE_THRESHOLD,
+  style
+}) {
   const [expanded, setExpanded] = useState2(false);
-  const needsFold = text.length > COLLAPSE_THRESHOLD;
-  const shown = needsFold && !expanded ? `${text.slice(0, COLLAPSE_THRESHOLD)}...` : text;
+  const needsFold = text.length > limit;
+  const shown = needsFold && !expanded ? `${text.slice(0, limit)}...` : text;
   return /* @__PURE__ */ jsxs3("div", { children: [
     /* @__PURE__ */ jsx3(
       "div",
       {
         style: {
-          fontSize: mono ? 11 : 12,
+          fontSize: mono ? 11.5 : 12.5,
           lineHeight: 1.55,
           overflowWrap: "anywhere",
           whiteSpace: "pre-wrap",
-          fontFamily: mono ? "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)" : void 0,
+          fontFamily: mono ? MONO_FONT : void 0,
           color: "var(--ui-text-primary)",
           ...style
         },
@@ -1063,218 +1135,536 @@ function CollapsibleText({ text, mono, style }) {
     )
   ] });
 }
-function MessageCard({ msg }) {
-  const [openToolArgs, setOpenToolArgs] = useState2({});
-  const [openThinking, setOpenThinking] = useState2(false);
-  const cardStyle = msg.role === "user" ? {
-    marginLeft: 24,
-    borderRadius: 6,
-    border: "1px solid var(--ui-accent)",
-    backgroundColor: "var(--ui-bg-quaternary, rgba(59, 130, 246, 0.08))",
-    padding: 10
-  } : msg.role === "tool" ? {
-    borderRadius: 6,
-    border: "1px solid var(--ui-stroke-secondary)",
-    backgroundColor: "var(--ui-bg-quaternary, rgba(128, 128, 128, 0.06))",
-    padding: 10
-  } : {
-    marginRight: 24,
-    borderRadius: 6,
-    border: "1px solid var(--ui-stroke-secondary)",
-    backgroundColor: "var(--ui-bg-secondary)",
-    padding: 10
-  };
-  return /* @__PURE__ */ jsxs3("div", { style: cardStyle, children: [
-    /* @__PURE__ */ jsxs3(
-      "div",
-      {
-        style: {
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
-          marginBottom: 6
-        },
-        children: [
-          /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
-            /* @__PURE__ */ jsx3(Badge3, { variant: msg.role === "user" ? "default" : "muted", size: "xs", children: msg.role }),
-            msg.toolCallId && /* @__PURE__ */ jsx3(
-              "span",
-              {
-                style: {
-                  fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
-                  fontSize: 10,
-                  color: "var(--ui-text-tertiary)"
-                },
-                children: msg.toolCallId
-              }
-            )
-          ] }),
-          msg.source === "response" && /* @__PURE__ */ jsx3(Badge3, { variant: "success", size: "xs", children: "response" })
-        ]
-      }
-    ),
-    msg.thinking && /* @__PURE__ */ jsxs3(
-      "div",
-      {
-        style: {
-          marginBottom: 8,
-          borderRadius: 4,
-          border: "1px solid var(--ui-stroke-secondary)",
-          backgroundColor: "var(--ui-bg-quaternary, rgba(128, 128, 128, 0.06))",
-          padding: "6px 8px"
-        },
-        children: [
+function SectionDivider({ label, accentColor }) {
+  const lineColor = accentColor ?? "var(--ui-stroke-secondary)";
+  const textColor = accentColor ?? "var(--ui-text-tertiary)";
+  return /* @__PURE__ */ jsxs3(
+    "div",
+    {
+      className: "lli-nosel",
+      style: {
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 10,
+        margin: "6px 0 4px 0",
+        fontSize: 10,
+        fontWeight: 700,
+        letterSpacing: "0.16em",
+        textTransform: "uppercase",
+        color: textColor
+      },
+      children: [
+        /* @__PURE__ */ jsx3("span", { style: { flex: 1, maxWidth: 64, height: 1, backgroundColor: lineColor, opacity: 0.45 } }),
+        /* @__PURE__ */ jsx3("span", { children: label }),
+        /* @__PURE__ */ jsx3("span", { style: { flex: 1, maxWidth: 64, height: 1, backgroundColor: lineColor, opacity: 0.45 } })
+      ]
+    }
+  );
+}
+function SystemBanner({ systemPrompt }) {
+  const [expanded, setExpanded] = useState2(false);
+  return /* @__PURE__ */ jsxs3(
+    "div",
+    {
+      style: {
+        borderRadius: 8,
+        border: "1px solid rgba(239, 68, 68, 0.35)",
+        backgroundColor: "rgba(239, 68, 68, 0.05)",
+        overflow: "hidden"
+      },
+      children: [
+        /* @__PURE__ */ jsxs3(
+          "div",
+          {
+            style: {
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              padding: "7px 10px",
+              backgroundColor: "rgba(239, 68, 68, 0.1)",
+              borderBottom: expanded ? "1px solid rgba(239, 68, 68, 0.25)" : "none"
+            },
+            children: [
+              /* @__PURE__ */ jsxs3(
+                "button",
+                {
+                  type: "button",
+                  onClick: () => setExpanded((prev) => !prev),
+                  style: {
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    flex: 1,
+                    minWidth: 0,
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    cursor: "pointer",
+                    textAlign: "left",
+                    fontFamily: MONO_FONT,
+                    fontSize: 11,
+                    fontWeight: 700,
+                    letterSpacing: "0.06em",
+                    textTransform: "uppercase",
+                    color: "#ef4444"
+                  },
+                  children: [
+                    /* @__PURE__ */ jsx3("span", { children: expanded ? "\u25BE" : "\u25B8" }),
+                    /* @__PURE__ */ jsx3("span", { children: "System Configuration" }),
+                    /* @__PURE__ */ jsxs3(
+                      "span",
+                      {
+                        style: {
+                          fontWeight: 500,
+                          textTransform: "none",
+                          letterSpacing: 0,
+                          color: "var(--ui-text-tertiary)"
+                        },
+                        children: [
+                          "(",
+                          systemPrompt.length.toLocaleString(),
+                          " chars)"
+                        ]
+                      }
+                    )
+                  ]
+                }
+              ),
+              /* @__PURE__ */ jsx3(CopyButton3, { text: systemPrompt, label: "Copy", showLabel: true, appearance: "inline" })
+            ]
+          }
+        ),
+        expanded && /* @__PURE__ */ jsx3(
+          "div",
+          {
+            className: "lli-scroll",
+            style: {
+              padding: 10,
+              maxHeight: 280,
+              overflowY: "auto"
+            },
+            children: /* @__PURE__ */ jsx3(CollapsibleText, { text: systemPrompt, mono: true })
+          }
+        )
+      ]
+    }
+  );
+}
+function ToolCallCard({ tc }) {
+  const [expanded, setExpanded] = useState2(true);
+  const formattedArgs = formatToolCallArgs(tc.args);
+  const copyText = formatToolCallForCopy(tc);
+  return /* @__PURE__ */ jsxs3(
+    "div",
+    {
+      style: {
+        borderRadius: 6,
+        border: "1px solid rgba(245, 158, 11, 0.4)",
+        backgroundColor: "rgba(245, 158, 11, 0.06)",
+        overflow: "hidden"
+      },
+      children: [
+        /* @__PURE__ */ jsxs3(
+          "div",
+          {
+            style: {
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              padding: "6px 10px",
+              backgroundColor: "rgba(245, 158, 11, 0.13)",
+              borderBottom: expanded ? "1px solid rgba(245, 158, 11, 0.25)" : "none"
+            },
+            children: [
+              /* @__PURE__ */ jsxs3(
+                "button",
+                {
+                  type: "button",
+                  onClick: () => setExpanded((prev) => !prev),
+                  style: {
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    flex: 1,
+                    minWidth: 0,
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    cursor: "pointer",
+                    textAlign: "left",
+                    fontFamily: MONO_FONT,
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    color: "#d97706"
+                  },
+                  children: [
+                    /* @__PURE__ */ jsx3("span", { children: expanded ? "\u25BE" : "\u25B8" }),
+                    /* @__PURE__ */ jsxs3(
+                      "span",
+                      {
+                        style: {
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap"
+                        },
+                        children: [
+                          "Tool Call: ",
+                          tc.name
+                        ]
+                      }
+                    ),
+                    tc.id && /* @__PURE__ */ jsx3(
+                      "span",
+                      {
+                        style: {
+                          fontWeight: 400,
+                          fontSize: 10,
+                          color: "var(--ui-text-tertiary)",
+                          flexShrink: 0
+                        },
+                        children: tc.id
+                      }
+                    )
+                  ]
+                }
+              ),
+              /* @__PURE__ */ jsx3(CopyButton3, { text: copyText, label: "Copy", showLabel: true, appearance: "inline" })
+            ]
+          }
+        ),
+        expanded && /* @__PURE__ */ jsxs3("div", { style: { padding: "8px 10px" }, children: [
           /* @__PURE__ */ jsx3(
-            "button",
-            {
-              type: "button",
-              onClick: () => setOpenThinking((prev) => !prev),
-              style: {
-                background: "none",
-                border: "none",
-                padding: 0,
-                cursor: "pointer",
-                fontSize: 11,
-                fontWeight: 500,
-                color: "var(--ui-text-tertiary)"
-              },
-              children: openThinking ? "\u25BE Thinking" : `\u25B8 Thinking (${msg.thinking.length.toLocaleString()} chars)`
-            }
-          ),
-          openThinking && /* @__PURE__ */ jsx3(
-            CollapsibleText,
-            {
-              text: msg.thinking,
-              style: { marginTop: 6, color: "var(--ui-text-secondary)" }
-            }
-          )
-        ]
-      }
-    ),
-    msg.text && /* @__PURE__ */ jsx3(CollapsibleText, { text: msg.text }),
-    msg.toolCalls && msg.toolCalls.length > 0 && /* @__PURE__ */ jsx3("div", { style: { marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }, children: msg.toolCalls.map((tc, idx) => {
-      const isOpen = Boolean(openToolArgs[idx]);
-      return /* @__PURE__ */ jsxs3(
-        "div",
-        {
-          style: {
-            borderRadius: 4,
-            border: "1px solid var(--ui-stroke-secondary)",
-            backgroundColor: "var(--ui-bg-quaternary, rgba(128, 128, 128, 0.06))",
-            padding: "6px 8px"
-          },
-          children: [
-            /* @__PURE__ */ jsxs3(
-              "button",
-              {
-                type: "button",
-                onClick: () => setOpenToolArgs((prev) => ({ ...prev, [idx]: !prev[idx] })),
-                style: {
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  width: "100%",
-                  background: "none",
-                  border: "none",
-                  padding: 0,
-                  cursor: "pointer",
-                  textAlign: "left",
-                  fontSize: 12,
-                  fontWeight: 500,
-                  color: "var(--ui-text-primary)"
-                },
-                children: [
-                  /* @__PURE__ */ jsxs3(
-                    "span",
-                    {
-                      style: {
-                        fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)"
-                      },
-                      children: [
-                        isOpen ? "\u25BE" : "\u25B8",
-                        " ",
-                        tc.name
-                      ]
-                    }
-                  ),
-                  tc.id && /* @__PURE__ */ jsx3(
-                    "span",
-                    {
-                      style: {
-                        fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
-                        fontSize: 10,
-                        color: "var(--ui-text-tertiary)"
-                      },
-                      children: tc.id
-                    }
-                  )
-                ]
-              }
-            ),
-            isOpen && /* @__PURE__ */ jsx3(
-              "pre",
-              {
-                className: "lli-scroll",
-                style: {
-                  margin: "6px 0 0 0",
-                  overflowX: "auto",
-                  fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
-                  fontSize: 11,
-                  color: "var(--ui-text-secondary)"
-                },
-                children: typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args, null, 2)
-              }
-            )
-          ]
-        },
-        `${tc.name}-${idx}`
-      );
-    }) }),
-    msg.toolResults && msg.toolResults.length > 0 && /* @__PURE__ */ jsx3("div", { style: { marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }, children: msg.toolResults.map((tr, idx) => /* @__PURE__ */ jsxs3(
-      "div",
-      {
-        style: {
-          borderRadius: 4,
-          border: "1px solid var(--ui-stroke-secondary)",
-          backgroundColor: "var(--ui-bg-quaternary, rgba(128, 128, 128, 0.05))",
-          padding: "6px 8px"
-        },
-        children: [
-          /* @__PURE__ */ jsxs3(
             "div",
             {
+              className: "lli-nosel",
               style: {
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                marginBottom: 4,
-                fontSize: 11,
-                color: "var(--ui-text-tertiary)"
+                fontSize: 10,
+                fontWeight: 600,
+                letterSpacing: "0.08em",
+                textTransform: "uppercase",
+                color: "var(--ui-text-tertiary)",
+                marginBottom: 4
               },
-              children: [
-                /* @__PURE__ */ jsx3(Badge3, { variant: tr.isError ? "destructive" : "outline", size: "xs", children: "tool_result" }),
-                tr.toolUseId && /* @__PURE__ */ jsx3(
+              children: "Arguments"
+            }
+          ),
+          /* @__PURE__ */ jsx3(
+            "pre",
+            {
+              className: "lli-scroll",
+              style: {
+                margin: 0,
+                maxHeight: 360,
+                overflowY: "auto",
+                overflowX: "auto",
+                whiteSpace: "pre-wrap",
+                overflowWrap: "anywhere",
+                fontFamily: MONO_FONT,
+                fontSize: 11.5,
+                lineHeight: 1.5,
+                color: "var(--ui-text-primary)"
+              },
+              children: formattedArgs
+            }
+          )
+        ] })
+      ]
+    }
+  );
+}
+function ThinkingBlock({ thinking, defaultOpen }) {
+  const [open, setOpen] = useState2(defaultOpen);
+  return /* @__PURE__ */ jsxs3(
+    "div",
+    {
+      style: {
+        borderLeft: "2.5px solid #8b5cf6",
+        borderRadius: "0 6px 6px 0",
+        backgroundColor: "rgba(139, 92, 246, 0.08)",
+        padding: "6px 10px"
+      },
+      children: [
+        /* @__PURE__ */ jsxs3(
+          "div",
+          {
+            style: {
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              marginBottom: open ? 4 : 0
+            },
+            children: [
+              /* @__PURE__ */ jsx3(
+                "button",
+                {
+                  type: "button",
+                  onClick: () => setOpen((prev) => !prev),
+                  style: {
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    cursor: "pointer",
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    letterSpacing: "0.06em",
+                    textTransform: "uppercase",
+                    color: "#8b5cf6"
+                  },
+                  children: open ? "\u25BE Thinking" : `\u25B8 Thinking (${thinking.length.toLocaleString()} chars)`
+                }
+              ),
+              /* @__PURE__ */ jsx3(CopyButton3, { text: thinking, label: "Copy", showLabel: true, appearance: "inline" })
+            ]
+          }
+        ),
+        open && /* @__PURE__ */ jsx3(
+          "div",
+          {
+            className: "lli-scroll",
+            style: {
+              maxHeight: 340,
+              overflowY: "auto"
+            },
+            children: /* @__PURE__ */ jsx3(
+              CollapsibleText,
+              {
+                text: thinking,
+                style: { fontStyle: "italic", color: "var(--ui-text-secondary)" }
+              }
+            )
+          }
+        )
+      ]
+    }
+  );
+}
+function ToolResultBlock({
+  content,
+  toolName,
+  toolCallId,
+  isError,
+  roleLabel = "Tool Result",
+  headerExtras
+}) {
+  const accent = isError ? "#ef4444" : "#10b981";
+  const bg = isError ? "rgba(239, 68, 68, 0.07)" : "rgba(16, 185, 129, 0.07)";
+  return /* @__PURE__ */ jsxs3(
+    "div",
+    {
+      style: {
+        borderLeft: `2.5px solid ${accent}`,
+        borderRadius: "0 6px 6px 0",
+        backgroundColor: bg,
+        padding: "7px 10px"
+      },
+      children: [
+        /* @__PURE__ */ jsxs3(
+          "div",
+          {
+            style: {
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              marginBottom: 4
+            },
+            children: [
+              /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0, flexWrap: "wrap" }, children: [
+                /* @__PURE__ */ jsx3(
                   "span",
                   {
                     style: {
-                      fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)"
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      letterSpacing: "0.06em",
+                      textTransform: "uppercase",
+                      color: accent
                     },
-                    children: tr.toolUseId
+                    children: isError ? `${roleLabel} (error)` : roleLabel
                   }
-                )
-              ]
-            }
-          ),
-          /* @__PURE__ */ jsx3(CollapsibleText, { text: tr.content, mono: true })
-        ]
-      },
-      `${tr.toolUseId ?? "res"}-${idx}`
-    )) })
-  ] });
+                ),
+                toolName && /* @__PURE__ */ jsx3(Badge3, { variant: "outline", size: "xs", children: toolName }),
+                toolCallId && /* @__PURE__ */ jsx3(
+                  "span",
+                  {
+                    style: {
+                      fontFamily: MONO_FONT,
+                      fontSize: 10,
+                      color: "var(--ui-text-tertiary)"
+                    },
+                    children: toolCallId
+                  }
+                ),
+                headerExtras
+              ] }),
+              content && /* @__PURE__ */ jsx3(CopyButton3, { text: content, label: "Copy", showLabel: true, appearance: "inline" })
+            ]
+          }
+        ),
+        /* @__PURE__ */ jsx3(
+          "div",
+          {
+            className: "lli-scroll",
+            style: {
+              maxHeight: 360,
+              overflowY: "auto"
+            },
+            children: /* @__PURE__ */ jsx3(CollapsibleText, { text: content || "(empty output)", mono: true, limit: 1400 })
+          }
+        )
+      ]
+    }
+  );
 }
-function MessageView({ conversation, requestJson, responseJson }) {
-  return /* @__PURE__ */ jsxs3("div", { style: { display: "flex", flexDirection: "column", gap: 10 }, children: [
+function RoleAvatar({ role }) {
+  const isUser = role === "user";
+  const bg = isUser ? "#2563eb" : role === "developer" ? "#0ea5e9" : "#7c3aed";
+  const label = isUser ? "U" : role === "developer" ? "D" : "A";
+  return /* @__PURE__ */ jsx3(
+    "div",
+    {
+      className: "lli-nosel",
+      style: {
+        width: 26,
+        height: 26,
+        borderRadius: "9999px",
+        backgroundColor: bg,
+        color: "#ffffff",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        fontSize: 11,
+        fontWeight: 700,
+        flexShrink: 0,
+        marginTop: 4
+      },
+      children: label
+    }
+  );
+}
+function ChatMessageRow({ msg }) {
+  if (msg.role === "tool") {
+    return /* @__PURE__ */ jsx3("div", { style: { display: "flex", justifyContent: "flex-start", width: "100%" }, children: /* @__PURE__ */ jsx3("div", { style: { width: "94%" }, children: /* @__PURE__ */ jsx3(
+      ToolResultBlock,
+      {
+        content: msg.text,
+        toolName: msg.toolName,
+        toolCallId: msg.toolCallId,
+        roleLabel: "Tool Output"
+      }
+    ) }) });
+  }
+  const isUser = msg.role === "user";
+  const copyPayload = formatMessageForCopy(msg);
+  const bubbleStyle = isUser ? {
+    borderRadius: "12px 3px 12px 12px",
+    border: "1px solid rgba(37, 99, 235, 0.35)",
+    backgroundColor: "rgba(37, 99, 235, 0.08)",
+    padding: "10px 12px",
+    minWidth: 0,
+    flex: 1
+  } : {
+    borderRadius: "3px 12px 12px 12px",
+    border: msg.source === "response" ? "1px solid rgba(16, 185, 129, 0.45)" : "1px solid var(--ui-stroke-secondary)",
+    backgroundColor: "var(--ui-bg-secondary)",
+    padding: "10px 12px",
+    minWidth: 0,
+    flex: 1
+  };
+  return /* @__PURE__ */ jsx3(
+    "div",
+    {
+      style: {
+        display: "flex",
+        width: "100%",
+        justifyContent: isUser ? "flex-end" : "flex-start"
+      },
+      children: /* @__PURE__ */ jsxs3(
+        "div",
+        {
+          style: {
+            display: "flex",
+            flexDirection: isUser ? "row-reverse" : "row",
+            alignItems: "flex-start",
+            gap: 8,
+            maxWidth: isUser ? "88%" : "96%",
+            width: msg.toolCalls && msg.toolCalls.length > 0 ? "96%" : void 0
+          },
+          children: [
+            /* @__PURE__ */ jsx3(RoleAvatar, { role: msg.role }),
+            /* @__PURE__ */ jsxs3("div", { style: bubbleStyle, children: [
+              /* @__PURE__ */ jsxs3(
+                "div",
+                {
+                  style: {
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    marginBottom: 6
+                  },
+                  children: [
+                    /* @__PURE__ */ jsxs3("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
+                      /* @__PURE__ */ jsx3(
+                        "span",
+                        {
+                          style: {
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            letterSpacing: "0.07em",
+                            textTransform: "uppercase",
+                            color: "var(--ui-text-tertiary)"
+                          },
+                          children: msg.role
+                        }
+                      ),
+                      msg.source === "response" && /* @__PURE__ */ jsx3(Badge3, { variant: "success", size: "xs", children: "response" }),
+                      msg.toolCalls && msg.toolCalls.length > 0 && /* @__PURE__ */ jsxs3(Badge3, { variant: "warn", size: "xs", children: [
+                        msg.toolCalls.length,
+                        " tool",
+                        msg.toolCalls.length > 1 ? "s" : ""
+                      ] })
+                    ] }),
+                    copyPayload && /* @__PURE__ */ jsx3(CopyButton3, { text: copyPayload, label: "Copy", showLabel: true, appearance: "inline" })
+                  ]
+                }
+              ),
+              /* @__PURE__ */ jsxs3("div", { style: { display: "flex", flexDirection: "column", gap: 8 }, children: [
+                msg.thinking && /* @__PURE__ */ jsx3(ThinkingBlock, { thinking: msg.thinking, defaultOpen: msg.source === "response" }),
+                msg.text && /* @__PURE__ */ jsx3(CollapsibleText, { text: msg.text }),
+                msg.toolCalls && msg.toolCalls.length > 0 && /* @__PURE__ */ jsx3("div", { style: { display: "flex", flexDirection: "column", gap: 8 }, children: msg.toolCalls.map((tc, idx) => /* @__PURE__ */ jsx3(ToolCallCard, { tc }, `${tc.id ?? tc.name}-${idx}`)) }),
+                msg.toolResults && msg.toolResults.length > 0 && /* @__PURE__ */ jsx3("div", { style: { display: "flex", flexDirection: "column", gap: 8 }, children: msg.toolResults.map((tr, idx) => /* @__PURE__ */ jsx3(
+                  ToolResultBlock,
+                  {
+                    content: tr.content,
+                    toolCallId: tr.toolUseId,
+                    isError: tr.isError
+                  },
+                  `${tr.toolUseId ?? "res"}-${idx}`
+                )) })
+              ] })
+            ] })
+          ]
+        }
+      )
+    }
+  );
+}
+function MessageView({
+  conversation,
+  requestJson,
+  responseJson,
+  errorJson,
+  requestStatus
+}) {
+  const contextMessages = conversation.messages.filter((m) => m.source === "request");
+  const responseMessages = conversation.messages.filter((m) => m.source === "response");
+  const hasErrorPayload = requestStatus === "error" || errorJson != null;
+  return /* @__PURE__ */ jsxs3("div", { style: { display: "flex", flexDirection: "column", gap: 12 }, children: [
     conversation.messagesTruncated && /* @__PURE__ */ jsx3(
       "div",
       {
@@ -1289,7 +1679,7 @@ function MessageView({ conversation, requestJson, responseJson }) {
         children: conversation.previewRecovered ? "Recovered partial messages from Hermes truncated preview (strings capped at 1,000 chars, total at HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 in ~/.hermes/.env and restart Hermes for full payloads." : "Payload was truncated upstream by Hermes (HERMES_PLUGIN_PAYLOAD_MAX_CHARS). Check Raw JSON tab for the truncated preview or set HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000 in ~/.hermes/.env."
       }
     ),
-    !conversation.recognized && /* @__PURE__ */ jsxs3(
+    !conversation.recognized && !hasErrorPayload && /* @__PURE__ */ jsxs3(
       "div",
       {
         style: {
@@ -1308,7 +1698,7 @@ function MessageView({ conversation, requestJson, responseJson }) {
               style: {
                 margin: 0,
                 overflowX: "auto",
-                fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                fontFamily: MONO_FONT,
                 fontSize: 11,
                 color: "var(--ui-text-tertiary)"
               },
@@ -1318,19 +1708,85 @@ function MessageView({ conversation, requestJson, responseJson }) {
         ]
       }
     ),
-    conversation.recognized && conversation.messages.length === 0 && /* @__PURE__ */ jsx3("div", { style: { padding: 16 }, children: /* @__PURE__ */ jsx3(
+    conversation.systemPrompt && /* @__PURE__ */ jsx3(SystemBanner, { systemPrompt: conversation.systemPrompt }),
+    contextMessages.length > 0 && /* @__PURE__ */ jsxs3(Fragment, { children: [
+      /* @__PURE__ */ jsx3(SectionDivider, { label: `Context History (${contextMessages.length})` }),
+      /* @__PURE__ */ jsx3("div", { style: { display: "flex", flexDirection: "column", gap: 10 }, children: contextMessages.map((msg, idx) => /* @__PURE__ */ jsx3(ChatMessageRow, { msg }, `ctx-${idx}`)) })
+    ] }),
+    (responseMessages.length > 0 || hasErrorPayload) && /* @__PURE__ */ jsxs3(Fragment, { children: [
+      /* @__PURE__ */ jsx3(
+        SectionDivider,
+        {
+          label: hasErrorPayload && responseMessages.length === 0 ? "Request Error" : "Model Response",
+          accentColor: hasErrorPayload && responseMessages.length === 0 ? "#ef4444" : "#10b981"
+        }
+      ),
+      responseMessages.map((msg, idx) => /* @__PURE__ */ jsx3(ChatMessageRow, { msg }, `resp-${idx}`)),
+      responseMessages.length === 0 && hasErrorPayload && /* @__PURE__ */ jsxs3(
+        "div",
+        {
+          style: {
+            borderRadius: 8,
+            border: "1px solid rgba(239, 68, 68, 0.45)",
+            backgroundColor: "rgba(239, 68, 68, 0.08)",
+            padding: 10
+          },
+          children: [
+            /* @__PURE__ */ jsxs3(
+              "div",
+              {
+                style: {
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  marginBottom: 6
+                },
+                children: [
+                  /* @__PURE__ */ jsx3(Badge3, { variant: "destructive", size: "xs", children: "error" }),
+                  errorJson != null && /* @__PURE__ */ jsx3(
+                    CopyButton3,
+                    {
+                      text: JSON.stringify(errorJson, null, 2),
+                      label: "Copy",
+                      showLabel: true,
+                      appearance: "inline"
+                    }
+                  )
+                ]
+              }
+            ),
+            /* @__PURE__ */ jsx3(
+              "pre",
+              {
+                className: "lli-scroll",
+                style: {
+                  margin: 0,
+                  overflowX: "auto",
+                  whiteSpace: "pre-wrap",
+                  overflowWrap: "anywhere",
+                  fontFamily: MONO_FONT,
+                  fontSize: 11.5,
+                  color: "var(--ui-text-primary)"
+                },
+                children: errorJson != null ? JSON.stringify(errorJson, null, 2) : "API request failed without an error payload."
+              }
+            )
+          ]
+        }
+      )
+    ] }),
+    conversation.recognized && conversation.messages.length === 0 && !hasErrorPayload && /* @__PURE__ */ jsx3("div", { style: { padding: 16 }, children: /* @__PURE__ */ jsx3(
       EmptyState2,
       {
-        title: "No non-system messages",
+        title: "No messages captured",
         description: "Check the System, Tools, or Raw JSON tabs for request details."
       }
-    ) }),
-    conversation.messages.map((msg, idx) => /* @__PURE__ */ jsx3(MessageCard, { msg }, idx))
+    ) })
   ] });
 }
 
 // components/SystemView.tsx
-import { Badge as Badge4, CopyButton as CopyButton3, EmptyState as EmptyState3 } from "@hermes/plugin-sdk";
+import { Badge as Badge4, CopyButton as CopyButton4, EmptyState as EmptyState3 } from "@hermes/plugin-sdk";
 import { jsx as jsx4, jsxs as jsxs4 } from "react/jsx-runtime";
 function SystemView({ systemPrompt, truncated, previewRecovered }) {
   if (!systemPrompt) {
@@ -1398,7 +1854,7 @@ function SystemView({ systemPrompt, truncated, previewRecovered }) {
                     }
                   )
                 ] }),
-                /* @__PURE__ */ jsx4(CopyButton3, { text: systemPrompt, label: "Copy System Prompt", showLabel: true, appearance: "inline" })
+                /* @__PURE__ */ jsx4(CopyButton4, { text: systemPrompt, label: "Copy System Prompt", showLabel: true, appearance: "inline" })
               ]
             }
           ),
@@ -1425,7 +1881,7 @@ function SystemView({ systemPrompt, truncated, previewRecovered }) {
 
 // components/ToolsView.tsx
 import { useMemo as useMemo2, useState as useState3 } from "react";
-import { Badge as Badge5, Button as Button3, CopyButton as CopyButton4, EmptyState as EmptyState4, SearchField } from "@hermes/plugin-sdk";
+import { Badge as Badge5, Button as Button3, CopyButton as CopyButton5, EmptyState as EmptyState4, SearchField } from "@hermes/plugin-sdk";
 import { jsx as jsx5, jsxs as jsxs5 } from "react/jsx-runtime";
 function ToolsView({ tools, toolCount, truncated, previewRecovered }) {
   const [filter, setFilter] = useState3("");
@@ -1547,7 +2003,7 @@ function ToolsView({ tools, toolCount, truncated, previewRecovered }) {
                       ]
                     }
                   ),
-                  schemaStr && /* @__PURE__ */ jsx5(CopyButton4, { text: schemaStr, label: "Copy Schema", showLabel: true, appearance: "inline" })
+                  schemaStr && /* @__PURE__ */ jsx5(CopyButton5, { text: schemaStr, label: "Copy Schema", showLabel: true, appearance: "inline" })
                 ]
               }
             ),
@@ -1932,7 +2388,9 @@ function RequestDetail({ requestId, tab, onTabChange }) {
               {
                 conversation,
                 requestJson: data.request_json,
-                responseJson: data.response_json
+                responseJson: data.response_json,
+                errorJson: data.error_json,
+                requestStatus: data.status
               }
             ),
             tab === "system" && /* @__PURE__ */ jsx7(
@@ -2875,7 +3333,7 @@ function StatusChip({
 }
 
 // index.tsx
-import { Fragment, jsx as jsx12, jsxs as jsxs12 } from "react/jsx-runtime";
+import { Fragment as Fragment2, jsx as jsx12, jsxs as jsxs12 } from "react/jsx-runtime";
 function EventBridge({ onSubscribe }) {
   const queryClient = useQueryClient4();
   useEffect3(() => {
@@ -2886,7 +3344,7 @@ function EventBridge({ onSubscribe }) {
 function InspectorRoot({
   subscribe
 }) {
-  return /* @__PURE__ */ jsxs12(Fragment, { children: [
+  return /* @__PURE__ */ jsxs12(Fragment2, { children: [
     /* @__PURE__ */ jsx12(EventBridge, { onSubscribe: subscribe }),
     /* @__PURE__ */ jsx12(InspectorPage, {})
   ] });

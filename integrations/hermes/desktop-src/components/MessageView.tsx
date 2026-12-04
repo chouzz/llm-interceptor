@@ -1,32 +1,52 @@
-import { useState, type CSSProperties } from 'react'
-import { Badge, Button, EmptyState } from '@hermes/plugin-sdk'
+import { useState, type CSSProperties, type ReactNode } from 'react'
+import { Badge, Button, CopyButton, EmptyState } from '@hermes/plugin-sdk'
 
-import type { NormalizedConversation, NormalizedMessage } from '../normalize'
+import {
+  formatMessageForCopy,
+  formatToolCallArgs,
+  formatToolCallForCopy,
+  type NormalizedConversation,
+  type NormalizedMessage,
+  type NormalizedToolCall,
+  type NormalizedToolResult
+} from '../normalize'
 
 const COLLAPSE_THRESHOLD = 2000
+
+const MONO_FONT = 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)'
 
 interface MessageViewProps {
   conversation: NormalizedConversation
   requestJson: unknown
   responseJson: unknown
+  errorJson?: unknown
+  requestStatus?: string
 }
 
-function CollapsibleText({ text, mono, style }: { text: string; mono?: boolean; style?: CSSProperties }) {
+function CollapsibleText({
+  text,
+  mono,
+  limit = COLLAPSE_THRESHOLD,
+  style
+}: {
+  text: string
+  mono?: boolean
+  limit?: number
+  style?: CSSProperties
+}) {
   const [expanded, setExpanded] = useState(false)
-  const needsFold = text.length > COLLAPSE_THRESHOLD
-  const shown = needsFold && !expanded ? `${text.slice(0, COLLAPSE_THRESHOLD)}...` : text
+  const needsFold = text.length > limit
+  const shown = needsFold && !expanded ? `${text.slice(0, limit)}...` : text
 
   return (
     <div>
       <div
         style={{
-          fontSize: mono ? 11 : 12,
+          fontSize: mono ? 11.5 : 12.5,
           lineHeight: 1.55,
           overflowWrap: 'anywhere',
           whiteSpace: 'pre-wrap',
-          fontFamily: mono
-            ? 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)'
-            : undefined,
+          fontFamily: mono ? MONO_FONT : undefined,
           color: 'var(--ui-text-primary)',
           ...style
         }}
@@ -47,226 +67,526 @@ function CollapsibleText({ text, mono, style }: { text: string; mono?: boolean; 
   )
 }
 
-function MessageCard({ msg }: { msg: NormalizedMessage }) {
-  const [openToolArgs, setOpenToolArgs] = useState<Record<number, boolean>>({})
-  const [openThinking, setOpenThinking] = useState(false)
+function SectionDivider({ label, accentColor }: { label: string; accentColor?: string }) {
+  const lineColor = accentColor ?? 'var(--ui-stroke-secondary)'
+  const textColor = accentColor ?? 'var(--ui-text-tertiary)'
+  return (
+    <div
+      className="lli-nosel"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 10,
+        margin: '6px 0 4px 0',
+        fontSize: 10,
+        fontWeight: 700,
+        letterSpacing: '0.16em',
+        textTransform: 'uppercase',
+        color: textColor
+      }}
+    >
+      <span style={{ flex: 1, maxWidth: 64, height: 1, backgroundColor: lineColor, opacity: 0.45 }} />
+      <span>{label}</span>
+      <span style={{ flex: 1, maxWidth: 64, height: 1, backgroundColor: lineColor, opacity: 0.45 }} />
+    </div>
+  )
+}
 
-  const cardStyle: CSSProperties =
-    msg.role === 'user'
-      ? {
-          marginLeft: 24,
-          borderRadius: 6,
-          border: '1px solid var(--ui-accent)',
-          backgroundColor: 'var(--ui-bg-quaternary, rgba(59, 130, 246, 0.08))',
-          padding: 10
-        }
-      : msg.role === 'tool'
-        ? {
-            borderRadius: 6,
-            border: '1px solid var(--ui-stroke-secondary)',
-            backgroundColor: 'var(--ui-bg-quaternary, rgba(128, 128, 128, 0.06))',
-            padding: 10
-          }
-        : {
-            marginRight: 24,
-            borderRadius: 6,
-            border: '1px solid var(--ui-stroke-secondary)',
-            backgroundColor: 'var(--ui-bg-secondary)',
-            padding: 10
-          }
+function SystemBanner({ systemPrompt }: { systemPrompt: string }) {
+  const [expanded, setExpanded] = useState(false)
 
   return (
-    <div style={cardStyle}>
+    <div
+      style={{
+        borderRadius: 8,
+        border: '1px solid rgba(239, 68, 68, 0.35)',
+        backgroundColor: 'rgba(239, 68, 68, 0.05)',
+        overflow: 'hidden'
+      }}
+    >
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 8,
-          marginBottom: 6
+          padding: '7px 10px',
+          backgroundColor: 'rgba(239, 68, 68, 0.1)',
+          borderBottom: expanded ? '1px solid rgba(239, 68, 68, 0.25)' : 'none'
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Badge variant={msg.role === 'user' ? 'default' : 'muted'} size="xs">
-            {msg.role}
-          </Badge>
-          {msg.toolCallId && (
-            <span
-              style={{
-                fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
-                fontSize: 10,
-                color: 'var(--ui-text-tertiary)'
-              }}
-            >
-              {msg.toolCallId}
-            </span>
-          )}
-        </div>
-        {msg.source === 'response' && (
-          <Badge variant="success" size="xs">
-            response
-          </Badge>
-        )}
-      </div>
-
-      {msg.thinking && (
-        <div
+        <button
+          type="button"
+          onClick={() => setExpanded(prev => !prev)}
           style={{
-            marginBottom: 8,
-            borderRadius: 4,
-            border: '1px solid var(--ui-stroke-secondary)',
-            backgroundColor: 'var(--ui-bg-quaternary, rgba(128, 128, 128, 0.06))',
-            padding: '6px 8px'
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            flex: 1,
+            minWidth: 0,
+            background: 'none',
+            border: 'none',
+            padding: 0,
+            cursor: 'pointer',
+            textAlign: 'left',
+            fontFamily: MONO_FONT,
+            fontSize: 11,
+            fontWeight: 700,
+            letterSpacing: '0.06em',
+            textTransform: 'uppercase',
+            color: '#ef4444'
           }}
         >
-          <button
-            type="button"
-            onClick={() => setOpenThinking(prev => !prev)}
+          <span>{expanded ? '▾' : '▸'}</span>
+          <span>System Configuration</span>
+          <span
             style={{
-              background: 'none',
-              border: 'none',
-              padding: 0,
-              cursor: 'pointer',
-              fontSize: 11,
               fontWeight: 500,
+              textTransform: 'none',
+              letterSpacing: 0,
               color: 'var(--ui-text-tertiary)'
             }}
           >
-            {openThinking
-              ? '▾ Thinking'
-              : `▸ Thinking (${msg.thinking.length.toLocaleString()} chars)`}
-          </button>
-          {openThinking && (
-            <CollapsibleText
-              text={msg.thinking}
-              style={{ marginTop: 6, color: 'var(--ui-text-secondary)' }}
-            />
-          )}
-        </div>
-      )}
-
-      {msg.text && <CollapsibleText text={msg.text} />}
-
-      {msg.toolCalls && msg.toolCalls.length > 0 && (
-        <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {msg.toolCalls.map((tc, idx) => {
-            const isOpen = Boolean(openToolArgs[idx])
-            return (
-              <div
-                key={`${tc.name}-${idx}`}
-                style={{
-                  borderRadius: 4,
-                  border: '1px solid var(--ui-stroke-secondary)',
-                  backgroundColor: 'var(--ui-bg-quaternary, rgba(128, 128, 128, 0.06))',
-                  padding: '6px 8px'
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setOpenToolArgs(prev => ({ ...prev, [idx]: !prev[idx] }))}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    width: '100%',
-                    background: 'none',
-                    border: 'none',
-                    padding: 0,
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                    fontSize: 12,
-                    fontWeight: 500,
-                    color: 'var(--ui-text-primary)'
-                  }}
-                >
-                  <span
-                    style={{
-                      fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)'
-                    }}
-                  >
-                    {isOpen ? '▾' : '▸'} {tc.name}
-                  </span>
-                  {tc.id && (
-                    <span
-                      style={{
-                        fontFamily:
-                          'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
-                        fontSize: 10,
-                        color: 'var(--ui-text-tertiary)'
-                      }}
-                    >
-                      {tc.id}
-                    </span>
-                  )}
-                </button>
-                {isOpen && (
-                  <pre
-                    className="lli-scroll"
-                    style={{
-                      margin: '6px 0 0 0',
-                      overflowX: 'auto',
-                      fontFamily:
-                        'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
-                      fontSize: 11,
-                      color: 'var(--ui-text-secondary)'
-                    }}
-                  >
-                    {typeof tc.args === 'string' ? tc.args : JSON.stringify(tc.args, null, 2)}
-                  </pre>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      )}
-
-      {msg.toolResults && msg.toolResults.length > 0 && (
-        <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {msg.toolResults.map((tr, idx) => (
-            <div
-              key={`${tr.toolUseId ?? 'res'}-${idx}`}
-              style={{
-                borderRadius: 4,
-                border: '1px solid var(--ui-stroke-secondary)',
-                backgroundColor: 'var(--ui-bg-quaternary, rgba(128, 128, 128, 0.05))',
-                padding: '6px 8px'
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  marginBottom: 4,
-                  fontSize: 11,
-                  color: 'var(--ui-text-tertiary)'
-                }}
-              >
-                <Badge variant={tr.isError ? 'destructive' : 'outline'} size="xs">
-                  tool_result
-                </Badge>
-                {tr.toolUseId && (
-                  <span
-                    style={{
-                      fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)'
-                    }}
-                  >
-                    {tr.toolUseId}
-                  </span>
-                )}
-              </div>
-              <CollapsibleText text={tr.content} mono />
-            </div>
-          ))}
+            ({systemPrompt.length.toLocaleString()} chars)
+          </span>
+        </button>
+        <CopyButton text={systemPrompt} label="Copy" showLabel appearance="inline" />
+      </div>
+      {expanded && (
+        <div
+          className="lli-scroll"
+          style={{
+            padding: 10,
+            maxHeight: 280,
+            overflowY: 'auto'
+          }}
+        >
+          <CollapsibleText text={systemPrompt} mono />
         </div>
       )}
     </div>
   )
 }
 
-export function MessageView({ conversation, requestJson, responseJson }: MessageViewProps) {
+function ToolCallCard({ tc }: { tc: NormalizedToolCall }) {
+  const [expanded, setExpanded] = useState(true)
+  const formattedArgs = formatToolCallArgs(tc.args)
+  const copyText = formatToolCallForCopy(tc)
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <div
+      style={{
+        borderRadius: 6,
+        border: '1px solid rgba(245, 158, 11, 0.4)',
+        backgroundColor: 'rgba(245, 158, 11, 0.06)',
+        overflow: 'hidden'
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          padding: '6px 10px',
+          backgroundColor: 'rgba(245, 158, 11, 0.13)',
+          borderBottom: expanded ? '1px solid rgba(245, 158, 11, 0.25)' : 'none'
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setExpanded(prev => !prev)}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            flex: 1,
+            minWidth: 0,
+            background: 'none',
+            border: 'none',
+            padding: 0,
+            cursor: 'pointer',
+            textAlign: 'left',
+            fontFamily: MONO_FONT,
+            fontSize: 11.5,
+            fontWeight: 700,
+            color: '#d97706'
+          }}
+        >
+          <span>{expanded ? '▾' : '▸'}</span>
+          <span
+            style={{
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap'
+            }}
+          >
+            Tool Call: {tc.name}
+          </span>
+          {tc.id && (
+            <span
+              style={{
+                fontWeight: 400,
+                fontSize: 10,
+                color: 'var(--ui-text-tertiary)',
+                flexShrink: 0
+              }}
+            >
+              {tc.id}
+            </span>
+          )}
+        </button>
+        <CopyButton text={copyText} label="Copy" showLabel appearance="inline" />
+      </div>
+
+      {expanded && (
+        <div style={{ padding: '8px 10px' }}>
+          <div
+            className="lli-nosel"
+            style={{
+              fontSize: 10,
+              fontWeight: 600,
+              letterSpacing: '0.08em',
+              textTransform: 'uppercase',
+              color: 'var(--ui-text-tertiary)',
+              marginBottom: 4
+            }}
+          >
+            Arguments
+          </div>
+          <pre
+            className="lli-scroll"
+            style={{
+              margin: 0,
+              maxHeight: 360,
+              overflowY: 'auto',
+              overflowX: 'auto',
+              whiteSpace: 'pre-wrap',
+              overflowWrap: 'anywhere',
+              fontFamily: MONO_FONT,
+              fontSize: 11.5,
+              lineHeight: 1.5,
+              color: 'var(--ui-text-primary)'
+            }}
+          >
+            {formattedArgs}
+          </pre>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ThinkingBlock({ thinking, defaultOpen }: { thinking: string; defaultOpen: boolean }) {
+  const [open, setOpen] = useState(defaultOpen)
+  return (
+    <div
+      style={{
+        borderLeft: '2.5px solid #8b5cf6',
+        borderRadius: '0 6px 6px 0',
+        backgroundColor: 'rgba(139, 92, 246, 0.08)',
+        padding: '6px 10px'
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          marginBottom: open ? 4 : 0
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setOpen(prev => !prev)}
+          style={{
+            background: 'none',
+            border: 'none',
+            padding: 0,
+            cursor: 'pointer',
+            fontSize: 10.5,
+            fontWeight: 700,
+            letterSpacing: '0.06em',
+            textTransform: 'uppercase',
+            color: '#8b5cf6'
+          }}
+        >
+          {open ? '▾ Thinking' : `▸ Thinking (${thinking.length.toLocaleString()} chars)`}
+        </button>
+        <CopyButton text={thinking} label="Copy" showLabel appearance="inline" />
+      </div>
+      {open && (
+        <div
+          className="lli-scroll"
+          style={{
+            maxHeight: 340,
+            overflowY: 'auto'
+          }}
+        >
+          <CollapsibleText
+            text={thinking}
+            style={{ fontStyle: 'italic', color: 'var(--ui-text-secondary)' }}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ToolResultBlock({
+  content,
+  toolName,
+  toolCallId,
+  isError,
+  roleLabel = 'Tool Result',
+  headerExtras
+}: {
+  content: string
+  toolName?: string
+  toolCallId?: string
+  isError?: boolean
+  roleLabel?: string
+  headerExtras?: ReactNode
+}) {
+  const accent = isError ? '#ef4444' : '#10b981'
+  const bg = isError ? 'rgba(239, 68, 68, 0.07)' : 'rgba(16, 185, 129, 0.07)'
+
+  return (
+    <div
+      style={{
+        borderLeft: `2.5px solid ${accent}`,
+        borderRadius: '0 6px 6px 0',
+        backgroundColor: bg,
+        padding: '7px 10px'
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          marginBottom: 4
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
+          <span
+            style={{
+              fontSize: 10.5,
+              fontWeight: 700,
+              letterSpacing: '0.06em',
+              textTransform: 'uppercase',
+              color: accent
+            }}
+          >
+            {isError ? `${roleLabel} (error)` : roleLabel}
+          </span>
+          {toolName && (
+            <Badge variant="outline" size="xs">
+              {toolName}
+            </Badge>
+          )}
+          {toolCallId && (
+            <span
+              style={{
+                fontFamily: MONO_FONT,
+                fontSize: 10,
+                color: 'var(--ui-text-tertiary)'
+              }}
+            >
+              {toolCallId}
+            </span>
+          )}
+          {headerExtras}
+        </div>
+        {content && <CopyButton text={content} label="Copy" showLabel appearance="inline" />}
+      </div>
+      <div
+        className="lli-scroll"
+        style={{
+          maxHeight: 360,
+          overflowY: 'auto'
+        }}
+      >
+        <CollapsibleText text={content || '(empty output)'} mono limit={1400} />
+      </div>
+    </div>
+  )
+}
+
+function RoleAvatar({ role }: { role: NormalizedMessage['role'] }) {
+  const isUser = role === 'user'
+  const bg = isUser ? '#2563eb' : role === 'developer' ? '#0ea5e9' : '#7c3aed'
+  const label = isUser ? 'U' : role === 'developer' ? 'D' : 'A'
+  return (
+    <div
+      className="lli-nosel"
+      style={{
+        width: 26,
+        height: 26,
+        borderRadius: '9999px',
+        backgroundColor: bg,
+        color: '#ffffff',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontSize: 11,
+        fontWeight: 700,
+        flexShrink: 0,
+        marginTop: 4
+      }}
+    >
+      {label}
+    </div>
+  )
+}
+
+function ChatMessageRow({ msg }: { msg: NormalizedMessage }) {
+  if (msg.role === 'tool') {
+    return (
+      <div style={{ display: 'flex', justifyContent: 'flex-start', width: '100%' }}>
+        <div style={{ width: '94%' }}>
+          <ToolResultBlock
+            content={msg.text}
+            toolName={msg.toolName}
+            toolCallId={msg.toolCallId}
+            roleLabel="Tool Output"
+          />
+        </div>
+      </div>
+    )
+  }
+
+  const isUser = msg.role === 'user'
+  const copyPayload = formatMessageForCopy(msg)
+
+  const bubbleStyle: CSSProperties = isUser
+    ? {
+        borderRadius: '12px 3px 12px 12px',
+        border: '1px solid rgba(37, 99, 235, 0.35)',
+        backgroundColor: 'rgba(37, 99, 235, 0.08)',
+        padding: '10px 12px',
+        minWidth: 0,
+        flex: 1
+      }
+    : {
+        borderRadius: '3px 12px 12px 12px',
+        border:
+          msg.source === 'response'
+            ? '1px solid rgba(16, 185, 129, 0.45)'
+            : '1px solid var(--ui-stroke-secondary)',
+        backgroundColor: 'var(--ui-bg-secondary)',
+        padding: '10px 12px',
+        minWidth: 0,
+        flex: 1
+      }
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        width: '100%',
+        justifyContent: isUser ? 'flex-end' : 'flex-start'
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: isUser ? 'row-reverse' : 'row',
+          alignItems: 'flex-start',
+          gap: 8,
+          maxWidth: isUser ? '88%' : '96%',
+          width: msg.toolCalls && msg.toolCalls.length > 0 ? '96%' : undefined
+        }}
+      >
+        <RoleAvatar role={msg.role} />
+        <div style={bubbleStyle}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              marginBottom: 6
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  letterSpacing: '0.07em',
+                  textTransform: 'uppercase',
+                  color: 'var(--ui-text-tertiary)'
+                }}
+              >
+                {msg.role}
+              </span>
+              {msg.source === 'response' && (
+                <Badge variant="success" size="xs">
+                  response
+                </Badge>
+              )}
+              {msg.toolCalls && msg.toolCalls.length > 0 && (
+                <Badge variant="warn" size="xs">
+                  {msg.toolCalls.length} tool{msg.toolCalls.length > 1 ? 's' : ''}
+                </Badge>
+              )}
+            </div>
+            {copyPayload && (
+              <CopyButton text={copyPayload} label="Copy" showLabel appearance="inline" />
+            )}
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {msg.thinking && (
+              <ThinkingBlock thinking={msg.thinking} defaultOpen={msg.source === 'response'} />
+            )}
+
+            {msg.text && <CollapsibleText text={msg.text} />}
+
+            {msg.toolCalls && msg.toolCalls.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {msg.toolCalls.map((tc, idx) => (
+                  <ToolCallCard key={`${tc.id ?? tc.name}-${idx}`} tc={tc} />
+                ))}
+              </div>
+            )}
+
+            {msg.toolResults && msg.toolResults.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {msg.toolResults.map((tr: NormalizedToolResult, idx: number) => (
+                  <ToolResultBlock
+                    key={`${tr.toolUseId ?? 'res'}-${idx}`}
+                    content={tr.content}
+                    toolCallId={tr.toolUseId}
+                    isError={tr.isError}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function MessageView({
+  conversation,
+  requestJson,
+  responseJson,
+  errorJson,
+  requestStatus
+}: MessageViewProps) {
+  const contextMessages = conversation.messages.filter(m => m.source === 'request')
+  const responseMessages = conversation.messages.filter(m => m.source === 'response')
+  const hasErrorPayload = requestStatus === 'error' || errorJson != null
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       {conversation.messagesTruncated && (
         <div
           style={{
@@ -284,7 +604,7 @@ export function MessageView({ conversation, requestJson, responseJson }: Message
         </div>
       )}
 
-      {!conversation.recognized && (
+      {!conversation.recognized && !hasErrorPayload && (
         <div
           style={{
             borderRadius: 6,
@@ -302,7 +622,7 @@ export function MessageView({ conversation, requestJson, responseJson }: Message
             style={{
               margin: 0,
               overflowX: 'auto',
-              fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+              fontFamily: MONO_FONT,
               fontSize: 11,
               color: 'var(--ui-text-tertiary)'
             }}
@@ -312,18 +632,86 @@ export function MessageView({ conversation, requestJson, responseJson }: Message
         </div>
       )}
 
-      {conversation.recognized && conversation.messages.length === 0 && (
+      {conversation.systemPrompt && <SystemBanner systemPrompt={conversation.systemPrompt} />}
+
+      {contextMessages.length > 0 && (
+        <>
+          <SectionDivider label={`Context History (${contextMessages.length})`} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {contextMessages.map((msg, idx) => (
+              <ChatMessageRow key={`ctx-${idx}`} msg={msg} />
+            ))}
+          </div>
+        </>
+      )}
+
+      {(responseMessages.length > 0 || hasErrorPayload) && (
+        <>
+          <SectionDivider
+            label={hasErrorPayload && responseMessages.length === 0 ? 'Request Error' : 'Model Response'}
+            accentColor={hasErrorPayload && responseMessages.length === 0 ? '#ef4444' : '#10b981'}
+          />
+          {responseMessages.map((msg, idx) => (
+            <ChatMessageRow key={`resp-${idx}`} msg={msg} />
+          ))}
+          {responseMessages.length === 0 && hasErrorPayload && (
+            <div
+              style={{
+                borderRadius: 8,
+                border: '1px solid rgba(239, 68, 68, 0.45)',
+                backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                padding: 10
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: 6
+                }}
+              >
+                <Badge variant="destructive" size="xs">
+                  error
+                </Badge>
+                {errorJson != null && (
+                  <CopyButton
+                    text={JSON.stringify(errorJson, null, 2)}
+                    label="Copy"
+                    showLabel
+                    appearance="inline"
+                  />
+                )}
+              </div>
+              <pre
+                className="lli-scroll"
+                style={{
+                  margin: 0,
+                  overflowX: 'auto',
+                  whiteSpace: 'pre-wrap',
+                  overflowWrap: 'anywhere',
+                  fontFamily: MONO_FONT,
+                  fontSize: 11.5,
+                  color: 'var(--ui-text-primary)'
+                }}
+              >
+                {errorJson != null
+                  ? JSON.stringify(errorJson, null, 2)
+                  : 'API request failed without an error payload.'}
+              </pre>
+            </div>
+          )}
+        </>
+      )}
+
+      {conversation.recognized && conversation.messages.length === 0 && !hasErrorPayload && (
         <div style={{ padding: 16 }}>
           <EmptyState
-            title="No non-system messages"
+            title="No messages captured"
             description="Check the System, Tools, or Raw JSON tabs for request details."
           />
         </div>
       )}
-
-      {conversation.messages.map((msg, idx) => (
-        <MessageCard key={idx} msg={msg} />
-      ))}
     </div>
   )
 }

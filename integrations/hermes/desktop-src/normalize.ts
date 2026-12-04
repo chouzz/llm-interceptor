@@ -17,6 +17,7 @@ export interface NormalizedMessage {
   toolCalls?: NormalizedToolCall[]
   toolResults?: NormalizedToolResult[]
   toolCallId?: string
+  toolName?: string
   source: 'request' | 'response'
 }
 
@@ -387,6 +388,7 @@ function normalizeWireMessage(raw: unknown, source: 'request' | 'response'): Nor
       role: 'tool',
       text: stringifyContent(raw.output),
       toolCallId: typeof raw.call_id === 'string' ? raw.call_id : undefined,
+      toolName: typeof raw.name === 'string' && raw.name ? raw.name : undefined,
       source
     }
   }
@@ -418,8 +420,47 @@ function normalizeWireMessage(raw: unknown, source: 'request' | 'response'): Nor
     toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     toolResults: blocks.toolResults.length > 0 ? blocks.toolResults : undefined,
     toolCallId: typeof raw.tool_call_id === 'string' ? raw.tool_call_id : undefined,
+    toolName: typeof raw.name === 'string' && raw.name ? raw.name : undefined,
     source
   }
+}
+
+export function formatToolCallArgs(args: unknown): string {
+  if (typeof args === 'string') return args
+  try {
+    return JSON.stringify(args ?? {}, null, 2)
+  } catch {
+    return String(args)
+  }
+}
+
+export function formatToolCallForCopy(tc: NormalizedToolCall): string {
+  const header = tc.id ? `[Tool Call: ${tc.name} (${tc.id})]` : `[Tool Call: ${tc.name}]`
+  return `${header}\n${formatToolCallArgs(tc.args)}`
+}
+
+export function formatMessageForCopy(msg: NormalizedMessage): string {
+  const sections: string[] = []
+  if (msg.text.trim()) {
+    sections.push(msg.text)
+  }
+  if (msg.toolCalls && msg.toolCalls.length > 0) {
+    sections.push(msg.toolCalls.map(formatToolCallForCopy).join('\n\n'))
+  }
+  if (msg.toolResults && msg.toolResults.length > 0) {
+    sections.push(
+      msg.toolResults
+        .map(tr => {
+          const label = tr.toolUseId ? `[Tool Result: ${tr.toolUseId}]` : '[Tool Result]'
+          return `${label}\n${tr.content}`
+        })
+        .join('\n\n')
+    )
+  }
+  if (sections.length === 0 && msg.thinking?.trim()) {
+    sections.push(msg.thinking)
+  }
+  return sections.join('\n\n')
 }
 
 function extractResponseMessage(responseJson: unknown): NormalizedMessage | null {
@@ -430,6 +471,12 @@ function extractResponseMessage(responseJson: unknown): NormalizedMessage | null
       'response'
     )
   }
+  if (responseJson._truncated === true && typeof responseJson.preview === 'string') {
+    const recovered = recoverTruncatedJson(responseJson.preview)
+    if (isRecord(recovered)) {
+      return extractResponseMessage(recovered)
+    }
+  }
   if (isRecord(responseJson.assistant_message)) {
     return normalizeWireMessage({ role: 'assistant', ...responseJson.assistant_message }, 'response')
   }
@@ -439,6 +486,29 @@ function extractResponseMessage(responseJson: unknown): NormalizedMessage | null
   }
   if (Array.isArray(responseJson.content)) {
     return normalizeWireMessage({ role: 'assistant', content: responseJson.content }, 'response')
+  }
+  if (Array.isArray(responseJson.output)) {
+    const texts: string[] = []
+    const thinkingParts: string[] = []
+    const toolCalls: NormalizedToolCall[] = []
+    let recognized = false
+    for (const item of responseJson.output) {
+      const msg = normalizeWireMessage(item, 'response')
+      if (!msg) continue
+      recognized = true
+      if (msg.text) texts.push(msg.text)
+      if (msg.thinking) thinkingParts.push(msg.thinking)
+      if (msg.toolCalls) toolCalls.push(...msg.toolCalls)
+    }
+    if (recognized) {
+      return {
+        role: 'assistant',
+        text: texts.join('\n').trim(),
+        thinking: thinkingParts.join('\n\n').trim() || undefined,
+        toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+        source: 'response'
+      }
+    }
   }
   return null
 }
