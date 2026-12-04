@@ -22,6 +22,7 @@ interface SessionListProps {
   selectedId: string | null
   isLoading: boolean
   collapsed: boolean
+  width?: number
   showDiagnostics: boolean
   onToggleCollapse: () => void
   onToggleDiagnostics: () => void
@@ -33,6 +34,7 @@ export function SessionList({
   selectedId,
   isLoading,
   collapsed,
+  width = 240,
   showDiagnostics,
   onToggleCollapse,
   onToggleDiagnostics,
@@ -94,9 +96,8 @@ export function SessionList({
     <div
       style={{
         ...PANE_COLUMN_STYLE,
-        width: 240,
-        flexShrink: 0,
-        borderRight: '1px solid var(--ui-stroke-secondary)'
+        width,
+        flexShrink: 0
       }}
     >
       <div
@@ -199,6 +200,8 @@ export function SessionList({
                   flexDirection: 'column',
                   gap: 4,
                   width: '100%',
+                  minWidth: 0,
+                  overflow: 'hidden',
                   borderRadius: 6,
                   border: active
                     ? '1px solid var(--ui-accent)'
@@ -215,10 +218,19 @@ export function SessionList({
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     gap: 6,
-                    width: '100%'
+                    width: '100%',
+                    minWidth: 0
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      minWidth: 0,
+                      overflow: 'hidden'
+                    }}
+                  >
                     <StatusDot tone={session.error_count > 0 ? 'bad' : 'good'} />
                     <span
                       title={hasDistinctTitle ? `${session.title} (${session.session_id})` : session.session_id}
@@ -238,7 +250,11 @@ export function SessionList({
                     </span>
                   </div>
                   {session.platform && (
-                    <Badge variant="outline" size="xs">
+                    <Badge
+                      variant="outline"
+                      size="xs"
+                      style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                    >
                       {session.platform}
                     </Badge>
                   )}
@@ -291,17 +307,26 @@ export function SessionList({
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
+                    gap: 6,
                     width: '100%',
+                    minWidth: 0,
                     fontSize: 11,
                     fontVariantNumeric: 'tabular-nums',
                     color: 'var(--ui-text-tertiary)'
                   }}
                 >
-                  <span>
+                  <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
                     {session.request_count} req
                     {session.error_count > 0 ? ` · ${session.error_count} err` : ''}
                   </span>
-                  <span>
+                  <span
+                    style={{
+                      minWidth: 0,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
                     ⬆{formatTokens(session.input_tokens)} ⬇{formatTokens(session.output_tokens)} ·{' '}
                     {session.last_at ? relativeTime(session.last_at * 1000) : '—'}
                   </span>
