@@ -169,6 +169,10 @@ test('formatToolOutput pretty-prints valid JSON object/array strings and preserv
     '{\n  "ok": true,\n  "items": [\n    1,\n    2\n  ]\n}'
   )
   assert.equal(formatToolOutput('  [{"id":"a"}]  '), '[\n  {\n    "id": "a"\n  }\n]')
+  assert.equal(
+    formatToolOutput('{"id":9007199254740993,"value":1e400,"empty":{},"arr":[]}'),
+    '{\n  "id": 9007199254740993,\n  "value": 1e400,\n  "empty": {},\n  "arr": []\n}'
+  )
   assert.equal(formatToolOutput('[2026-12-04] plain log line'), '[2026-12-04] plain log line')
   assert.equal(formatToolOutput('{"truncated": '), '{"truncated": ')
   assert.equal(formatToolOutput('123'), '123')

@@ -218,7 +218,7 @@ var PLUGIN_CSS = `
 .lli-copy-bubble:focus-within > .lli-copy-bubble-header > .lli-copy-target {
   opacity: 1;
 }
-.lli-copy-bubble:has(.lli-copy-scope:hover) > .lli-copy-bubble-header > .lli-copy-target {
+.lli-copy-bubble:has(.lli-copy-scope:hover) > .lli-copy-bubble-header > .lli-copy-target:not(:focus-within) {
   opacity: 0;
 }
 @media (hover: none) {
@@ -830,6 +830,75 @@ function formatToolCallArgs(args) {
     return String(args);
   }
 }
+function prettyPrintValidJson(trimmed) {
+  let out = "";
+  let indent = 0;
+  let i = 0;
+  const n = trimmed.length;
+  while (i < n) {
+    const ch = trimmed[i];
+    if (ch === " " || ch === "	" || ch === "\n" || ch === "\r") {
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      const start2 = i++;
+      while (i < n) {
+        if (trimmed[i] === "\\") {
+          i += 2;
+        } else if (trimmed[i] === '"') {
+          i++;
+          break;
+        } else {
+          i++;
+        }
+      }
+      out += trimmed.slice(start2, i);
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      let j = i + 1;
+      while (j < n && (trimmed[j] === " " || trimmed[j] === "	" || trimmed[j] === "\n" || trimmed[j] === "\r")) {
+        j++;
+      }
+      const closer = ch === "{" ? "}" : "]";
+      if (j < n && trimmed[j] === closer) {
+        out += ch + closer;
+        i = j + 1;
+      } else {
+        indent++;
+        out += `${ch}
+${"  ".repeat(indent)}`;
+        i++;
+      }
+      continue;
+    }
+    if (ch === "}" || ch === "]") {
+      indent = Math.max(0, indent - 1);
+      out += `
+${"  ".repeat(indent)}${ch}`;
+      i++;
+      continue;
+    }
+    if (ch === ":") {
+      out += ": ";
+      i++;
+      continue;
+    }
+    if (ch === ",") {
+      out += `,
+${"  ".repeat(indent)}`;
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < n && !' 	\n\r{}[],:"'.includes(trimmed[i])) {
+      i++;
+    }
+    out += trimmed.slice(start, i);
+  }
+  return out;
+}
 function formatToolOutput(content) {
   const trimmed = content.trim();
   if (!trimmed || trimmed[0] !== "{" && trimmed[0] !== "[") {
@@ -838,7 +907,7 @@ function formatToolOutput(content) {
   try {
     const parsed = JSON.parse(trimmed);
     if (parsed !== null && typeof parsed === "object") {
-      return JSON.stringify(parsed, null, 2);
+      return prettyPrintValidJson(trimmed);
     }
   } catch {
   }

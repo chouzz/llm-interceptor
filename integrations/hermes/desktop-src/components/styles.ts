@@ -55,7 +55,7 @@ const PLUGIN_CSS = `
 .lli-copy-bubble:focus-within > .lli-copy-bubble-header > .lli-copy-target {
   opacity: 1;
 }
-.lli-copy-bubble:has(.lli-copy-scope:hover) > .lli-copy-bubble-header > .lli-copy-target {
+.lli-copy-bubble:has(.lli-copy-scope:hover) > .lli-copy-bubble-header > .lli-copy-target:not(:focus-within) {
   opacity: 0;
 }
 @media (hover: none) {
