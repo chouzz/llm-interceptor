@@ -9,7 +9,7 @@ import {
   host as host3,
   useQueryClient as useQueryClient4
 } from "@hermes/plugin-sdk";
-import { useEffect as useEffect3 } from "react";
+import { useEffect as useEffect4 } from "react";
 
 // api.ts
 var activeCtx = null;
@@ -75,7 +75,7 @@ function formatTimeClock(epochSec) {
 }
 
 // components/InspectorPage.tsx
-import { useEffect, useMemo as useMemo5, useState as useState5 } from "react";
+import { useCallback as useCallback2, useEffect as useEffect2, useMemo as useMemo5, useRef as useRef2, useState as useState5 } from "react";
 import { EmptyState as EmptyState7, host, useQueryClient as useQueryClient2 } from "@hermes/plugin-sdk";
 
 // queries.ts
@@ -2297,7 +2297,7 @@ var VALID_TABS = /* @__PURE__ */ new Set(["chat", "system", "tools", "usage", "r
 function parseDetailTab(value) {
   return typeof value === "string" && VALID_TABS.has(value) ? value : "chat";
 }
-function RequestDetail({ requestId, tab, onTabChange }) {
+function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
   const { data, isLoading, error } = useRequestDetail(requestId);
   const conversation = useMemo3(
     () => data ? normalizeConversation(data.request_json, data.response_json) : null,
@@ -2375,7 +2375,7 @@ function RequestDetail({ requestId, tab, onTabChange }) {
             },
             children: [
               "#",
-              data.id
+              requestSeq ?? data.id
             ]
           }
         ),
@@ -2503,6 +2503,7 @@ function RequestDetail({ requestId, tab, onTabChange }) {
 }
 
 // components/RequestList.tsx
+import { useCallback, useEffect, useRef } from "react";
 import {
   Badge as Badge7,
   Button as Button4,
@@ -2520,6 +2521,7 @@ import { jsx as jsx8, jsxs as jsxs8 } from "react/jsx-runtime";
 function RequestList({
   sessionId,
   requests,
+  totalCount,
   hasMore,
   isLoading,
   isLoadingMore,
@@ -2534,6 +2536,36 @@ function RequestList({
   onClearSession,
   isClearing
 }) {
+  const scrollRef = useRef(null);
+  const sentinelRef = useRef(null);
+  const maybeLoadMore = useCallback(() => {
+    if (!hasMore || isLoading || isLoadingMore) return;
+    onLoadMore();
+  }, [hasMore, isLoading, isLoadingMore, onLoadMore]);
+  useEffect(() => {
+    const root = scrollRef.current;
+    const target = sentinelRef.current;
+    if (!root || !target || !hasMore) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          maybeLoadMore();
+        }
+      },
+      { root, rootMargin: "120px" }
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasMore, maybeLoadMore, requests.length]);
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
+      maybeLoadMore();
+    }
+  };
+  const badgeCountLabel = statusFilter === "all" ? String(totalCount || requests.length) : `${requests.length}${hasMore ? "+" : ""}/${totalCount || requests.length}`;
   if (collapsed) {
     return /* @__PURE__ */ jsxs8("div", { className: "lli-nosel", style: COLLAPSED_PANE_STYLE, children: [
       /* @__PURE__ */ jsx8(
@@ -2561,7 +2593,7 @@ function RequestList({
           },
           children: [
             "REQUESTS (",
-            requests.length,
+            badgeCountLabel,
             ")"
           ]
         }
@@ -2661,10 +2693,7 @@ function RequestList({
                       children: "Requests"
                     }
                   ),
-                  /* @__PURE__ */ jsxs8(Badge7, { variant: "muted", size: "xs", children: [
-                    requests.length,
-                    hasMore ? "+" : ""
-                  ] })
+                  /* @__PURE__ */ jsx8(Badge7, { variant: "muted", size: "xs", children: badgeCountLabel })
                 ] }),
                 /* @__PURE__ */ jsx8("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: /* @__PURE__ */ jsx8(
                   Button4,
@@ -2713,136 +2742,164 @@ function RequestList({
         ]
       }
     ),
-    /* @__PURE__ */ jsx8("div", { className: "lli-scroll", style: { ...PANE_SCROLL_BODY_STYLE, padding: 8 }, children: /* @__PURE__ */ jsxs8("div", { style: { display: "flex", flexDirection: "column", gap: 6 }, children: [
-      isLoading && Array.from({ length: 8 }).map((_, idx) => /* @__PURE__ */ jsx8(Skeleton3, { className: "h-12 w-full rounded-md" }, idx)),
-      !isLoading && requests.length === 0 && /* @__PURE__ */ jsx8(
-        "div",
-        {
-          style: {
-            padding: "32px 12px",
-            textAlign: "center",
-            fontSize: 12,
-            color: "var(--ui-text-tertiary)"
-          },
-          children: "No requests match the current filter."
-        }
-      ),
-      requests.map((req) => {
-        const active = selectedId === req.id;
-        const isError = req.status === "error";
-        return /* @__PURE__ */ jsxs8(
-          RowButton,
-          {
-            onClick: () => onSelect(req.id),
-            className: "lli-row",
-            style: {
-              display: "flex",
-              flexDirection: "column",
-              gap: 4,
-              width: "100%",
-              borderRadius: 6,
-              border: active ? "1px solid var(--ui-accent)" : isError ? "1px solid rgba(239, 68, 68, 0.45)" : "1px solid var(--ui-stroke-secondary)",
-              backgroundColor: active ? "var(--ui-bg-quaternary)" : isError ? "rgba(239, 68, 68, 0.06)" : "transparent",
-              padding: "8px 10px",
-              textAlign: "left",
-              cursor: "pointer"
-            },
-            children: [
-              /* @__PURE__ */ jsxs8(
-                "div",
-                {
-                  style: {
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 6,
-                    width: "100%"
-                  },
-                  children: [
-                    /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 }, children: [
-                      /* @__PURE__ */ jsx8(StatusDot3, { tone: isError ? "bad" : "good" }),
-                      /* @__PURE__ */ jsxs8(
-                        "span",
-                        {
-                          style: {
-                            fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
-                            fontSize: 11,
-                            fontVariantNumeric: "tabular-nums",
-                            color: "var(--ui-text-tertiary)",
-                            flexShrink: 0
-                          },
-                          children: [
-                            "#",
-                            req.id,
-                            " ",
-                            formatTimeClock(req.started_at ?? req.recorded_at)
-                          ]
-                        }
-                      )
-                    ] }),
-                    /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }, children: [
-                      req.is_auxiliary === 1 && /* @__PURE__ */ jsx8(Badge7, { variant: "warn", size: "xs", children: req.aux_task ?? "aux" }),
-                      isError && /* @__PURE__ */ jsx8(Badge7, { variant: "destructive", size: "xs", children: req.status_code ?? "err" })
-                    ] })
-                  ]
-                }
-              ),
-              /* @__PURE__ */ jsx8(
-                "div",
-                {
-                  style: {
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                    fontSize: 12,
-                    fontWeight: 500,
-                    color: "var(--ui-text-primary)",
-                    width: "100%"
-                  },
-                  children: req.response_model ?? req.model ?? "unknown"
-                }
-              ),
-              /* @__PURE__ */ jsxs8(
-                "div",
-                {
-                  style: {
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    width: "100%",
-                    fontSize: 11,
-                    fontVariantNumeric: "tabular-nums",
-                    color: "var(--ui-text-tertiary)"
-                  },
-                  children: [
-                    /* @__PURE__ */ jsxs8("span", { children: [
-                      "\u2B06",
-                      formatTokens(req.input_tokens),
-                      " \u2B07",
-                      formatTokens(req.output_tokens),
-                      req.finish_reason ? ` \xB7 ${req.finish_reason}` : ""
-                    ] }),
-                    /* @__PURE__ */ jsx8("span", { children: formatDuration(req.duration_ms) })
-                  ]
-                }
-              )
-            ]
-          },
-          req.id
-        );
-      }),
-      hasMore && /* @__PURE__ */ jsx8(
-        Button4,
-        {
-          variant: "outline",
-          size: "sm",
-          style: { marginTop: 4, width: "100%" },
-          disabled: isLoadingMore,
-          onClick: onLoadMore,
-          children: isLoadingMore ? "Loading..." : "Load older requests"
-        }
-      )
-    ] }) })
+    /* @__PURE__ */ jsx8(
+      "div",
+      {
+        ref: scrollRef,
+        onScroll: handleScroll,
+        className: "lli-scroll",
+        style: { ...PANE_SCROLL_BODY_STYLE, padding: 8 },
+        children: /* @__PURE__ */ jsxs8("div", { style: { display: "flex", flexDirection: "column", gap: 6 }, children: [
+          isLoading && Array.from({ length: 8 }).map((_, idx) => /* @__PURE__ */ jsx8(Skeleton3, { className: "h-12 w-full rounded-md" }, idx)),
+          !isLoading && requests.length === 0 && /* @__PURE__ */ jsx8(
+            "div",
+            {
+              style: {
+                padding: "32px 12px",
+                textAlign: "center",
+                fontSize: 12,
+                color: "var(--ui-text-tertiary)"
+              },
+              children: "No requests match the current filter."
+            }
+          ),
+          requests.map((req) => {
+            const active = selectedId === req.id;
+            const isError = req.status === "error";
+            const toolCallCount = req.assistant_tool_call_count ?? 0;
+            const seqNumber = req.session_seq ?? req.id;
+            return /* @__PURE__ */ jsxs8(
+              RowButton,
+              {
+                onClick: () => onSelect(req.id),
+                className: "lli-row",
+                style: {
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 5,
+                  width: "100%",
+                  borderRadius: 6,
+                  border: active ? "1px solid var(--ui-accent)" : isError ? "1px solid rgba(239, 68, 68, 0.45)" : "1px solid var(--ui-stroke-secondary)",
+                  backgroundColor: active ? "var(--ui-bg-quaternary)" : isError ? "rgba(239, 68, 68, 0.06)" : "transparent",
+                  padding: "8px 10px",
+                  textAlign: "left",
+                  cursor: "pointer"
+                },
+                children: [
+                  /* @__PURE__ */ jsxs8(
+                    "div",
+                    {
+                      style: {
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 6,
+                        width: "100%"
+                      },
+                      children: [
+                        /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 }, children: [
+                          /* @__PURE__ */ jsx8(StatusDot3, { tone: isError ? "bad" : "good" }),
+                          /* @__PURE__ */ jsxs8(
+                            "span",
+                            {
+                              style: {
+                                fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                                fontSize: 12,
+                                fontWeight: 600,
+                                fontVariantNumeric: "tabular-nums",
+                                color: "var(--ui-text-primary)",
+                                flexShrink: 0
+                              },
+                              children: [
+                                "#",
+                                seqNumber
+                              ]
+                            }
+                          ),
+                          /* @__PURE__ */ jsx8(
+                            "span",
+                            {
+                              style: {
+                                fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                                fontSize: 11,
+                                fontVariantNumeric: "tabular-nums",
+                                color: "var(--ui-text-tertiary)"
+                              },
+                              children: formatTimeClock(req.started_at ?? req.recorded_at)
+                            }
+                          )
+                        ] }),
+                        /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }, children: [
+                          req.is_auxiliary === 1 && /* @__PURE__ */ jsx8(Badge7, { variant: "warn", size: "xs", children: req.aux_task ?? "aux" }),
+                          isError && /* @__PURE__ */ jsx8(Badge7, { variant: "destructive", size: "xs", children: req.status_code ?? "err" }),
+                          /* @__PURE__ */ jsx8(
+                            "span",
+                            {
+                              style: {
+                                fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                                fontSize: 11,
+                                fontVariantNumeric: "tabular-nums",
+                                color: "var(--ui-text-tertiary)"
+                              },
+                              children: formatDuration(req.duration_ms)
+                            }
+                          )
+                        ] })
+                      ]
+                    }
+                  ),
+                  /* @__PURE__ */ jsxs8(
+                    "div",
+                    {
+                      style: {
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 6,
+                        width: "100%",
+                        fontSize: 11,
+                        fontVariantNumeric: "tabular-nums",
+                        color: "var(--ui-text-tertiary)"
+                      },
+                      children: [
+                        /* @__PURE__ */ jsxs8("span", { children: [
+                          "\u2B06",
+                          formatTokens(req.input_tokens),
+                          " \u2B07",
+                          formatTokens(req.output_tokens)
+                        ] }),
+                        /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
+                          toolCallCount > 0 && /* @__PURE__ */ jsxs8(Badge7, { variant: "warn", size: "xs", children: [
+                            toolCallCount,
+                            " tool",
+                            toolCallCount > 1 ? "s" : ""
+                          ] }),
+                          req.finish_reason && toolCallCount === 0 && /* @__PURE__ */ jsx8("span", { children: req.finish_reason })
+                        ] })
+                      ]
+                    }
+                  )
+                ]
+              },
+              req.id
+            );
+          }),
+          hasMore && /* @__PURE__ */ jsx8(
+            "div",
+            {
+              ref: sentinelRef,
+              style: {
+                padding: "8px 4px",
+                textAlign: "center",
+                fontSize: 11,
+                color: "var(--ui-text-tertiary)"
+              },
+              children: isLoadingMore ? "Loading older requests..." : `Scroll to load more (${requests.length}/${totalCount})`
+            }
+          )
+        ] })
+      }
+    )
   ] });
 }
 
@@ -3161,12 +3218,23 @@ function SessionList({
 
 // components/InspectorPage.tsx
 import { jsx as jsx10, jsxs as jsxs10 } from "react/jsx-runtime";
+var MAX_REMEMBERED_SESSIONS = 100;
+function loadRememberedRequests() {
+  try {
+    const raw = getContext().storage.get("selectedRequestBySession", {});
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
 function InspectorPage() {
   const queryClient = useQueryClient2();
   const { data: health, isLoading: healthLoading } = useHealth();
-  useEffect(() => {
+  useEffect2(() => {
     ensureInspectorStyles();
   }, []);
+  const selectedBySessionRef = useRef2(loadRememberedRequests());
+  const loadMoreCooldownUntilRef = useRef2(0);
   const [selectedSessionId, setSelectedSessionId] = useState5(() => {
     try {
       return getContext().storage.get("lastSessionId", null);
@@ -3174,7 +3242,10 @@ function InspectorPage() {
       return null;
     }
   });
-  const [selectedRequestId, setSelectedRequestId] = useState5(null);
+  const [selectedRequestId, setSelectedRequestId] = useState5(() => {
+    if (!selectedSessionId) return null;
+    return selectedBySessionRef.current[selectedSessionId] ?? null;
+  });
   const [detailTab, setDetailTab] = useState5(() => {
     try {
       return parseDetailTab(getContext().storage.get("lastDetailTab", "chat"));
@@ -3189,12 +3260,39 @@ function InspectorPage() {
   const [extraRequests, setExtraRequests] = useState5([]);
   const [extraHasMore, setExtraHasMore] = useState5(null);
   const [loadingMore, setLoadingMore] = useState5(false);
+  const rememberRequestForSession = useCallback2((sessionId, requestId) => {
+    const next = { ...selectedBySessionRef.current };
+    delete next[sessionId];
+    next[sessionId] = requestId;
+    const keys = Object.keys(next);
+    if (keys.length > MAX_REMEMBERED_SESSIONS) {
+      for (const staleKey of keys.slice(0, keys.length - MAX_REMEMBERED_SESSIONS)) {
+        delete next[staleKey];
+      }
+    }
+    selectedBySessionRef.current = next;
+    try {
+      getContext().storage.set("selectedRequestBySession", next);
+    } catch {
+    }
+  }, []);
+  const clearRememberedForSession = useCallback2((sessionId) => {
+    const next = { ...selectedBySessionRef.current };
+    delete next[sessionId];
+    selectedBySessionRef.current = next;
+    try {
+      getContext().storage.set("selectedRequestBySession", next);
+    } catch {
+    }
+  }, []);
   const backendDisabled = !healthLoading && health !== void 0 && !health.ok;
   const sessionsQuery = useSessions(!backendDisabled);
   const sessions = sessionsQuery.data?.sessions ?? [];
-  useEffect(() => {
+  useEffect2(() => {
     if (!selectedSessionId && sessions.length > 0) {
-      setSelectedSessionId(sessions[0].session_id);
+      const firstSid = sessions[0].session_id;
+      setSelectedSessionId(firstSid);
+      setSelectedRequestId(selectedBySessionRef.current[firstSid] ?? null);
     }
   }, [selectedSessionId, sessions]);
   const filters = useMemo5(
@@ -3204,7 +3302,7 @@ function InspectorPage() {
     }),
     [statusFilter]
   );
-  useEffect(() => {
+  useEffect2(() => {
     setExtraRequests([]);
     setExtraHasMore(null);
   }, [selectedSessionId, statusFilter]);
@@ -3217,16 +3315,36 @@ function InspectorPage() {
     return [...head, ...extraRequests.filter((r) => !seen.has(r.id))];
   }, [requestsQuery.data?.requests, extraRequests]);
   const hasMore = extraHasMore ?? Boolean(requestsQuery.data?.has_more);
-  useEffect(() => {
+  const totalCount = requestsQuery.data?.total_count ?? mergedRequests.length;
+  useEffect2(() => {
+    if (!selectedSessionId || requestsQuery.isLoading || !requestsQuery.data) return;
     if (mergedRequests.length === 0) {
-      setSelectedRequestId(null);
+      if (statusFilter === "all") {
+        setSelectedRequestId(null);
+      }
       return;
     }
-    const stillVisible = selectedRequestId != null && mergedRequests.some((req) => req.id === selectedRequestId);
-    if (!stillVisible) {
-      setSelectedRequestId(mergedRequests[0].id);
+    if (selectedRequestId == null) {
+      const newestId = mergedRequests[0].id;
+      setSelectedRequestId(newestId);
+      rememberRequestForSession(selectedSessionId, newestId);
+      return;
     }
-  }, [mergedRequests, selectedRequestId]);
+    if (!hasMore && statusFilter === "all" && !mergedRequests.some((req) => req.id === selectedRequestId)) {
+      const fallbackId = mergedRequests[0].id;
+      setSelectedRequestId(fallbackId);
+      rememberRequestForSession(selectedSessionId, fallbackId);
+    }
+  }, [
+    selectedSessionId,
+    requestsQuery.isLoading,
+    requestsQuery.data,
+    mergedRequests,
+    selectedRequestId,
+    hasMore,
+    statusFilter,
+    rememberRequestForSession
+  ]);
   if (backendDisabled || !healthLoading && !health?.ok && sessionsQuery.error != null) {
     return /* @__PURE__ */ jsx10(
       "div",
@@ -3251,7 +3369,7 @@ function InspectorPage() {
   }
   const handleSelectSession = (sessionId) => {
     setSelectedSessionId(sessionId);
-    setSelectedRequestId(null);
+    setSelectedRequestId(selectedBySessionRef.current[sessionId] ?? null);
     setShowDiagnostics(false);
     try {
       getContext().storage.set("lastSessionId", sessionId);
@@ -3261,16 +3379,22 @@ function InspectorPage() {
   const handleSelectRequest = (id) => {
     setSelectedRequestId(id);
     setShowDiagnostics(false);
+    if (selectedSessionId) {
+      rememberRequestForSession(selectedSessionId, id);
+    }
   };
   const handleLoadMore = async () => {
-    if (!selectedSessionId || mergedRequests.length === 0 || loadingMore) return;
+    if (!selectedSessionId || mergedRequests.length === 0 || loadingMore || !hasMore) return;
+    if (Date.now() < loadMoreCooldownUntilRef.current) return;
     const oldest = mergedRequests[mergedRequests.length - 1];
     setLoadingMore(true);
     try {
       const page = await fetchRequests(selectedSessionId, { ...filters, beforeId: oldest.id });
       setExtraRequests((prev) => [...prev, ...page.requests]);
       setExtraHasMore(page.has_more);
+      loadMoreCooldownUntilRef.current = 0;
     } catch (err) {
+      loadMoreCooldownUntilRef.current = Date.now() + 5e3;
       host.notifyError(err, "Failed to load older requests");
     } finally {
       setLoadingMore(false);
@@ -3278,8 +3402,10 @@ function InspectorPage() {
   };
   const handleClearSession = () => {
     if (!selectedSessionId) return;
-    clearMutation.mutate(selectedSessionId, {
+    const clearedSid = selectedSessionId;
+    clearMutation.mutate(clearedSid, {
       onSuccess: () => {
+        clearRememberedForSession(clearedSid);
         setSelectedRequestId(null);
         setExtraRequests([]);
         setExtraHasMore(null);
@@ -3287,6 +3413,7 @@ function InspectorPage() {
       onError: (err) => host.notifyError(err, "Failed to clear session logs")
     });
   };
+  const selectedRequestSeq = selectedRequestId != null ? mergedRequests.find((req) => req.id === selectedRequestId)?.session_seq ?? null : null;
   return /* @__PURE__ */ jsxs10(
     "div",
     {
@@ -3319,6 +3446,7 @@ function InspectorPage() {
           {
             sessionId: selectedSessionId,
             requests: mergedRequests,
+            totalCount,
             hasMore,
             isLoading: requestsQuery.isLoading,
             isLoadingMore: loadingMore,
@@ -3345,7 +3473,15 @@ function InspectorPage() {
               minHeight: 0,
               overflow: "hidden"
             },
-            children: showDiagnostics ? /* @__PURE__ */ jsx10(DiagnosticsView, { onClose: () => setShowDiagnostics(false) }) : /* @__PURE__ */ jsx10(RequestDetail, { requestId: selectedRequestId, tab: detailTab, onTabChange: setDetailTab })
+            children: showDiagnostics ? /* @__PURE__ */ jsx10(DiagnosticsView, { onClose: () => setShowDiagnostics(false) }) : /* @__PURE__ */ jsx10(
+              RequestDetail,
+              {
+                requestId: selectedRequestId,
+                requestSeq: selectedRequestSeq,
+                tab: detailTab,
+                onTabChange: setDetailTab
+              }
+            )
           }
         )
       ]
@@ -3355,7 +3491,7 @@ function InspectorPage() {
 
 // components/StatusChip.tsx
 import { Tip, cn, host as host2, useQueryClient as useQueryClient3 } from "@hermes/plugin-sdk";
-import { useEffect as useEffect2 } from "react";
+import { useEffect as useEffect3 } from "react";
 import { jsx as jsx11, jsxs as jsxs11 } from "react/jsx-runtime";
 function StatusChip({
   subscribe
@@ -3364,7 +3500,7 @@ function StatusChip({
   const { data: health } = useHealth();
   const enabled = Boolean(health?.ok && health?.statusbar_chip !== false);
   const { data: stats } = useStats("24h", enabled);
-  useEffect2(() => {
+  useEffect3(() => {
     if (!subscribe) return;
     return subscribe(() => invalidateInspectorQueries(queryClient));
   }, [queryClient, subscribe]);
@@ -3396,7 +3532,7 @@ function StatusChip({
 import { Fragment as Fragment2, jsx as jsx12, jsxs as jsxs12 } from "react/jsx-runtime";
 function EventBridge({ onSubscribe }) {
   const queryClient = useQueryClient4();
-  useEffect3(() => {
+  useEffect4(() => {
     return onSubscribe(() => invalidateInspectorQueries(queryClient));
   }, [queryClient, onSubscribe]);
   return null;

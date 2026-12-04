@@ -204,6 +204,31 @@ def test_requests_filtering_pagination_and_validation(api_client: tuple[TestClie
     assert [r["id"] for r in filtered.json()["requests"]] == [id2]
 
 
+def test_requests_per_session_seq_and_total_count(api_client: tuple[TestClient, str]) -> None:
+    client, db_path = api_client
+    # Seed earlier rows in another session so s2 starts at a higher global id
+    for i in range(4):
+        _seed_row(db_path, api_request_id=f"other-{i}", session_id="s-other", status="ok")
+
+    r1 = _seed_row(db_path, api_request_id="s2-1", session_id="s2", status="ok")
+    r2 = _seed_row(db_path, api_request_id="s2-2", session_id="s2", status="error")
+    r3 = _seed_row(db_path, api_request_id="s2-3", session_id="s2", status="ok")
+    assert r1 > 4
+
+    p1 = client.get("/api/plugins/llm-interceptor/requests?session_id=s2&limit=2").json()
+    assert p1["total_count"] == 3
+    assert [(r["id"], r["session_seq"]) for r in p1["requests"]] == [(r3, 3), (r2, 2)]
+
+    p2 = client.get(
+        f"/api/plugins/llm-interceptor/requests?session_id=s2&limit=2&before_id={r2}"
+    ).json()
+    assert [(r["id"], r["session_seq"]) for r in p2["requests"]] == [(r1, 1)]
+
+    err_only = client.get("/api/plugins/llm-interceptor/requests?session_id=s2&status=error").json()
+    assert err_only["total_count"] == 3
+    assert [(r["id"], r["session_seq"]) for r in err_only["requests"]] == [(r2, 2)]
+
+
 def test_request_detail_parses_json_and_handles_corrupt_and_404(
     api_client: tuple[TestClient, str],
 ) -> None:

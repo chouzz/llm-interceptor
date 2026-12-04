@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useRef } from 'react'
 import {
   Badge,
   Button,
@@ -23,6 +24,7 @@ import {
 interface RequestListProps {
   sessionId: string | null
   requests: RequestRow[]
+  totalCount: number
   hasMore: boolean
   isLoading: boolean
   isLoadingMore: boolean
@@ -41,6 +43,7 @@ interface RequestListProps {
 export function RequestList({
   sessionId,
   requests,
+  totalCount,
   hasMore,
   isLoading,
   isLoadingMore,
@@ -55,6 +58,45 @@ export function RequestList({
   onClearSession,
   isClearing
 }: RequestListProps) {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const sentinelRef = useRef<HTMLDivElement>(null)
+
+  const maybeLoadMore = useCallback(() => {
+    if (!hasMore || isLoading || isLoadingMore) return
+    onLoadMore()
+  }, [hasMore, isLoading, isLoadingMore, onLoadMore])
+
+  useEffect(() => {
+    const root = scrollRef.current
+    const target = sentinelRef.current
+    if (!root || !target || !hasMore) return
+
+    if (typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(entry => entry.isIntersecting)) {
+          maybeLoadMore()
+        }
+      },
+      { root, rootMargin: '120px' }
+    )
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [hasMore, maybeLoadMore, requests.length])
+
+  const handleScroll = () => {
+    const el = scrollRef.current
+    if (!el) return
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
+      maybeLoadMore()
+    }
+  }
+
+  const badgeCountLabel =
+    statusFilter === 'all'
+      ? String(totalCount || requests.length)
+      : `${requests.length}${hasMore ? '+' : ''}/${totalCount || requests.length}`
+
   if (collapsed) {
     return (
       <div className="lli-nosel" style={COLLAPSED_PANE_STYLE}>
@@ -78,7 +120,7 @@ export function RequestList({
             userSelect: 'none'
           }}
         >
-          REQUESTS ({requests.length})
+          REQUESTS ({badgeCountLabel})
         </div>
         <span style={{ height: 20 }} />
       </div>
@@ -168,8 +210,7 @@ export function RequestList({
               Requests
             </span>
             <Badge variant="muted" size="xs">
-              {requests.length}
-              {hasMore ? '+' : ''}
+              {badgeCountLabel}
             </Badge>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -215,7 +256,12 @@ export function RequestList({
         </div>
       </div>
 
-      <div className="lli-scroll" style={{ ...PANE_SCROLL_BODY_STYLE, padding: 8 }}>
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        className="lli-scroll"
+        style={{ ...PANE_SCROLL_BODY_STYLE, padding: 8 }}
+      >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {isLoading &&
             Array.from({ length: 8 }).map((_, idx) => (
@@ -236,6 +282,9 @@ export function RequestList({
           {requests.map(req => {
             const active = selectedId === req.id
             const isError = req.status === 'error'
+            const toolCallCount = req.assistant_tool_call_count ?? 0
+            const seqNumber = req.session_seq ?? req.id
+
             return (
               <RowButton
                 key={req.id}
@@ -244,7 +293,7 @@ export function RequestList({
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 4,
+                  gap: 5,
                   width: '100%',
                   borderRadius: 6,
                   border: active
@@ -277,13 +326,25 @@ export function RequestList({
                       style={{
                         fontFamily:
                           'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
-                        fontSize: 11,
+                        fontSize: 12,
+                        fontWeight: 600,
                         fontVariantNumeric: 'tabular-nums',
-                        color: 'var(--ui-text-tertiary)',
+                        color: 'var(--ui-text-primary)',
                         flexShrink: 0
                       }}
                     >
-                      #{req.id} {formatTimeClock(req.started_at ?? req.recorded_at)}
+                      #{seqNumber}
+                    </span>
+                    <span
+                      style={{
+                        fontFamily:
+                          'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+                        fontSize: 11,
+                        fontVariantNumeric: 'tabular-nums',
+                        color: 'var(--ui-text-tertiary)'
+                      }}
+                    >
+                      {formatTimeClock(req.started_at ?? req.recorded_at)}
                     </span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
@@ -297,21 +358,18 @@ export function RequestList({
                         {req.status_code ?? 'err'}
                       </Badge>
                     )}
+                    <span
+                      style={{
+                        fontFamily:
+                          'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+                        fontSize: 11,
+                        fontVariantNumeric: 'tabular-nums',
+                        color: 'var(--ui-text-tertiary)'
+                      }}
+                    >
+                      {formatDuration(req.duration_ms)}
+                    </span>
                   </div>
-                </div>
-
-                <div
-                  style={{
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    fontSize: 12,
-                    fontWeight: 500,
-                    color: 'var(--ui-text-primary)',
-                    width: '100%'
-                  }}
-                >
-                  {req.response_model ?? req.model ?? 'unknown'}
                 </div>
 
                 <div
@@ -319,6 +377,7 @@ export function RequestList({
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
+                    gap: 6,
                     width: '100%',
                     fontSize: 11,
                     fontVariantNumeric: 'tabular-nums',
@@ -327,24 +386,36 @@ export function RequestList({
                 >
                   <span>
                     ⬆{formatTokens(req.input_tokens)} ⬇{formatTokens(req.output_tokens)}
-                    {req.finish_reason ? ` · ${req.finish_reason}` : ''}
                   </span>
-                  <span>{formatDuration(req.duration_ms)}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    {toolCallCount > 0 && (
+                      <Badge variant="warn" size="xs">
+                        {toolCallCount} tool{toolCallCount > 1 ? 's' : ''}
+                      </Badge>
+                    )}
+                    {req.finish_reason && toolCallCount === 0 && (
+                      <span>{req.finish_reason}</span>
+                    )}
+                  </div>
                 </div>
               </RowButton>
             )
           })}
 
           {hasMore && (
-            <Button
-              variant="outline"
-              size="sm"
-              style={{ marginTop: 4, width: '100%' }}
-              disabled={isLoadingMore}
-              onClick={onLoadMore}
+            <div
+              ref={sentinelRef}
+              style={{
+                padding: '8px 4px',
+                textAlign: 'center',
+                fontSize: 11,
+                color: 'var(--ui-text-tertiary)'
+              }}
             >
-              {isLoadingMore ? 'Loading...' : 'Load older requests'}
-            </Button>
+              {isLoadingMore
+                ? 'Loading older requests...'
+                : `Scroll to load more (${requests.length}/${totalCount})`}
+            </div>
           )}
         </div>
       </div>

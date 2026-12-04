@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { EmptyState, host, useQueryClient } from '@hermes/plugin-sdk'
 
 import { fetchRequests, getContext, type RequestRow } from '../api'
@@ -9,6 +9,17 @@ import { RequestList } from './RequestList'
 import { SessionList } from './SessionList'
 import { ensureInspectorStyles } from './styles'
 
+const MAX_REMEMBERED_SESSIONS = 100
+
+function loadRememberedRequests(): Record<string, number> {
+  try {
+    const raw = getContext().storage.get<Record<string, number>>('selectedRequestBySession', {})
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  } catch {
+    return {}
+  }
+}
+
 export function InspectorPage() {
   const queryClient = useQueryClient()
   const { data: health, isLoading: healthLoading } = useHealth()
@@ -17,6 +28,9 @@ export function InspectorPage() {
     ensureInspectorStyles()
   }, [])
 
+  const selectedBySessionRef = useRef<Record<string, number>>(loadRememberedRequests())
+  const loadMoreCooldownUntilRef = useRef<number>(0)
+
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(() => {
     try {
       return getContext().storage.get<string | null>('lastSessionId', null)
@@ -24,7 +38,10 @@ export function InspectorPage() {
       return null
     }
   })
-  const [selectedRequestId, setSelectedRequestId] = useState<number | null>(null)
+  const [selectedRequestId, setSelectedRequestId] = useState<number | null>(() => {
+    if (!selectedSessionId) return null
+    return selectedBySessionRef.current[selectedSessionId] ?? null
+  })
   const [detailTab, setDetailTab] = useState<DetailTab>(() => {
     try {
       return parseDetailTab(getContext().storage.get<string>('lastDetailTab', 'chat'))
@@ -40,13 +57,44 @@ export function InspectorPage() {
   const [extraHasMore, setExtraHasMore] = useState<boolean | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
 
+  const rememberRequestForSession = useCallback((sessionId: string, requestId: number) => {
+    const next: Record<string, number> = { ...selectedBySessionRef.current }
+    delete next[sessionId]
+    next[sessionId] = requestId
+    const keys = Object.keys(next)
+    if (keys.length > MAX_REMEMBERED_SESSIONS) {
+      for (const staleKey of keys.slice(0, keys.length - MAX_REMEMBERED_SESSIONS)) {
+        delete next[staleKey]
+      }
+    }
+    selectedBySessionRef.current = next
+    try {
+      getContext().storage.set('selectedRequestBySession', next)
+    } catch {
+      // ignore storage failures
+    }
+  }, [])
+
+  const clearRememberedForSession = useCallback((sessionId: string) => {
+    const next = { ...selectedBySessionRef.current }
+    delete next[sessionId]
+    selectedBySessionRef.current = next
+    try {
+      getContext().storage.set('selectedRequestBySession', next)
+    } catch {
+      // ignore storage failures
+    }
+  }, [])
+
   const backendDisabled = !healthLoading && health !== undefined && !health.ok
   const sessionsQuery = useSessions(!backendDisabled)
   const sessions = sessionsQuery.data?.sessions ?? []
 
   useEffect(() => {
     if (!selectedSessionId && sessions.length > 0) {
-      setSelectedSessionId(sessions[0].session_id)
+      const firstSid = sessions[0].session_id
+      setSelectedSessionId(firstSid)
+      setSelectedRequestId(selectedBySessionRef.current[firstSid] ?? null)
     }
   }, [selectedSessionId, sessions])
 
@@ -74,19 +122,42 @@ export function InspectorPage() {
   }, [requestsQuery.data?.requests, extraRequests])
 
   const hasMore = extraHasMore ?? Boolean(requestsQuery.data?.has_more)
+  const totalCount = requestsQuery.data?.total_count ?? mergedRequests.length
 
-  // Auto-select newest request on session switch or initial load
+  // Auto-select newest request when no selection is remembered for the session
   useEffect(() => {
+    if (!selectedSessionId || requestsQuery.isLoading || !requestsQuery.data) return
+
     if (mergedRequests.length === 0) {
-      setSelectedRequestId(null)
+      if (statusFilter === 'all') {
+        setSelectedRequestId(null)
+      }
       return
     }
-    const stillVisible =
-      selectedRequestId != null && mergedRequests.some(req => req.id === selectedRequestId)
-    if (!stillVisible) {
-      setSelectedRequestId(mergedRequests[0].id)
+
+    if (selectedRequestId == null) {
+      const newestId = mergedRequests[0].id
+      setSelectedRequestId(newestId)
+      rememberRequestForSession(selectedSessionId, newestId)
+      return
     }
-  }, [mergedRequests, selectedRequestId])
+
+    // If all rows of the session are loaded and the remembered ID no longer exists, recover gracefully
+    if (!hasMore && statusFilter === 'all' && !mergedRequests.some(req => req.id === selectedRequestId)) {
+      const fallbackId = mergedRequests[0].id
+      setSelectedRequestId(fallbackId)
+      rememberRequestForSession(selectedSessionId, fallbackId)
+    }
+  }, [
+    selectedSessionId,
+    requestsQuery.isLoading,
+    requestsQuery.data,
+    mergedRequests,
+    selectedRequestId,
+    hasMore,
+    statusFilter,
+    rememberRequestForSession
+  ])
 
   if (backendDisabled || (!healthLoading && !health?.ok && sessionsQuery.error != null)) {
     return (
@@ -110,7 +181,7 @@ export function InspectorPage() {
 
   const handleSelectSession = (sessionId: string) => {
     setSelectedSessionId(sessionId)
-    setSelectedRequestId(null)
+    setSelectedRequestId(selectedBySessionRef.current[sessionId] ?? null)
     setShowDiagnostics(false)
     try {
       getContext().storage.set('lastSessionId', sessionId)
@@ -122,17 +193,23 @@ export function InspectorPage() {
   const handleSelectRequest = (id: number) => {
     setSelectedRequestId(id)
     setShowDiagnostics(false)
+    if (selectedSessionId) {
+      rememberRequestForSession(selectedSessionId, id)
+    }
   }
 
   const handleLoadMore = async () => {
-    if (!selectedSessionId || mergedRequests.length === 0 || loadingMore) return
+    if (!selectedSessionId || mergedRequests.length === 0 || loadingMore || !hasMore) return
+    if (Date.now() < loadMoreCooldownUntilRef.current) return
     const oldest = mergedRequests[mergedRequests.length - 1]
     setLoadingMore(true)
     try {
       const page = await fetchRequests(selectedSessionId, { ...filters, beforeId: oldest.id })
       setExtraRequests(prev => [...prev, ...page.requests])
       setExtraHasMore(page.has_more)
+      loadMoreCooldownUntilRef.current = 0
     } catch (err) {
+      loadMoreCooldownUntilRef.current = Date.now() + 5000
       host.notifyError(err, 'Failed to load older requests')
     } finally {
       setLoadingMore(false)
@@ -141,8 +218,10 @@ export function InspectorPage() {
 
   const handleClearSession = () => {
     if (!selectedSessionId) return
-    clearMutation.mutate(selectedSessionId, {
+    const clearedSid = selectedSessionId
+    clearMutation.mutate(clearedSid, {
       onSuccess: () => {
+        clearRememberedForSession(clearedSid)
         setSelectedRequestId(null)
         setExtraRequests([])
         setExtraHasMore(null)
@@ -150,6 +229,11 @@ export function InspectorPage() {
       onError: err => host.notifyError(err, 'Failed to clear session logs')
     })
   }
+
+  const selectedRequestSeq =
+    selectedRequestId != null
+      ? mergedRequests.find(req => req.id === selectedRequestId)?.session_seq ?? null
+      : null
 
   return (
     <div
@@ -177,6 +261,7 @@ export function InspectorPage() {
       <RequestList
         sessionId={selectedSessionId}
         requests={mergedRequests}
+        totalCount={totalCount}
         hasMore={hasMore}
         isLoading={requestsQuery.isLoading}
         isLoadingMore={loadingMore}
@@ -204,7 +289,12 @@ export function InspectorPage() {
         {showDiagnostics ? (
           <DiagnosticsView onClose={() => setShowDiagnostics(false)} />
         ) : (
-          <RequestDetail requestId={selectedRequestId} tab={detailTab} onTabChange={setDetailTab} />
+          <RequestDetail
+            requestId={selectedRequestId}
+            requestSeq={selectedRequestSeq}
+            tab={detailTab}
+            onTabChange={setDetailTab}
+          />
         )}
       </div>
     </div>

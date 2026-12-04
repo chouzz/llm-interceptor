@@ -478,8 +478,15 @@ def get_requests(
         )
         params.extend([pat, pat, pat, pat])
 
+    has_filters = bool(status or (q and q.strip()))
+    seq_expr = (
+        "(SELECT COUNT(*) FROM requests r2 "
+        "WHERE r2.session_id = requests.session_id AND r2.id <= requests.id) AS session_seq, "
+        if has_filters
+        else ""
+    )
     sql = (
-        f"SELECT {_storage.LIGHTWEIGHT_COLUMNS} FROM requests "
+        f"SELECT {seq_expr}{_storage.LIGHTWEIGHT_COLUMNS} FROM requests "
         f"WHERE {' AND '.join(clauses)} "
         "ORDER BY id DESC LIMIT ?"
     )
@@ -487,13 +494,28 @@ def get_requests(
 
     conn = _connect()
     try:
+        total_row = conn.execute(
+            "SELECT COUNT(*) FROM requests WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        total_count = int(total_row[0] or 0) if total_row else 0
         rows = conn.execute(sql, params).fetchall()
+        has_more = len(rows) > limit
+        items = [dict(r) for r in rows[:limit]]
+        if items and not has_filters:
+            if before_id is None:
+                top_seq = total_count
+            else:
+                top_row = conn.execute(
+                    "SELECT COUNT(*) FROM requests WHERE session_id = ? AND id <= ?",
+                    (session_id, items[0]["id"]),
+                ).fetchone()
+                top_seq = int(top_row[0] or 0) if top_row else len(items)
+            for idx, item in enumerate(items):
+                item["session_seq"] = max(1, top_seq - idx)
     finally:
         conn.close()
 
-    has_more = len(rows) > limit
-    items = [dict(r) for r in rows[:limit]]
-    return {"requests": items, "has_more": has_more}
+    return {"requests": items, "has_more": has_more, "total_count": total_count}
 
 
 @router.get("/requests/{request_id}")
