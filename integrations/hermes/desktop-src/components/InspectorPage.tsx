@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { EmptyState, host, useQueryClient } from '@hermes/plugin-sdk'
 
 import { fetchRequests, getContext, type RequestRow } from '../api'
@@ -10,6 +10,90 @@ import { SessionList } from './SessionList'
 import { ensureInspectorStyles } from './styles'
 
 const MAX_REMEMBERED_SESSIONS = 100
+const DEFAULT_SESSIONS_WIDTH = 240
+const MIN_SESSIONS_WIDTH = 180
+const MAX_SESSIONS_WIDTH = 480
+const DEFAULT_REQUESTS_WIDTH = 280
+const MIN_REQUESTS_WIDTH = 220
+const MAX_REQUESTS_WIDTH = 520
+const MIN_DETAIL_WIDTH = 260
+const COLLAPSED_PANE_WIDTH = 36
+
+function loadPaneWidth(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = getContext().storage.get<unknown>(key, fallback)
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return Math.max(min, Math.min(max, Math.round(raw)))
+    }
+  } catch {
+    // ignore storage failures
+  }
+  return fallback
+}
+
+function persistPaneWidth(key: string, value: number): void {
+  try {
+    getContext().storage.set(key, value)
+  } catch {
+    // ignore storage failures
+  }
+}
+
+function PaneResizer({
+  label,
+  width,
+  minWidth,
+  maxWidth,
+  dragging,
+  onStartDrag,
+  onStep,
+  onReset
+}: {
+  label: string
+  width: number
+  minWidth: number
+  maxWidth: number
+  dragging: boolean
+  onStartDrag: (e: ReactPointerEvent<HTMLDivElement>) => void
+  onStep: (delta: number) => void
+  onReset: () => void
+}) {
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 40 : 16
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault()
+      onStep(-step)
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault()
+      onStep(step)
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      onReset()
+    }
+  }
+
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={label}
+      aria-valuenow={width}
+      aria-valuemin={minWidth}
+      aria-valuemax={maxWidth}
+      tabIndex={0}
+      className="lli-resizer"
+      data-dragging={dragging ? 'true' : undefined}
+      onKeyDown={handleKeyDown}
+    >
+      <div
+        className="lli-resizer-hit"
+        title="Drag to resize · Double-click to reset"
+        onPointerDown={onStartDrag}
+        onDoubleClick={onReset}
+      />
+    </div>
+  )
+}
 
 interface PagingState {
   scopeKey: string
@@ -57,8 +141,20 @@ export function InspectorPage() {
   })
   const [sessionsCollapsed, setSessionsCollapsed] = useState(false)
   const [requestsCollapsed, setRequestsCollapsed] = useState(false)
+  const [sessionsWidth, setSessionsWidth] = useState(() =>
+    loadPaneWidth('sessionsPaneWidth', DEFAULT_SESSIONS_WIDTH, MIN_SESSIONS_WIDTH, MAX_SESSIONS_WIDTH)
+  )
+  const [requestsWidth, setRequestsWidth] = useState(() =>
+    loadPaneWidth('requestsPaneWidth', DEFAULT_REQUESTS_WIDTH, MIN_REQUESTS_WIDTH, MAX_REQUESTS_WIDTH)
+  )
+  const [draggingPane, setDraggingPane] = useState<'sessions' | 'requests' | null>(null)
+  const [containerWidth, setContainerWidth] = useState(0)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
   const [showDiagnostics, setShowDiagnostics] = useState(false)
   const [statusFilter, setStatusFilter] = useState<'all' | 'ok' | 'error'>('all')
+
+  useEffect(() => () => dragCleanupRef.current?.(), [])
 
   const scopeKey = `${selectedSessionId ?? ''}:${statusFilter}`
   const [pagingState, setPagingState] = useState<PagingState>({
@@ -101,6 +197,22 @@ export function InspectorPage() {
   const backendDisabled = !healthLoading && health !== undefined && !health.ok
   const sessionsQuery = useSessions(!backendDisabled)
   const sessions = sessionsQuery.data?.sessions ?? []
+  const backendUnavailable =
+    backendDisabled || (!healthLoading && !health?.ok && sessionsQuery.error != null)
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el || backendUnavailable) return
+    setContainerWidth(el.clientWidth)
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(entries => {
+      for (const entry of entries) {
+        setContainerWidth(Math.round(entry.contentRect.width))
+      }
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [backendUnavailable])
 
   useEffect(() => {
     if (!selectedSessionId && sessions.length > 0) {
@@ -180,7 +292,7 @@ export function InspectorPage() {
     rememberRequestForSession
   ])
 
-  if (backendDisabled || (!healthLoading && !health?.ok && sessionsQuery.error != null)) {
+  if (backendUnavailable) {
     return (
       <div
         style={{
@@ -274,8 +386,142 @@ export function InspectorPage() {
       ? mergedRequests.find(req => req.id === selectedRequestId)?.session_seq ?? null
       : null
 
+  const getSessionsBounds = (widthForRequests: number) => {
+    const otherWidth = requestsCollapsed ? COLLAPSED_PANE_WIDTH : widthForRequests
+    const available =
+      containerWidth > 0
+        ? Math.max(MIN_SESSIONS_WIDTH, containerWidth - otherWidth - MIN_DETAIL_WIDTH)
+        : MAX_SESSIONS_WIDTH
+    return { min: MIN_SESSIONS_WIDTH, max: Math.min(MAX_SESSIONS_WIDTH, available) }
+  }
+
+  const getRequestsBounds = (widthForSessions: number) => {
+    const otherWidth = sessionsCollapsed ? COLLAPSED_PANE_WIDTH : widthForSessions
+    const available =
+      containerWidth > 0
+        ? Math.max(MIN_REQUESTS_WIDTH, containerWidth - otherWidth - MIN_DETAIL_WIDTH)
+        : MAX_REQUESTS_WIDTH
+    return { min: MIN_REQUESTS_WIDTH, max: Math.min(MAX_REQUESTS_WIDTH, available) }
+  }
+
+  const effectiveWidths = useMemo(() => {
+    if (containerWidth <= 0) {
+      return { sessions: sessionsWidth, requests: requestsWidth }
+    }
+    const sFixed = sessionsCollapsed ? COLLAPSED_PANE_WIDTH : 0
+    const rFixed = requestsCollapsed ? COLLAPSED_PANE_WIDTH : 0
+    const budget = Math.max(0, containerWidth - MIN_DETAIL_WIDTH - sFixed - rFixed)
+    if (!sessionsCollapsed && !requestsCollapsed) {
+      const total = sessionsWidth + requestsWidth
+      if (total <= budget || total === 0) {
+        return { sessions: sessionsWidth, requests: requestsWidth }
+      }
+      const sTarget = Math.max(
+        Math.min(MIN_SESSIONS_WIDTH, budget),
+        Math.round((budget * sessionsWidth) / total)
+      )
+      const rTarget = Math.max(0, budget - sTarget)
+      return {
+        sessions: Math.max(120, Math.min(sessionsWidth, sTarget)),
+        requests: Math.max(140, Math.min(requestsWidth, rTarget))
+      }
+    }
+    if (!sessionsCollapsed) {
+      return {
+        sessions: Math.min(sessionsWidth, Math.max(MIN_SESSIONS_WIDTH, budget)),
+        requests: requestsWidth
+      }
+    }
+    if (!requestsCollapsed) {
+      return {
+        sessions: sessionsWidth,
+        requests: Math.min(requestsWidth, Math.max(MIN_REQUESTS_WIDTH, budget))
+      }
+    }
+    return { sessions: sessionsWidth, requests: requestsWidth }
+  }, [containerWidth, sessionsCollapsed, requestsCollapsed, sessionsWidth, requestsWidth])
+
+  const startPaneDrag = (pane: 'sessions' | 'requests') => (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    dragCleanupRef.current?.()
+
+    const startX = e.clientX
+    const startWidth = pane === 'sessions' ? effectiveWidths.sessions : effectiveWidths.requests
+    const bounds =
+      pane === 'sessions'
+        ? getSessionsBounds(effectiveWidths.requests)
+        : getRequestsBounds(effectiveWidths.sessions)
+    let latestWidth = startWidth
+    const prevCursor = document.body.style.cursor
+    const prevUserSelect = document.body.style.userSelect
+
+    setDraggingPane(pane)
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+
+    const handleMove = (moveEvent: globalThis.PointerEvent) => {
+      const next = Math.max(bounds.min, Math.min(bounds.max, Math.round(startWidth + (moveEvent.clientX - startX))))
+      latestWidth = next
+      if (pane === 'sessions') {
+        setSessionsWidth(next)
+      } else {
+        setRequestsWidth(next)
+      }
+    }
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', handleMove)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      window.removeEventListener('blur', finish)
+      document.body.style.cursor = prevCursor
+      document.body.style.userSelect = prevUserSelect
+      dragCleanupRef.current = null
+    }
+
+    const finish = () => {
+      cleanup()
+      setDraggingPane(null)
+      persistPaneWidth(pane === 'sessions' ? 'sessionsPaneWidth' : 'requestsPaneWidth', latestWidth)
+    }
+
+    dragCleanupRef.current = cleanup
+    window.addEventListener('pointermove', handleMove)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+    window.addEventListener('blur', finish)
+  }
+
+  const sessionsBounds = getSessionsBounds(effectiveWidths.requests)
+  const requestsBounds = getRequestsBounds(effectiveWidths.sessions)
+
+  const stepSessionsWidth = (delta: number) => {
+    const next = Math.max(sessionsBounds.min, Math.min(sessionsBounds.max, effectiveWidths.sessions + delta))
+    setSessionsWidth(next)
+    persistPaneWidth('sessionsPaneWidth', next)
+  }
+
+  const stepRequestsWidth = (delta: number) => {
+    const next = Math.max(requestsBounds.min, Math.min(requestsBounds.max, effectiveWidths.requests + delta))
+    setRequestsWidth(next)
+    persistPaneWidth('requestsPaneWidth', next)
+  }
+
+  const resetSessionsWidth = () => {
+    const next = Math.max(sessionsBounds.min, Math.min(sessionsBounds.max, DEFAULT_SESSIONS_WIDTH))
+    setSessionsWidth(next)
+    persistPaneWidth('sessionsPaneWidth', next)
+  }
+
+  const resetRequestsWidth = () => {
+    const next = Math.max(requestsBounds.min, Math.min(requestsBounds.max, DEFAULT_REQUESTS_WIDTH))
+    setRequestsWidth(next)
+    persistPaneWidth('requestsPaneWidth', next)
+  }
+
   return (
     <div
+      ref={containerRef}
       className="lli-selectable"
       style={{
         display: 'flex',
@@ -292,11 +538,24 @@ export function InspectorPage() {
         selectedId={selectedSessionId}
         isLoading={sessionsQuery.isLoading}
         collapsed={sessionsCollapsed}
+        width={effectiveWidths.sessions}
         showDiagnostics={showDiagnostics}
         onToggleCollapse={() => setSessionsCollapsed(prev => !prev)}
         onToggleDiagnostics={() => setShowDiagnostics(prev => !prev)}
         onSelect={handleSelectSession}
       />
+      {!sessionsCollapsed && (
+        <PaneResizer
+          label="Resize sessions pane"
+          width={effectiveWidths.sessions}
+          minWidth={sessionsBounds.min}
+          maxWidth={sessionsBounds.max}
+          dragging={draggingPane === 'sessions'}
+          onStartDrag={startPaneDrag('sessions')}
+          onStep={stepSessionsWidth}
+          onReset={resetSessionsWidth}
+        />
+      )}
       <RequestList
         sessionId={selectedSessionId}
         requests={mergedRequests}
@@ -308,6 +567,7 @@ export function InspectorPage() {
         selectedId={selectedRequestId}
         statusFilter={statusFilter}
         collapsed={requestsCollapsed}
+        width={effectiveWidths.requests}
         onToggleCollapse={() => setRequestsCollapsed(prev => !prev)}
         onStatusChange={setStatusFilter}
         onSelect={handleSelectRequest}
@@ -316,6 +576,18 @@ export function InspectorPage() {
         onClearSession={handleClearSession}
         isClearing={clearMutation.isPending}
       />
+      {!requestsCollapsed && (
+        <PaneResizer
+          label="Resize requests pane"
+          width={effectiveWidths.requests}
+          minWidth={requestsBounds.min}
+          maxWidth={requestsBounds.max}
+          dragging={draggingPane === 'requests'}
+          onStartDrag={startPaneDrag('requests')}
+          onStep={stepRequestsWidth}
+          onReset={resetRequestsWidth}
+        />
+      )}
       <div
         style={{
           display: 'flex',

@@ -32,6 +32,7 @@ interface RequestListProps {
   selectedId: number | null
   statusFilter: 'all' | 'ok' | 'error'
   collapsed: boolean
+  width?: number
   onToggleCollapse: () => void
   onStatusChange: (status: 'all' | 'ok' | 'error') => void
   onSelect: (id: number) => void
@@ -52,6 +53,7 @@ export function RequestList({
   selectedId,
   statusFilter,
   collapsed,
+  width = 280,
   onToggleCollapse,
   onStatusChange,
   onSelect,
@@ -131,9 +133,8 @@ export function RequestList({
 
   const containerStyle = {
     ...PANE_COLUMN_STYLE,
-    width: 260,
-    flexShrink: 0,
-    borderRight: '1px solid var(--ui-stroke-secondary)'
+    width,
+    flexShrink: 0
   }
 
   if (!sessionId) {
@@ -286,6 +287,7 @@ export function RequestList({
             const isError = req.status === 'error'
             const toolCallCount = req.assistant_tool_call_count ?? 0
             const seqNumber = req.session_seq ?? req.id
+            const auxLabel = req.aux_task ?? 'aux'
 
             return (
               <RowButton
@@ -297,6 +299,8 @@ export function RequestList({
                   flexDirection: 'column',
                   gap: 5,
                   width: '100%',
+                  minWidth: 0,
+                  overflow: 'hidden',
                   borderRadius: 6,
                   border: active
                     ? '1px solid var(--ui-accent)'
@@ -319,10 +323,19 @@ export function RequestList({
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     gap: 6,
-                    width: '100%'
+                    width: '100%',
+                    minWidth: 0
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      minWidth: 0,
+                      overflow: 'hidden'
+                    }}
+                  >
                     <StatusDot tone={isError ? 'bad' : 'good'} />
                     <span
                       style={{
@@ -332,7 +345,8 @@ export function RequestList({
                         fontWeight: 600,
                         fontVariantNumeric: 'tabular-nums',
                         color: 'var(--ui-text-primary)',
-                        flexShrink: 0
+                        flexShrink: 0,
+                        whiteSpace: 'nowrap'
                       }}
                     >
                       #{seqNumber}
@@ -343,18 +357,24 @@ export function RequestList({
                           'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
                         fontSize: 11,
                         fontVariantNumeric: 'tabular-nums',
-                        color: 'var(--ui-text-tertiary)'
+                        color: 'var(--ui-text-tertiary)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap'
                       }}
                     >
                       {formatTimeClock(req.started_at ?? req.recorded_at)}
                     </span>
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                    {req.is_auxiliary === 1 && (
-                      <Badge variant="warn" size="xs">
-                        {req.aux_task ?? 'aux'}
-                      </Badge>
-                    )}
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      flexShrink: 0,
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
                     {isError && (
                       <Badge variant="destructive" size="xs">
                         {req.status_code ?? 'err'}
@@ -381,22 +401,65 @@ export function RequestList({
                     justifyContent: 'space-between',
                     gap: 6,
                     width: '100%',
+                    minWidth: 0,
                     fontSize: 11,
                     fontVariantNumeric: 'tabular-nums',
                     color: 'var(--ui-text-tertiary)'
                   }}
                 >
-                  <span>
+                  <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
                     ⬆{formatTokens(req.input_tokens)} ⬇{formatTokens(req.output_tokens)}
                   </span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'flex-end',
+                      gap: 4,
+                      minWidth: 0,
+                      overflow: 'hidden'
+                    }}
+                  >
+                    {req.is_auxiliary === 1 && (
+                      <Badge
+                        variant="warn"
+                        size="xs"
+                        title={auxLabel}
+                        style={{ maxWidth: '100%', minWidth: 0 }}
+                      >
+                        <span
+                          style={{
+                            display: 'block',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap'
+                          }}
+                        >
+                          {auxLabel}
+                        </span>
+                      </Badge>
+                    )}
                     {toolCallCount > 0 && (
-                      <Badge variant="warn" size="xs">
+                      <Badge
+                        variant="warn"
+                        size="xs"
+                        style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                      >
                         {toolCallCount} tool{toolCallCount > 1 ? 's' : ''}
                       </Badge>
                     )}
                     {req.finish_reason && toolCallCount === 0 && (
-                      <span>{req.finish_reason}</span>
+                      <span
+                        title={req.finish_reason}
+                        style={{
+                          minWidth: 0,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap'
+                        }}
+                      >
+                        {req.finish_reason}
+                      </span>
                     )}
                   </div>
                 </div>

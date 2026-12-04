@@ -226,6 +226,30 @@ var PLUGIN_CSS = `
     opacity: 0.85;
   }
 }
+.lli-resizer {
+  position: relative;
+  width: 1px;
+  flex-shrink: 0;
+  background-color: var(--ui-stroke-secondary);
+  transition: background-color 120ms ease;
+}
+.lli-resizer-hit {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 7px;
+  cursor: col-resize;
+  z-index: 10;
+  touch-action: none;
+}
+.lli-resizer:hover,
+.lli-resizer:focus-visible,
+.lli-resizer[data-dragging='true'] {
+  width: 2px;
+  background-color: var(--ui-accent, #3b82f6);
+  outline: none;
+}
 `;
 function ensureInspectorStyles() {
   if (typeof document === "undefined") return;
@@ -2674,6 +2698,7 @@ function RequestList({
   selectedId,
   statusFilter,
   collapsed,
+  width = 280,
   onToggleCollapse,
   onStatusChange,
   onSelect,
@@ -2749,9 +2774,8 @@ function RequestList({
   }
   const containerStyle = {
     ...PANE_COLUMN_STYLE,
-    width: 260,
-    flexShrink: 0,
-    borderRight: "1px solid var(--ui-stroke-secondary)"
+    width,
+    flexShrink: 0
   };
   if (!sessionId) {
     return /* @__PURE__ */ jsxs8("div", { style: containerStyle, children: [
@@ -2914,6 +2938,7 @@ function RequestList({
             const isError = req.status === "error";
             const toolCallCount = req.assistant_tool_call_count ?? 0;
             const seqNumber = req.session_seq ?? req.id;
+            const auxLabel = req.aux_task ?? "aux";
             return /* @__PURE__ */ jsxs8(
               RowButton,
               {
@@ -2924,6 +2949,8 @@ function RequestList({
                   flexDirection: "column",
                   gap: 5,
                   width: "100%",
+                  minWidth: 0,
+                  overflow: "hidden",
                   borderRadius: 6,
                   border: active ? "1px solid var(--ui-accent)" : isError ? "1px solid rgba(239, 68, 68, 0.45)" : "1px solid var(--ui-stroke-secondary)",
                   backgroundColor: active ? "var(--ui-bg-quaternary)" : isError ? "rgba(239, 68, 68, 0.06)" : "transparent",
@@ -2940,57 +2967,85 @@ function RequestList({
                         alignItems: "center",
                         justifyContent: "space-between",
                         gap: 6,
-                        width: "100%"
+                        width: "100%",
+                        minWidth: 0
                       },
                       children: [
-                        /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 }, children: [
-                          /* @__PURE__ */ jsx9(StatusDot3, { tone: isError ? "bad" : "good" }),
-                          /* @__PURE__ */ jsxs8(
-                            "span",
-                            {
-                              style: {
-                                fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
-                                fontSize: 12,
-                                fontWeight: 600,
-                                fontVariantNumeric: "tabular-nums",
-                                color: "var(--ui-text-primary)",
-                                flexShrink: 0
-                              },
-                              children: [
-                                "#",
-                                seqNumber
-                              ]
-                            }
-                          ),
-                          /* @__PURE__ */ jsx9(
-                            "span",
-                            {
-                              style: {
-                                fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
-                                fontSize: 11,
-                                fontVariantNumeric: "tabular-nums",
-                                color: "var(--ui-text-tertiary)"
-                              },
-                              children: formatTimeClock(req.started_at ?? req.recorded_at)
-                            }
-                          )
-                        ] }),
-                        /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }, children: [
-                          req.is_auxiliary === 1 && /* @__PURE__ */ jsx9(Badge7, { variant: "warn", size: "xs", children: req.aux_task ?? "aux" }),
-                          isError && /* @__PURE__ */ jsx9(Badge7, { variant: "destructive", size: "xs", children: req.status_code ?? "err" }),
-                          /* @__PURE__ */ jsx9(
-                            "span",
-                            {
-                              style: {
-                                fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
-                                fontSize: 11,
-                                fontVariantNumeric: "tabular-nums",
-                                color: "var(--ui-text-tertiary)"
-                              },
-                              children: formatDuration(req.duration_ms)
-                            }
-                          )
-                        ] })
+                        /* @__PURE__ */ jsxs8(
+                          "div",
+                          {
+                            style: {
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              minWidth: 0,
+                              overflow: "hidden"
+                            },
+                            children: [
+                              /* @__PURE__ */ jsx9(StatusDot3, { tone: isError ? "bad" : "good" }),
+                              /* @__PURE__ */ jsxs8(
+                                "span",
+                                {
+                                  style: {
+                                    fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                                    fontSize: 12,
+                                    fontWeight: 600,
+                                    fontVariantNumeric: "tabular-nums",
+                                    color: "var(--ui-text-primary)",
+                                    flexShrink: 0,
+                                    whiteSpace: "nowrap"
+                                  },
+                                  children: [
+                                    "#",
+                                    seqNumber
+                                  ]
+                                }
+                              ),
+                              /* @__PURE__ */ jsx9(
+                                "span",
+                                {
+                                  style: {
+                                    fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                                    fontSize: 11,
+                                    fontVariantNumeric: "tabular-nums",
+                                    color: "var(--ui-text-tertiary)",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap"
+                                  },
+                                  children: formatTimeClock(req.started_at ?? req.recorded_at)
+                                }
+                              )
+                            ]
+                          }
+                        ),
+                        /* @__PURE__ */ jsxs8(
+                          "div",
+                          {
+                            style: {
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 4,
+                              flexShrink: 0,
+                              whiteSpace: "nowrap"
+                            },
+                            children: [
+                              isError && /* @__PURE__ */ jsx9(Badge7, { variant: "destructive", size: "xs", children: req.status_code ?? "err" }),
+                              /* @__PURE__ */ jsx9(
+                                "span",
+                                {
+                                  style: {
+                                    fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                                    fontSize: 11,
+                                    fontVariantNumeric: "tabular-nums",
+                                    color: "var(--ui-text-tertiary)"
+                                  },
+                                  children: formatDuration(req.duration_ms)
+                                }
+                              )
+                            ]
+                          }
+                        )
                       ]
                     }
                   ),
@@ -3003,25 +3058,80 @@ function RequestList({
                         justifyContent: "space-between",
                         gap: 6,
                         width: "100%",
+                        minWidth: 0,
                         fontSize: 11,
                         fontVariantNumeric: "tabular-nums",
                         color: "var(--ui-text-tertiary)"
                       },
                       children: [
-                        /* @__PURE__ */ jsxs8("span", { children: [
+                        /* @__PURE__ */ jsxs8("span", { style: { flexShrink: 0, whiteSpace: "nowrap" }, children: [
                           "\u2B06",
                           formatTokens(req.input_tokens),
                           " \u2B07",
                           formatTokens(req.output_tokens)
                         ] }),
-                        /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
-                          toolCallCount > 0 && /* @__PURE__ */ jsxs8(Badge7, { variant: "warn", size: "xs", children: [
-                            toolCallCount,
-                            " tool",
-                            toolCallCount > 1 ? "s" : ""
-                          ] }),
-                          req.finish_reason && toolCallCount === 0 && /* @__PURE__ */ jsx9("span", { children: req.finish_reason })
-                        ] })
+                        /* @__PURE__ */ jsxs8(
+                          "div",
+                          {
+                            style: {
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "flex-end",
+                              gap: 4,
+                              minWidth: 0,
+                              overflow: "hidden"
+                            },
+                            children: [
+                              req.is_auxiliary === 1 && /* @__PURE__ */ jsx9(
+                                Badge7,
+                                {
+                                  variant: "warn",
+                                  size: "xs",
+                                  title: auxLabel,
+                                  style: { maxWidth: "100%", minWidth: 0 },
+                                  children: /* @__PURE__ */ jsx9(
+                                    "span",
+                                    {
+                                      style: {
+                                        display: "block",
+                                        overflow: "hidden",
+                                        textOverflow: "ellipsis",
+                                        whiteSpace: "nowrap"
+                                      },
+                                      children: auxLabel
+                                    }
+                                  )
+                                }
+                              ),
+                              toolCallCount > 0 && /* @__PURE__ */ jsxs8(
+                                Badge7,
+                                {
+                                  variant: "warn",
+                                  size: "xs",
+                                  style: { flexShrink: 0, whiteSpace: "nowrap" },
+                                  children: [
+                                    toolCallCount,
+                                    " tool",
+                                    toolCallCount > 1 ? "s" : ""
+                                  ]
+                                }
+                              ),
+                              req.finish_reason && toolCallCount === 0 && /* @__PURE__ */ jsx9(
+                                "span",
+                                {
+                                  title: req.finish_reason,
+                                  style: {
+                                    minWidth: 0,
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap"
+                                  },
+                                  children: req.finish_reason
+                                }
+                              )
+                            ]
+                          }
+                        )
                       ]
                     }
                   )
@@ -3069,6 +3179,7 @@ function SessionList({
   selectedId,
   isLoading,
   collapsed,
+  width = 240,
   showDiagnostics,
   onToggleCollapse,
   onToggleDiagnostics,
@@ -3135,9 +3246,8 @@ function SessionList({
     {
       style: {
         ...PANE_COLUMN_STYLE,
-        width: 240,
-        flexShrink: 0,
-        borderRight: "1px solid var(--ui-stroke-secondary)"
+        width,
+        flexShrink: 0
       },
       children: [
         /* @__PURE__ */ jsxs9(
@@ -3246,6 +3356,8 @@ function SessionList({
                   flexDirection: "column",
                   gap: 4,
                   width: "100%",
+                  minWidth: 0,
+                  overflow: "hidden",
                   borderRadius: 6,
                   border: active ? "1px solid var(--ui-accent)" : "1px solid var(--ui-stroke-secondary)",
                   backgroundColor: active ? "var(--ui-bg-quaternary)" : "transparent",
@@ -3262,29 +3374,50 @@ function SessionList({
                         alignItems: "center",
                         justifyContent: "space-between",
                         gap: 6,
-                        width: "100%"
+                        width: "100%",
+                        minWidth: 0
                       },
                       children: [
-                        /* @__PURE__ */ jsxs9("div", { style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 }, children: [
-                          /* @__PURE__ */ jsx10(StatusDot4, { tone: session.error_count > 0 ? "bad" : "good" }),
-                          /* @__PURE__ */ jsx10(
-                            "span",
-                            {
-                              title: hasDistinctTitle ? `${session.title} (${session.session_id})` : session.session_id,
-                              style: {
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
-                                fontSize: 12,
-                                fontWeight: 600,
-                                color: "var(--ui-text-primary)",
-                                fontFamily: hasDistinctTitle ? void 0 : "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)"
-                              },
-                              children: displayTitle
-                            }
-                          )
-                        ] }),
-                        session.platform && /* @__PURE__ */ jsx10(Badge8, { variant: "outline", size: "xs", children: session.platform })
+                        /* @__PURE__ */ jsxs9(
+                          "div",
+                          {
+                            style: {
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              minWidth: 0,
+                              overflow: "hidden"
+                            },
+                            children: [
+                              /* @__PURE__ */ jsx10(StatusDot4, { tone: session.error_count > 0 ? "bad" : "good" }),
+                              /* @__PURE__ */ jsx10(
+                                "span",
+                                {
+                                  title: hasDistinctTitle ? `${session.title} (${session.session_id})` : session.session_id,
+                                  style: {
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                    fontSize: 12,
+                                    fontWeight: 600,
+                                    color: "var(--ui-text-primary)",
+                                    fontFamily: hasDistinctTitle ? void 0 : "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)"
+                                  },
+                                  children: displayTitle
+                                }
+                              )
+                            ]
+                          }
+                        ),
+                        session.platform && /* @__PURE__ */ jsx10(
+                          Badge8,
+                          {
+                            variant: "outline",
+                            size: "xs",
+                            style: { flexShrink: 0, whiteSpace: "nowrap" },
+                            children: session.platform
+                          }
+                        )
                       ]
                     }
                   ),
@@ -3331,26 +3464,39 @@ function SessionList({
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "space-between",
+                        gap: 6,
                         width: "100%",
+                        minWidth: 0,
                         fontSize: 11,
                         fontVariantNumeric: "tabular-nums",
                         color: "var(--ui-text-tertiary)"
                       },
                       children: [
-                        /* @__PURE__ */ jsxs9("span", { children: [
+                        /* @__PURE__ */ jsxs9("span", { style: { flexShrink: 0, whiteSpace: "nowrap" }, children: [
                           session.request_count,
                           " req",
                           session.error_count > 0 ? ` \xB7 ${session.error_count} err` : ""
                         ] }),
-                        /* @__PURE__ */ jsxs9("span", { children: [
-                          "\u2B06",
-                          formatTokens(session.input_tokens),
-                          " \u2B07",
-                          formatTokens(session.output_tokens),
-                          " \xB7",
-                          " ",
-                          session.last_at ? relativeTime(session.last_at * 1e3) : "\u2014"
-                        ] })
+                        /* @__PURE__ */ jsxs9(
+                          "span",
+                          {
+                            style: {
+                              minWidth: 0,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap"
+                            },
+                            children: [
+                              "\u2B06",
+                              formatTokens(session.input_tokens),
+                              " \u2B07",
+                              formatTokens(session.output_tokens),
+                              " \xB7",
+                              " ",
+                              session.last_at ? relativeTime(session.last_at * 1e3) : "\u2014"
+                            ]
+                          }
+                        )
                       ]
                     }
                   )
@@ -3368,6 +3514,78 @@ function SessionList({
 // components/InspectorPage.tsx
 import { jsx as jsx11, jsxs as jsxs10 } from "react/jsx-runtime";
 var MAX_REMEMBERED_SESSIONS = 100;
+var DEFAULT_SESSIONS_WIDTH = 240;
+var MIN_SESSIONS_WIDTH = 180;
+var MAX_SESSIONS_WIDTH = 480;
+var DEFAULT_REQUESTS_WIDTH = 280;
+var MIN_REQUESTS_WIDTH = 220;
+var MAX_REQUESTS_WIDTH = 520;
+var MIN_DETAIL_WIDTH = 260;
+var COLLAPSED_PANE_WIDTH = 36;
+function loadPaneWidth(key, fallback, min, max) {
+  try {
+    const raw = getContext().storage.get(key, fallback);
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      return Math.max(min, Math.min(max, Math.round(raw)));
+    }
+  } catch {
+  }
+  return fallback;
+}
+function persistPaneWidth(key, value) {
+  try {
+    getContext().storage.set(key, value);
+  } catch {
+  }
+}
+function PaneResizer({
+  label,
+  width,
+  minWidth,
+  maxWidth,
+  dragging,
+  onStartDrag,
+  onStep,
+  onReset
+}) {
+  const handleKeyDown = (e) => {
+    const step = e.shiftKey ? 40 : 16;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      onStep(-step);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      onStep(step);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      onReset();
+    }
+  };
+  return /* @__PURE__ */ jsx11(
+    "div",
+    {
+      role: "separator",
+      "aria-orientation": "vertical",
+      "aria-label": label,
+      "aria-valuenow": width,
+      "aria-valuemin": minWidth,
+      "aria-valuemax": maxWidth,
+      tabIndex: 0,
+      className: "lli-resizer",
+      "data-dragging": dragging ? "true" : void 0,
+      onKeyDown: handleKeyDown,
+      children: /* @__PURE__ */ jsx11(
+        "div",
+        {
+          className: "lli-resizer-hit",
+          title: "Drag to resize \xB7 Double-click to reset",
+          onPointerDown: onStartDrag,
+          onDoubleClick: onReset
+        }
+      )
+    }
+  );
+}
 function loadRememberedRequests() {
   try {
     const raw = getContext().storage.get("selectedRequestBySession", {});
@@ -3403,8 +3621,19 @@ function InspectorPage() {
   });
   const [sessionsCollapsed, setSessionsCollapsed] = useState5(false);
   const [requestsCollapsed, setRequestsCollapsed] = useState5(false);
+  const [sessionsWidth, setSessionsWidth] = useState5(
+    () => loadPaneWidth("sessionsPaneWidth", DEFAULT_SESSIONS_WIDTH, MIN_SESSIONS_WIDTH, MAX_SESSIONS_WIDTH)
+  );
+  const [requestsWidth, setRequestsWidth] = useState5(
+    () => loadPaneWidth("requestsPaneWidth", DEFAULT_REQUESTS_WIDTH, MIN_REQUESTS_WIDTH, MAX_REQUESTS_WIDTH)
+  );
+  const [draggingPane, setDraggingPane] = useState5(null);
+  const [containerWidth, setContainerWidth] = useState5(0);
+  const containerRef = useRef2(null);
+  const dragCleanupRef = useRef2(null);
   const [showDiagnostics, setShowDiagnostics] = useState5(false);
   const [statusFilter, setStatusFilter] = useState5("all");
+  useEffect2(() => () => dragCleanupRef.current?.(), []);
   const scopeKey = `${selectedSessionId ?? ""}:${statusFilter}`;
   const [pagingState, setPagingState] = useState5({
     scopeKey,
@@ -3441,6 +3670,20 @@ function InspectorPage() {
   const backendDisabled = !healthLoading && health !== void 0 && !health.ok;
   const sessionsQuery = useSessions(!backendDisabled);
   const sessions = sessionsQuery.data?.sessions ?? [];
+  const backendUnavailable = backendDisabled || !healthLoading && !health?.ok && sessionsQuery.error != null;
+  useEffect2(() => {
+    const el = containerRef.current;
+    if (!el || backendUnavailable) return;
+    setContainerWidth(el.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setContainerWidth(Math.round(entry.contentRect.width));
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [backendUnavailable]);
   useEffect2(() => {
     if (!selectedSessionId && sessions.length > 0) {
       const firstSid = sessions[0].session_id;
@@ -3504,7 +3747,7 @@ function InspectorPage() {
     statusFilter,
     rememberRequestForSession
   ]);
-  if (backendDisabled || !healthLoading && !health?.ok && sessionsQuery.error != null) {
+  if (backendUnavailable) {
     return /* @__PURE__ */ jsx11(
       "div",
       {
@@ -3589,9 +3832,119 @@ function InspectorPage() {
     });
   };
   const selectedRequestSeq = selectedRequestId != null ? mergedRequests.find((req) => req.id === selectedRequestId)?.session_seq ?? null : null;
+  const getSessionsBounds = (widthForRequests) => {
+    const otherWidth = requestsCollapsed ? COLLAPSED_PANE_WIDTH : widthForRequests;
+    const available = containerWidth > 0 ? Math.max(MIN_SESSIONS_WIDTH, containerWidth - otherWidth - MIN_DETAIL_WIDTH) : MAX_SESSIONS_WIDTH;
+    return { min: MIN_SESSIONS_WIDTH, max: Math.min(MAX_SESSIONS_WIDTH, available) };
+  };
+  const getRequestsBounds = (widthForSessions) => {
+    const otherWidth = sessionsCollapsed ? COLLAPSED_PANE_WIDTH : widthForSessions;
+    const available = containerWidth > 0 ? Math.max(MIN_REQUESTS_WIDTH, containerWidth - otherWidth - MIN_DETAIL_WIDTH) : MAX_REQUESTS_WIDTH;
+    return { min: MIN_REQUESTS_WIDTH, max: Math.min(MAX_REQUESTS_WIDTH, available) };
+  };
+  const effectiveWidths = useMemo5(() => {
+    if (containerWidth <= 0) {
+      return { sessions: sessionsWidth, requests: requestsWidth };
+    }
+    const sFixed = sessionsCollapsed ? COLLAPSED_PANE_WIDTH : 0;
+    const rFixed = requestsCollapsed ? COLLAPSED_PANE_WIDTH : 0;
+    const budget = Math.max(0, containerWidth - MIN_DETAIL_WIDTH - sFixed - rFixed);
+    if (!sessionsCollapsed && !requestsCollapsed) {
+      const total = sessionsWidth + requestsWidth;
+      if (total <= budget || total === 0) {
+        return { sessions: sessionsWidth, requests: requestsWidth };
+      }
+      const sTarget = Math.max(
+        Math.min(MIN_SESSIONS_WIDTH, budget),
+        Math.round(budget * sessionsWidth / total)
+      );
+      const rTarget = Math.max(0, budget - sTarget);
+      return {
+        sessions: Math.max(120, Math.min(sessionsWidth, sTarget)),
+        requests: Math.max(140, Math.min(requestsWidth, rTarget))
+      };
+    }
+    if (!sessionsCollapsed) {
+      return {
+        sessions: Math.min(sessionsWidth, Math.max(MIN_SESSIONS_WIDTH, budget)),
+        requests: requestsWidth
+      };
+    }
+    if (!requestsCollapsed) {
+      return {
+        sessions: sessionsWidth,
+        requests: Math.min(requestsWidth, Math.max(MIN_REQUESTS_WIDTH, budget))
+      };
+    }
+    return { sessions: sessionsWidth, requests: requestsWidth };
+  }, [containerWidth, sessionsCollapsed, requestsCollapsed, sessionsWidth, requestsWidth]);
+  const startPaneDrag = (pane) => (e) => {
+    e.preventDefault();
+    dragCleanupRef.current?.();
+    const startX = e.clientX;
+    const startWidth = pane === "sessions" ? effectiveWidths.sessions : effectiveWidths.requests;
+    const bounds = pane === "sessions" ? getSessionsBounds(effectiveWidths.requests) : getRequestsBounds(effectiveWidths.sessions);
+    let latestWidth = startWidth;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    setDraggingPane(pane);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    const handleMove = (moveEvent) => {
+      const next = Math.max(bounds.min, Math.min(bounds.max, Math.round(startWidth + (moveEvent.clientX - startX))));
+      latestWidth = next;
+      if (pane === "sessions") {
+        setSessionsWidth(next);
+      } else {
+        setRequestsWidth(next);
+      }
+    };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      window.removeEventListener("blur", finish);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      dragCleanupRef.current = null;
+    };
+    const finish = () => {
+      cleanup();
+      setDraggingPane(null);
+      persistPaneWidth(pane === "sessions" ? "sessionsPaneWidth" : "requestsPaneWidth", latestWidth);
+    };
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    window.addEventListener("blur", finish);
+  };
+  const sessionsBounds = getSessionsBounds(effectiveWidths.requests);
+  const requestsBounds = getRequestsBounds(effectiveWidths.sessions);
+  const stepSessionsWidth = (delta) => {
+    const next = Math.max(sessionsBounds.min, Math.min(sessionsBounds.max, effectiveWidths.sessions + delta));
+    setSessionsWidth(next);
+    persistPaneWidth("sessionsPaneWidth", next);
+  };
+  const stepRequestsWidth = (delta) => {
+    const next = Math.max(requestsBounds.min, Math.min(requestsBounds.max, effectiveWidths.requests + delta));
+    setRequestsWidth(next);
+    persistPaneWidth("requestsPaneWidth", next);
+  };
+  const resetSessionsWidth = () => {
+    const next = Math.max(sessionsBounds.min, Math.min(sessionsBounds.max, DEFAULT_SESSIONS_WIDTH));
+    setSessionsWidth(next);
+    persistPaneWidth("sessionsPaneWidth", next);
+  };
+  const resetRequestsWidth = () => {
+    const next = Math.max(requestsBounds.min, Math.min(requestsBounds.max, DEFAULT_REQUESTS_WIDTH));
+    setRequestsWidth(next);
+    persistPaneWidth("requestsPaneWidth", next);
+  };
   return /* @__PURE__ */ jsxs10(
     "div",
     {
+      ref: containerRef,
       className: "lli-selectable",
       style: {
         display: "flex",
@@ -3610,10 +3963,24 @@ function InspectorPage() {
             selectedId: selectedSessionId,
             isLoading: sessionsQuery.isLoading,
             collapsed: sessionsCollapsed,
+            width: effectiveWidths.sessions,
             showDiagnostics,
             onToggleCollapse: () => setSessionsCollapsed((prev) => !prev),
             onToggleDiagnostics: () => setShowDiagnostics((prev) => !prev),
             onSelect: handleSelectSession
+          }
+        ),
+        !sessionsCollapsed && /* @__PURE__ */ jsx11(
+          PaneResizer,
+          {
+            label: "Resize sessions pane",
+            width: effectiveWidths.sessions,
+            minWidth: sessionsBounds.min,
+            maxWidth: sessionsBounds.max,
+            dragging: draggingPane === "sessions",
+            onStartDrag: startPaneDrag("sessions"),
+            onStep: stepSessionsWidth,
+            onReset: resetSessionsWidth
           }
         ),
         /* @__PURE__ */ jsx11(
@@ -3629,6 +3996,7 @@ function InspectorPage() {
             selectedId: selectedRequestId,
             statusFilter,
             collapsed: requestsCollapsed,
+            width: effectiveWidths.requests,
             onToggleCollapse: () => setRequestsCollapsed((prev) => !prev),
             onStatusChange: setStatusFilter,
             onSelect: handleSelectRequest,
@@ -3636,6 +4004,19 @@ function InspectorPage() {
             onLoadMore: (force) => void handleLoadMore(force),
             onClearSession: handleClearSession,
             isClearing: clearMutation.isPending
+          }
+        ),
+        !requestsCollapsed && /* @__PURE__ */ jsx11(
+          PaneResizer,
+          {
+            label: "Resize requests pane",
+            width: effectiveWidths.requests,
+            minWidth: requestsBounds.min,
+            maxWidth: requestsBounds.max,
+            dragging: draggingPane === "requests",
+            onStartDrag: startPaneDrag("requests"),
+            onStep: stepRequestsWidth,
+            onReset: resetRequestsWidth
           }
         ),
         /* @__PURE__ */ jsx11(

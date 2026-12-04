@@ -63,6 +63,30 @@ const PLUGIN_CSS = `
     opacity: 0.85;
   }
 }
+.lli-resizer {
+  position: relative;
+  width: 1px;
+  flex-shrink: 0;
+  background-color: var(--ui-stroke-secondary);
+  transition: background-color 120ms ease;
+}
+.lli-resizer-hit {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 7px;
+  cursor: col-resize;
+  z-index: 10;
+  touch-action: none;
+}
+.lli-resizer:hover,
+.lli-resizer:focus-visible,
+.lli-resizer[data-dragging='true'] {
+  width: 2px;
+  background-color: var(--ui-accent, #3b82f6);
+  outline: none;
+}
 `
 
 export function ensureInspectorStyles(): void {
