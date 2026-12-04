@@ -382,7 +382,9 @@ def _resolve_session_titles(conn: sqlite3.Connection, session_ids: list[str]) ->
             with conn:
                 conn.executemany(
                     "INSERT INTO session_titles (session_id, title, is_hermes_title, updated_at) "
-                    "VALUES (?, ?, ?, ?) "
+                    "SELECT v.sid, v.title, v.is_h, v.ts "
+                    "FROM (SELECT ? AS sid, ? AS title, ? AS is_h, ? AS ts) AS v "
+                    "WHERE EXISTS (SELECT 1 FROM requests r WHERE r.session_id = v.sid) "
                     "ON CONFLICT(session_id) DO UPDATE SET "
                     "title = excluded.title, "
                     "is_hermes_title = excluded.is_hermes_title, "

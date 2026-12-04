@@ -487,3 +487,39 @@ def test_session_titles_cached_and_revalidated_after_ttl(
     finally:
         conn.close()
     assert remaining == 0
+
+
+def test_resolve_titles_does_not_restore_cleared_session(
+    api_client: tuple[TestClient, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client, db_path = api_client
+    _seed_row(
+        db_path,
+        api_request_id="race-1",
+        session_id="sess-cleared",
+        request_json=json.dumps({"body": {"messages": [{"role": "user", "content": "Sensitive"}]}}),
+        recorded_at=100.0,
+    )
+
+    def delete_during_hermes_lookup(_target_ids: set[str]) -> dict[str, str]:
+        # Simulate DELETE /data committing before _resolve_session_titles persists cache
+        other_conn = sqlite3.connect(db_path)
+        try:
+            with other_conn:
+                other_conn.execute("DELETE FROM requests WHERE session_id = 'sess-cleared'")
+        finally:
+            other_conn.close()
+        return {"sess-cleared": "Should Not Persist"}
+
+    monkeypatch.setattr(plugin_api, "_read_hermes_session_titles", delete_during_hermes_lookup)
+
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        plugin_api._resolve_session_titles(conn, ["sess-cleared"])
+        count = conn.execute(
+            "SELECT COUNT(*) FROM session_titles WHERE session_id = 'sess-cleared'"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert count == 0

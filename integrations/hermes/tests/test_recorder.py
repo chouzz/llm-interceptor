@@ -398,6 +398,43 @@ def test_prune_removes_orphaned_session_titles(db: sqlite3.Connection) -> None:
     assert cached == ["s-new"]
 
 
+def test_prune_invalidates_fallback_title_when_session_partially_pruned(
+    db: sqlite3.Connection,
+) -> None:
+    cfg = {"retention_days": 7, "max_rows": 100, "record_auxiliary": False}
+    rec = _make_recorder(db, config=cfg)
+    now = time.time()
+    rec._flush(
+        db,
+        [
+            storage.RequestRecord(
+                api_request_id="k-old", session_id="s-keep", recorded_at=now - 8 * 86400
+            ),
+            storage.RequestRecord(api_request_id="k-new", session_id="s-keep", recorded_at=now),
+            storage.RequestRecord(
+                api_request_id="h-old", session_id="s-hermes", recorded_at=now - 8 * 86400
+            ),
+            storage.RequestRecord(api_request_id="h-new", session_id="s-hermes", recorded_at=now),
+        ],
+    )
+    with db:
+        db.executemany(
+            "INSERT INTO session_titles (session_id, title, is_hermes_title, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            [
+                ("s-keep", "Expired prompt snippet", 0, now),
+                ("s-hermes", "Hermes AI Title", 1, now),
+            ],
+        )
+    deleted = rec._prune(db)
+    assert deleted == 2
+    rows = {
+        r[0]: r[1] for r in db.execute("SELECT session_id, title FROM session_titles").fetchall()
+    }
+    assert "s-keep" not in rows
+    assert rows["s-hermes"] == "Hermes AI Title"
+
+
 def test_close_flushes_immediately_and_persists_drops(tmp_path: Path) -> None:
     db_path = str(tmp_path / "writer.db")
     rec = Recorder(

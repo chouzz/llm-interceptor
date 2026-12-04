@@ -648,8 +648,18 @@ class Recorder:
         max_rows = int(self._cfg.get("max_rows", 100000) or 0)
         retention_days = int(self._cfg.get("retention_days", 7) or 0)
         deleted = 0
+        affected_sessions: set[str] = set()
         with conn:
             if max_rows > 0:
+                affected_sessions.update(
+                    str(r[0])
+                    for r in conn.execute(
+                        "SELECT DISTINCT session_id FROM requests WHERE id IN "
+                        "(SELECT id FROM requests ORDER BY id DESC LIMIT -1 OFFSET ?)",
+                        (max_rows,),
+                    ).fetchall()
+                    if r[0]
+                )
                 cur = conn.execute(
                     "DELETE FROM requests WHERE id IN "
                     "(SELECT id FROM requests ORDER BY id DESC LIMIT -1 OFFSET ?)",
@@ -658,6 +668,14 @@ class Recorder:
                 deleted += max(0, cur.rowcount)
             if retention_days > 0:
                 cutoff = time.time() - retention_days * 86400.0
+                affected_sessions.update(
+                    str(r[0])
+                    for r in conn.execute(
+                        "SELECT DISTINCT session_id FROM requests WHERE recorded_at < ?",
+                        (cutoff,),
+                    ).fetchall()
+                    if r[0]
+                )
                 cur = conn.execute("DELETE FROM requests WHERE recorded_at < ?", (cutoff,))
                 deleted += max(0, cur.rowcount)
             if deleted > 0:
@@ -665,6 +683,16 @@ class Recorder:
                     "DELETE FROM session_titles WHERE NOT EXISTS "
                     "(SELECT 1 FROM requests r WHERE r.session_id = session_titles.session_id)"
                 )
+                if affected_sessions:
+                    sids = sorted(affected_sessions)
+                    for i in range(0, len(sids), 200):
+                        chunk = sids[i : i + 200]
+                        placeholders = ",".join("?" for _ in chunk)
+                        conn.execute(
+                            f"DELETE FROM session_titles WHERE is_hermes_title = 0 "
+                            f"AND session_id IN ({placeholders})",
+                            chunk,
+                        )
         return deleted
 
     def stats(self) -> dict[str, Any]:
