@@ -31,11 +31,12 @@ export function parseDetailTab(value: unknown): DetailTab {
 
 interface RequestDetailProps {
   requestId: number | null
+  requestSeq?: number | null
   tab: DetailTab
   onTabChange: (tab: DetailTab) => void
 }
 
-export function RequestDetail({ requestId, tab, onTabChange }: RequestDetailProps) {
+export function RequestDetail({ requestId, requestSeq, tab, onTabChange }: RequestDetailProps) {
   const { data, isLoading, error } = useRequestDetail(requestId)
   const conversation = useMemo(
     () => (data ? normalizeConversation(data.request_json, data.response_json) : null),
@@ -114,7 +115,7 @@ export function RequestDetail({ requestId, tab, onTabChange }: RequestDetailProp
               color: 'var(--ui-text-tertiary)'
             }}
           >
-            #{data.id}
+            #{data.session_seq ?? requestSeq ?? data.id}
           </span>
           <span
             style={{

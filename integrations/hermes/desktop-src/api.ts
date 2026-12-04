@@ -38,6 +38,7 @@ export interface SessionSummary {
 
 export interface RequestRow {
   id: number
+  session_seq?: number
   api_request_id: string
   session_id: string
   turn_id: string | null
@@ -79,6 +80,7 @@ export interface RequestDetail extends RequestRow {
 export interface RequestsPage {
   requests: RequestRow[]
   has_more: boolean
+  total_count?: number
 }
 
 export interface StatsAggregate {
