@@ -8,6 +8,7 @@ import logging
 import os
 import sqlite3
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -55,14 +56,17 @@ _AGGREGATE_METRICS_SQL = """
 """
 
 _schema_ready = False
+_SCHEMA_LOCK = threading.Lock()
 
 
 def _connect() -> sqlite3.Connection:
     global _schema_ready
     conn = cast(sqlite3.Connection, _storage.connect_plugin_db(row_factory=sqlite3.Row))
     if not _schema_ready:
-        _storage.ensure_schema(conn)
-        _schema_ready = True
+        with _SCHEMA_LOCK:
+            if not _schema_ready:
+                _storage.ensure_schema(conn)
+                _schema_ready = True
     return conn
 
 
@@ -448,6 +452,44 @@ def get_sessions(limit: int = Query(default=200, ge=1, le=1000)) -> dict[str, An
     return {"sessions": sessions}
 
 
+def _backfill_tool_call_summaries(conn: sqlite3.Connection, items: list[dict[str, Any]]) -> None:
+    """Populate last tool name/args for legacy rows where assistant_tool_call_count > 0."""
+    pending_ids = [
+        int(item["id"])
+        for item in items
+        if item.get("assistant_tool_name") is None
+        and int(item.get("assistant_tool_call_count") or 0) > 0
+    ]
+    if not pending_ids:
+        return
+    placeholders = ",".join("?" for _ in pending_ids)
+    rows = conn.execute(
+        f"SELECT id, response_json FROM requests WHERE id IN ({placeholders})",
+        pending_ids,
+    ).fetchall()
+    extracted: dict[int, tuple[str | None, str | None]] = {}
+    updates: list[tuple[str, str | None, int]] = []
+    for row in rows:
+        row_id = int(row["id"])
+        name, args = _storage.extract_last_tool_call(row["response_json"])
+        extracted[row_id] = (name, args)
+        updates.append((name or "", args if name else None, row_id))
+    for item in items:
+        row_id = int(item["id"])
+        if row_id in extracted:
+            item["assistant_tool_name"], item["assistant_tool_args"] = extracted[row_id]
+    if updates:
+        try:
+            with conn:
+                conn.executemany(
+                    "UPDATE requests SET assistant_tool_name = ?, assistant_tool_args = ? "
+                    "WHERE id = ? AND assistant_tool_name IS NULL",
+                    updates,
+                )
+        except sqlite3.OperationalError:
+            logger.debug("failed to backfill assistant_tool_name cache", exc_info=True)
+
+
 @router.get("/requests")
 def get_requests(
     session_id: str | None = Query(default=None),
@@ -512,6 +554,11 @@ def get_requests(
                 top_seq = int(top_row[0] or 0) if top_row else len(items)
             for idx, item in enumerate(items):
                 item["session_seq"] = max(1, top_seq - idx)
+        _backfill_tool_call_summaries(conn, items)
+        for item in items:
+            if not item.get("assistant_tool_name"):
+                item["assistant_tool_name"] = None
+                item["assistant_tool_args"] = None
     finally:
         conn.close()
 
@@ -535,6 +582,9 @@ def get_request_detail(request_id: int) -> dict[str, Any]:
 
     detail = dict(row)
     detail["session_seq"] = max(1, int(seq_row[0] or 0)) if seq_row else 1
+    if not detail.get("assistant_tool_name"):
+        detail["assistant_tool_name"] = None
+        detail["assistant_tool_args"] = None
     for col in ("error_json", "usage_json", "request_json", "response_json"):
         detail[col] = _decode_json_field(detail.get(col))
     return detail

@@ -9,7 +9,7 @@ import {
   host as host3,
   useQueryClient as useQueryClient4
 } from "@hermes/plugin-sdk";
-import { useEffect as useEffect4 } from "react";
+import { useEffect as useEffect5 } from "react";
 
 // api.ts
 var activeCtx = null;
@@ -75,7 +75,7 @@ function formatTimeClock(epochSec) {
 }
 
 // components/InspectorPage.tsx
-import { useCallback as useCallback2, useEffect as useEffect2, useMemo as useMemo5, useRef as useRef2, useState as useState5 } from "react";
+import { useCallback as useCallback3, useEffect as useEffect3, useMemo as useMemo5, useRef as useRef3, useState as useState7 } from "react";
 import { EmptyState as EmptyState7, host, useQueryClient as useQueryClient2 } from "@hermes/plugin-sdk";
 
 // queries.ts
@@ -496,9 +496,10 @@ function DiagnosticsView({ onClose }) {
 }
 
 // components/RequestDetail.tsx
-import { useMemo as useMemo3 } from "react";
+import { useCallback, useEffect, useMemo as useMemo3, useRef, useState as useState4 } from "react";
 import {
   Badge as Badge6,
+  Button as Button4,
   EmptyState as EmptyState5,
   Skeleton as Skeleton2,
   StatusDot as StatusDot2,
@@ -2472,6 +2473,52 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
     () => data ? normalizeConversation(data.request_json, data.response_json) : null,
     [data]
   );
+  const scrollRef = useRef(null);
+  const [scrollState, setScrollState] = useState4({ scrollable: false, atTop: true, atBottom: true });
+  const updateScrollState = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const scrollable = el.scrollHeight - el.clientHeight > 12;
+    const atTop = el.scrollTop <= 8;
+    const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
+    setScrollState(
+      (prev) => prev.scrollable === scrollable && prev.atTop === atTop && prev.atBottom === atBottom ? prev : { scrollable, atTop, atBottom }
+    );
+  }, []);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) {
+      el.scrollTop = 0;
+    }
+    const raf = requestAnimationFrame(updateScrollState);
+    return () => cancelAnimationFrame(raf);
+  }, [requestId, tab, updateScrollState]);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const raf = requestAnimationFrame(updateScrollState);
+    if (typeof ResizeObserver === "undefined") {
+      return () => cancelAnimationFrame(raf);
+    }
+    const observer = new ResizeObserver(updateScrollState);
+    observer.observe(el);
+    if (el.firstElementChild) {
+      observer.observe(el.firstElementChild);
+    }
+    return () => {
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [data, tab, conversation?.messages.length, updateScrollState]);
+  const scrollToEdge = (edge) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const reducedMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    el.scrollTo({
+      top: edge === "top" ? 0 : el.scrollHeight,
+      behavior: reducedMotion ? "auto" : "smooth"
+    });
+  };
   if (requestId == null) {
     return /* @__PURE__ */ jsx8(
       "div",
@@ -2601,70 +2648,112 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
           overflow: "hidden"
         },
         children: [
-          /* @__PURE__ */ jsx8(
+          /* @__PURE__ */ jsxs7(
             "div",
             {
               style: {
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: 8,
                 padding: "6px 12px",
                 borderBottom: "1px solid var(--ui-stroke-secondary)",
                 flexShrink: 0
               },
-              children: /* @__PURE__ */ jsxs7(TabsList, { style: { height: 28 }, children: [
-                /* @__PURE__ */ jsxs7(TabsTrigger, { value: "chat", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: [
-                  "Chat (",
-                  conversation.messages.length,
-                  ")"
+              children: [
+                /* @__PURE__ */ jsxs7(TabsList, { style: { height: 28 }, children: [
+                  /* @__PURE__ */ jsxs7(TabsTrigger, { value: "chat", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: [
+                    "Chat (",
+                    conversation.messages.length,
+                    ")"
+                  ] }),
+                  /* @__PURE__ */ jsx8(TabsTrigger, { value: "system", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "System" }),
+                  /* @__PURE__ */ jsxs7(TabsTrigger, { value: "tools", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: [
+                    "Tools (",
+                    toolDisplayCount,
+                    ")"
+                  ] }),
+                  /* @__PURE__ */ jsx8(TabsTrigger, { value: "usage", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "Usage" }),
+                  /* @__PURE__ */ jsx8(TabsTrigger, { value: "raw", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "Raw JSON" })
                 ] }),
-                /* @__PURE__ */ jsx8(TabsTrigger, { value: "system", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "System" }),
-                /* @__PURE__ */ jsxs7(TabsTrigger, { value: "tools", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: [
-                  "Tools (",
-                  toolDisplayCount,
-                  ")"
-                ] }),
-                /* @__PURE__ */ jsx8(TabsTrigger, { value: "usage", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "Usage" }),
-                /* @__PURE__ */ jsx8(TabsTrigger, { value: "raw", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "Raw JSON" })
-              ] })
+                /* @__PURE__ */ jsxs7("div", { style: { display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }, children: [
+                  /* @__PURE__ */ jsx8(
+                    Button4,
+                    {
+                      variant: "ghost",
+                      size: "xs",
+                      disabled: !scrollState.scrollable || scrollState.atTop,
+                      title: "Scroll to top",
+                      onClick: () => scrollToEdge("top"),
+                      style: { height: 24, padding: "0 6px", fontSize: 11 },
+                      children: "\u2191 Top"
+                    }
+                  ),
+                  /* @__PURE__ */ jsx8(
+                    Button4,
+                    {
+                      variant: "ghost",
+                      size: "xs",
+                      disabled: !scrollState.scrollable || scrollState.atBottom,
+                      title: "Scroll to bottom",
+                      onClick: () => scrollToEdge("bottom"),
+                      style: { height: 24, padding: "0 6px", fontSize: 11 },
+                      children: "\u2193 Bottom"
+                    }
+                  )
+                ] })
+              ]
             }
           ),
-          /* @__PURE__ */ jsxs7("div", { className: "lli-scroll", style: { ...PANE_SCROLL_BODY_STYLE, padding: 12 }, children: [
-            tab === "chat" && /* @__PURE__ */ jsx8(
-              MessageView,
-              {
-                conversation,
-                requestJson: data.request_json,
-                responseJson: data.response_json,
-                errorJson: data.error_json,
-                requestStatus: data.status
-              }
-            ),
-            tab === "system" && /* @__PURE__ */ jsx8(
-              SystemView,
-              {
-                systemPrompt: conversation.systemPrompt,
-                truncated: conversation.systemTruncated,
-                previewRecovered: conversation.previewRecovered
-              }
-            ),
-            tab === "tools" && /* @__PURE__ */ jsx8(
-              ToolsView,
-              {
-                tools: conversation.tools,
-                toolCount: toolDisplayCount,
-                truncated: conversation.toolsTruncated,
-                previewRecovered: conversation.previewRecovered
-              }
-            ),
-            tab === "usage" && /* @__PURE__ */ jsx8(UsageView, { detail: data }),
-            tab === "raw" && /* @__PURE__ */ jsx8(
-              JsonView,
-              {
-                requestJson: data.request_json,
-                responseJson: data.response_json,
-                usageJson: data.usage_json,
-                errorJson: data.error_json
-              }
-            )
-          ] })
+          /* @__PURE__ */ jsxs7(
+            "div",
+            {
+              ref: scrollRef,
+              onScroll: updateScrollState,
+              className: "lli-scroll",
+              style: { ...PANE_SCROLL_BODY_STYLE, padding: 12 },
+              children: [
+                tab === "chat" && /* @__PURE__ */ jsx8(
+                  MessageView,
+                  {
+                    conversation,
+                    requestJson: data.request_json,
+                    responseJson: data.response_json,
+                    errorJson: data.error_json,
+                    requestStatus: data.status
+                  }
+                ),
+                tab === "system" && /* @__PURE__ */ jsx8(
+                  SystemView,
+                  {
+                    systemPrompt: conversation.systemPrompt,
+                    truncated: conversation.systemTruncated,
+                    previewRecovered: conversation.previewRecovered
+                  }
+                ),
+                tab === "tools" && /* @__PURE__ */ jsx8(
+                  ToolsView,
+                  {
+                    tools: conversation.tools,
+                    toolCount: toolDisplayCount,
+                    truncated: conversation.toolsTruncated,
+                    previewRecovered: conversation.previewRecovered
+                  }
+                ),
+                tab === "usage" && /* @__PURE__ */ jsx8(UsageView, { detail: data }),
+                tab === "raw" && /* @__PURE__ */ jsx8(
+                  JsonView,
+                  {
+                    requestJson: data.request_json,
+                    responseJson: data.response_json,
+                    usageJson: data.usage_json,
+                    errorJson: data.error_json
+                  }
+                )
+              ]
+            }
+          )
         ]
       }
     )
@@ -2672,10 +2761,10 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
 }
 
 // components/RequestList.tsx
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback as useCallback2, useEffect as useEffect2, useRef as useRef2, useState as useState5 } from "react";
 import {
   Badge as Badge7,
-  Button as Button4,
+  Button as Button5,
   EmptyState as EmptyState6,
   RowButton,
   Select,
@@ -2707,13 +2796,17 @@ function RequestList({
   onClearSession,
   isClearing
 }) {
-  const scrollRef = useRef(null);
-  const sentinelRef = useRef(null);
-  const maybeLoadMore = useCallback(() => {
+  const scrollRef = useRef2(null);
+  const sentinelRef = useRef2(null);
+  const [hoveredTool, setHoveredTool] = useState5(null);
+  useEffect2(() => {
+    setHoveredTool(null);
+  }, [sessionId]);
+  const maybeLoadMore = useCallback2(() => {
     if (!hasMore || isLoading || isLoadingMore || loadMoreError) return;
     onLoadMore(false);
   }, [hasMore, isLoading, isLoadingMore, loadMoreError, onLoadMore]);
-  useEffect(() => {
+  useEffect2(() => {
     const root = scrollRef.current;
     const target = sentinelRef.current;
     if (!root || !target || !hasMore || loadMoreError) return;
@@ -2730,6 +2823,7 @@ function RequestList({
     return () => observer.disconnect();
   }, [hasMore, loadMoreError, maybeLoadMore, requests.length]);
   const handleScroll = () => {
+    setHoveredTool(null);
     const el = scrollRef.current;
     if (!el) return;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
@@ -2740,7 +2834,7 @@ function RequestList({
   if (collapsed) {
     return /* @__PURE__ */ jsxs8("div", { className: "lli-nosel", style: COLLAPSED_PANE_STYLE, children: [
       /* @__PURE__ */ jsx9(
-        Button4,
+        Button5,
         {
           variant: "ghost",
           size: "xs",
@@ -2794,7 +2888,7 @@ function RequestList({
           }
         ),
         /* @__PURE__ */ jsx9(
-          Button4,
+          Button5,
           {
             variant: "ghost",
             size: "xs",
@@ -2866,7 +2960,7 @@ function RequestList({
                   /* @__PURE__ */ jsx9(Badge7, { variant: "muted", size: "xs", children: badgeCountLabel })
                 ] }),
                 /* @__PURE__ */ jsx9("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: /* @__PURE__ */ jsx9(
-                  Button4,
+                  Button5,
                   {
                     variant: "ghost",
                     size: "xs",
@@ -2896,9 +2990,9 @@ function RequestList({
               }
             ),
             /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
-              /* @__PURE__ */ jsx9(Button4, { variant: "outline", size: "xs", onClick: onRefresh, children: "Refresh" }),
+              /* @__PURE__ */ jsx9(Button5, { variant: "outline", size: "xs", onClick: onRefresh, children: "Refresh" }),
               /* @__PURE__ */ jsx9(
-                Button4,
+                Button5,
                 {
                   variant: "ghost",
                   size: "xs",
@@ -2937,8 +3031,11 @@ function RequestList({
             const active = selectedId === req.id;
             const isError = req.status === "error";
             const toolCallCount = req.assistant_tool_call_count ?? 0;
+            const toolName = req.assistant_tool_name?.trim() || null;
+            const hasToolCalls = toolCallCount > 0 || toolName !== null;
             const seqNumber = req.session_seq ?? req.id;
             const auxLabel = req.aux_task ?? "aux";
+            const toolLabel = toolName ? toolCallCount > 1 ? `${toolName} (+${toolCallCount - 1})` : toolName : `${toolCallCount} tool${toolCallCount > 1 ? "s" : ""}`;
             return /* @__PURE__ */ jsxs8(
               RowButton,
               {
@@ -3103,20 +3200,65 @@ function RequestList({
                                   )
                                 }
                               ),
-                              toolCallCount > 0 && /* @__PURE__ */ jsxs8(
-                                Badge7,
+                              hasToolCalls && /* @__PURE__ */ jsx9(
+                                "span",
                                 {
-                                  variant: "warn",
-                                  size: "xs",
-                                  style: { flexShrink: 0, whiteSpace: "nowrap" },
-                                  children: [
-                                    toolCallCount,
-                                    " tool",
-                                    toolCallCount > 1 ? "s" : ""
-                                  ]
+                                  tabIndex: toolName ? 0 : void 0,
+                                  "aria-label": toolName ? `Tool ${toolName}: ${req.assistant_tool_args ?? "no arguments"}` : toolLabel,
+                                  onMouseEnter: toolName ? (e) => {
+                                    const r = e.currentTarget.getBoundingClientRect();
+                                    setHoveredTool({
+                                      name: toolName,
+                                      args: req.assistant_tool_args ?? null,
+                                      count: Math.max(1, toolCallCount),
+                                      rect: {
+                                        left: r.left,
+                                        right: r.right,
+                                        top: r.top,
+                                        bottom: r.bottom
+                                      }
+                                    });
+                                  } : void 0,
+                                  onFocus: toolName ? (e) => {
+                                    const r = e.currentTarget.getBoundingClientRect();
+                                    setHoveredTool({
+                                      name: toolName,
+                                      args: req.assistant_tool_args ?? null,
+                                      count: Math.max(1, toolCallCount),
+                                      rect: {
+                                        left: r.left,
+                                        right: r.right,
+                                        top: r.top,
+                                        bottom: r.bottom
+                                      }
+                                    });
+                                  } : void 0,
+                                  onMouseLeave: () => setHoveredTool(null),
+                                  onBlur: () => setHoveredTool(null),
+                                  style: { display: "inline-flex", maxWidth: "100%", minWidth: 0 },
+                                  children: /* @__PURE__ */ jsx9(
+                                    Badge7,
+                                    {
+                                      variant: "warn",
+                                      size: "xs",
+                                      style: { maxWidth: "100%", minWidth: 0 },
+                                      children: /* @__PURE__ */ jsx9(
+                                        "span",
+                                        {
+                                          style: {
+                                            display: "block",
+                                            overflow: "hidden",
+                                            textOverflow: "ellipsis",
+                                            whiteSpace: "nowrap"
+                                          },
+                                          children: toolLabel
+                                        }
+                                      )
+                                    }
+                                  )
                                 }
                               ),
-                              req.finish_reason && toolCallCount === 0 && /* @__PURE__ */ jsx9(
+                              req.finish_reason && !hasToolCalls && /* @__PURE__ */ jsx9(
                                 "span",
                                 {
                                   title: req.finish_reason,
@@ -3152,21 +3294,111 @@ function RequestList({
               },
               children: isLoadingMore ? "Loading older requests..." : loadMoreError ? /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }, children: [
                 /* @__PURE__ */ jsx9("span", { style: { color: "#ef4444" }, children: "Failed to load more." }),
-                /* @__PURE__ */ jsx9(Button4, { variant: "outline", size: "xs", onClick: () => onLoadMore(true), children: "Retry" })
+                /* @__PURE__ */ jsx9(Button5, { variant: "outline", size: "xs", onClick: () => onLoadMore(true), children: "Retry" })
               ] }) : `Scroll to load more (${requests.length}/${totalCount})`
             }
           )
         ] })
+      }
+    ),
+    hoveredTool && /* @__PURE__ */ jsxs8(
+      "div",
+      {
+        role: "tooltip",
+        style: {
+          position: "fixed",
+          left: typeof window !== "undefined" ? hoveredTool.rect.right + 8 + 380 <= window.innerWidth - 12 ? hoveredTool.rect.right + 8 : Math.max(12, window.innerWidth - 392) : hoveredTool.rect.right + 8,
+          top: typeof window !== "undefined" ? Math.max(12, Math.min(hoveredTool.rect.top - 4, window.innerHeight - 240)) : hoveredTool.rect.top,
+          width: 360,
+          maxWidth: "calc(100vw - 24px)",
+          maxHeight: 224,
+          overflow: "hidden",
+          pointerEvents: "none",
+          zIndex: 9999,
+          borderRadius: 8,
+          border: "1px solid var(--ui-stroke-primary, var(--ui-stroke-secondary))",
+          backgroundColor: "var(--ui-bg-primary, #18181b)",
+          boxShadow: "0 8px 24px rgba(0, 0, 0, 0.28)",
+          padding: "8px 10px"
+        },
+        children: [
+          /* @__PURE__ */ jsxs8(
+            "div",
+            {
+              style: {
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                marginBottom: 6,
+                paddingBottom: 5,
+                borderBottom: "1px solid var(--ui-stroke-secondary)"
+              },
+              children: [
+                /* @__PURE__ */ jsxs8(
+                  "span",
+                  {
+                    style: {
+                      fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      color: "#d97706",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap"
+                    },
+                    children: [
+                      "Tool: ",
+                      hoveredTool.name
+                    ]
+                  }
+                ),
+                hoveredTool.count > 1 && /* @__PURE__ */ jsxs8(
+                  "span",
+                  {
+                    style: {
+                      fontSize: 10,
+                      color: "var(--ui-text-tertiary)",
+                      flexShrink: 0
+                    },
+                    children: [
+                      "last of ",
+                      hoveredTool.count,
+                      " calls"
+                    ]
+                  }
+                )
+              ]
+            }
+          ),
+          /* @__PURE__ */ jsx9(
+            "pre",
+            {
+              style: {
+                margin: 0,
+                maxHeight: 170,
+                overflow: "hidden",
+                whiteSpace: "pre-wrap",
+                overflowWrap: "anywhere",
+                fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+                fontSize: 11,
+                lineHeight: 1.45,
+                color: "var(--ui-text-primary)"
+              },
+              children: hoveredTool.args || "(no arguments)"
+            }
+          )
+        ]
       }
     )
   ] });
 }
 
 // components/SessionList.tsx
-import { useMemo as useMemo4, useState as useState4 } from "react";
+import { useMemo as useMemo4, useState as useState6 } from "react";
 import {
   Badge as Badge8,
-  Button as Button5,
+  Button as Button6,
   RowButton as RowButton2,
   SearchField as SearchField2,
   Skeleton as Skeleton4,
@@ -3185,7 +3417,7 @@ function SessionList({
   onToggleDiagnostics,
   onSelect
 }) {
-  const [searchQuery, setSearchQuery] = useState4("");
+  const [searchQuery, setSearchQuery] = useState6("");
   const filteredSessions = useMemo4(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return sessions;
@@ -3198,7 +3430,7 @@ function SessionList({
   if (collapsed) {
     return /* @__PURE__ */ jsxs9("div", { className: "lli-nosel", style: COLLAPSED_PANE_STYLE, children: [
       /* @__PURE__ */ jsx10(
-        Button5,
+        Button6,
         {
           variant: "ghost",
           size: "xs",
@@ -3228,7 +3460,7 @@ function SessionList({
         }
       ),
       /* @__PURE__ */ jsx10(
-        Button5,
+        Button6,
         {
           variant: showDiagnostics ? "secondary" : "ghost",
           size: "xs",
@@ -3290,7 +3522,7 @@ function SessionList({
                     ] }),
                     /* @__PURE__ */ jsxs9("div", { className: "lli-nosel", style: { display: "flex", alignItems: "center", gap: 4 }, children: [
                       /* @__PURE__ */ jsx10(
-                        Button5,
+                        Button6,
                         {
                           variant: showDiagnostics ? "secondary" : "ghost",
                           size: "xs",
@@ -3300,7 +3532,7 @@ function SessionList({
                         }
                       ),
                       /* @__PURE__ */ jsx10(
-                        Button5,
+                        Button6,
                         {
                           variant: "ghost",
                           size: "xs",
@@ -3597,52 +3829,52 @@ function loadRememberedRequests() {
 function InspectorPage() {
   const queryClient = useQueryClient2();
   const { data: health, isLoading: healthLoading } = useHealth();
-  useEffect2(() => {
+  useEffect3(() => {
     ensureInspectorStyles();
   }, []);
-  const selectedBySessionRef = useRef2(loadRememberedRequests());
-  const [selectedSessionId, setSelectedSessionId] = useState5(() => {
+  const selectedBySessionRef = useRef3(loadRememberedRequests());
+  const [selectedSessionId, setSelectedSessionId] = useState7(() => {
     try {
       return getContext().storage.get("lastSessionId", null);
     } catch {
       return null;
     }
   });
-  const [selectedRequestId, setSelectedRequestId] = useState5(() => {
+  const [selectedRequestId, setSelectedRequestId] = useState7(() => {
     if (!selectedSessionId) return null;
     return selectedBySessionRef.current[selectedSessionId] ?? null;
   });
-  const [detailTab, setDetailTab] = useState5(() => {
+  const [detailTab, setDetailTab] = useState7(() => {
     try {
       return parseDetailTab(getContext().storage.get("lastDetailTab", "chat"));
     } catch {
       return "chat";
     }
   });
-  const [sessionsCollapsed, setSessionsCollapsed] = useState5(false);
-  const [requestsCollapsed, setRequestsCollapsed] = useState5(false);
-  const [sessionsWidth, setSessionsWidth] = useState5(
+  const [sessionsCollapsed, setSessionsCollapsed] = useState7(false);
+  const [requestsCollapsed, setRequestsCollapsed] = useState7(false);
+  const [sessionsWidth, setSessionsWidth] = useState7(
     () => loadPaneWidth("sessionsPaneWidth", DEFAULT_SESSIONS_WIDTH, MIN_SESSIONS_WIDTH, MAX_SESSIONS_WIDTH)
   );
-  const [requestsWidth, setRequestsWidth] = useState5(
+  const [requestsWidth, setRequestsWidth] = useState7(
     () => loadPaneWidth("requestsPaneWidth", DEFAULT_REQUESTS_WIDTH, MIN_REQUESTS_WIDTH, MAX_REQUESTS_WIDTH)
   );
-  const [draggingPane, setDraggingPane] = useState5(null);
-  const [containerWidth, setContainerWidth] = useState5(0);
-  const containerRef = useRef2(null);
-  const dragCleanupRef = useRef2(null);
-  const [showDiagnostics, setShowDiagnostics] = useState5(false);
-  const [statusFilter, setStatusFilter] = useState5("all");
-  useEffect2(() => () => dragCleanupRef.current?.(), []);
+  const [draggingPane, setDraggingPane] = useState7(null);
+  const [containerWidth, setContainerWidth] = useState7(0);
+  const containerRef = useRef3(null);
+  const dragCleanupRef = useRef3(null);
+  const [showDiagnostics, setShowDiagnostics] = useState7(false);
+  const [statusFilter, setStatusFilter] = useState7("all");
+  useEffect3(() => () => dragCleanupRef.current?.(), []);
   const scopeKey = `${selectedSessionId ?? ""}:${statusFilter}`;
-  const [pagingState, setPagingState] = useState5({
+  const [pagingState, setPagingState] = useState7({
     scopeKey,
     requests: [],
     hasMore: null,
     error: false
   });
-  const [loadingMore, setLoadingMore] = useState5(false);
-  const rememberRequestForSession = useCallback2((sessionId, requestId) => {
+  const [loadingMore, setLoadingMore] = useState7(false);
+  const rememberRequestForSession = useCallback3((sessionId, requestId) => {
     const next = { ...selectedBySessionRef.current };
     delete next[sessionId];
     next[sessionId] = requestId;
@@ -3658,7 +3890,7 @@ function InspectorPage() {
     } catch {
     }
   }, []);
-  const clearRememberedForSession = useCallback2((sessionId) => {
+  const clearRememberedForSession = useCallback3((sessionId) => {
     const next = { ...selectedBySessionRef.current };
     delete next[sessionId];
     selectedBySessionRef.current = next;
@@ -3671,7 +3903,7 @@ function InspectorPage() {
   const sessionsQuery = useSessions(!backendDisabled);
   const sessions = sessionsQuery.data?.sessions ?? [];
   const backendUnavailable = backendDisabled || !healthLoading && !health?.ok && sessionsQuery.error != null;
-  useEffect2(() => {
+  useEffect3(() => {
     const el = containerRef.current;
     if (!el || backendUnavailable) return;
     setContainerWidth(el.clientWidth);
@@ -3684,7 +3916,7 @@ function InspectorPage() {
     observer.observe(el);
     return () => observer.disconnect();
   }, [backendUnavailable]);
-  useEffect2(() => {
+  useEffect3(() => {
     if (!selectedSessionId && sessions.length > 0) {
       const firstSid = sessions[0].session_id;
       setSelectedSessionId(firstSid);
@@ -3703,7 +3935,7 @@ function InspectorPage() {
   const activePaging = pagingState.scopeKey === scopeKey ? pagingState : null;
   const extraRequests = activePaging?.requests ?? [];
   const loadMoreError = Boolean(activePaging?.error);
-  useEffect2(() => {
+  useEffect3(() => {
     if (!loadMoreError) return;
     const timer = window.setTimeout(() => {
       setPagingState((prev) => prev.scopeKey === scopeKey ? { ...prev, error: false } : prev);
@@ -3718,7 +3950,7 @@ function InspectorPage() {
   }, [requestsQuery.data?.requests, extraRequests]);
   const hasMore = activePaging?.hasMore ?? Boolean(requestsQuery.data?.has_more);
   const totalCount = requestsQuery.data?.total_count ?? mergedRequests.length;
-  useEffect2(() => {
+  useEffect3(() => {
     if (!selectedSessionId || requestsQuery.isLoading || !requestsQuery.data) return;
     if (mergedRequests.length === 0) {
       if (statusFilter === "all") {
@@ -4079,7 +4311,7 @@ function InspectorPage() {
 
 // components/StatusChip.tsx
 import { Tip, cn, host as host2, useQueryClient as useQueryClient3 } from "@hermes/plugin-sdk";
-import { useEffect as useEffect3 } from "react";
+import { useEffect as useEffect4 } from "react";
 import { jsx as jsx12, jsxs as jsxs11 } from "react/jsx-runtime";
 function StatusChip({
   subscribe
@@ -4088,7 +4320,7 @@ function StatusChip({
   const { data: health } = useHealth();
   const enabled = Boolean(health?.ok && health?.statusbar_chip !== false);
   const { data: stats } = useStats("24h", enabled);
-  useEffect3(() => {
+  useEffect4(() => {
     if (!subscribe) return;
     return subscribe(() => invalidateInspectorQueries(queryClient));
   }, [queryClient, subscribe]);
@@ -4120,7 +4352,7 @@ function StatusChip({
 import { Fragment as Fragment2, jsx as jsx13, jsxs as jsxs12 } from "react/jsx-runtime";
 function EventBridge({ onSubscribe }) {
   const queryClient = useQueryClient4();
-  useEffect4(() => {
+  useEffect5(() => {
     return onSubscribe(() => invalidateInspectorQueries(queryClient));
   }, [queryClient, onSubscribe]);
   return null;

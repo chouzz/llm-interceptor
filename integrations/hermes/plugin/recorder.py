@@ -570,6 +570,13 @@ class Recorder:
 
     def _serialize_row(self, row: storage.RequestRecord, now: float) -> dict[str, Any]:
         ts = float(row.recorded_at) if row.recorded_at is not None else now
+        enriched_response = _enrich_response_payload(row)
+        tool_name = row.assistant_tool_name
+        tool_args = row.assistant_tool_args
+        if tool_name is None:
+            tool_name, extracted_args = storage.extract_last_tool_call(enriched_response)
+            if tool_args is None:
+                tool_args = extracted_args
         return {
             "api_request_id": row.api_request_id,
             "session_id": row.session_id,
@@ -599,10 +606,12 @@ class Recorder:
             "api_call_count": row.api_call_count,
             "assistant_tool_call_count": row.assistant_tool_call_count,
             "assistant_content_chars": row.assistant_content_chars,
+            "assistant_tool_name": tool_name,
+            "assistant_tool_args": tool_args,
             "is_auxiliary": int(bool(row.is_auxiliary)),
             "aux_task": row.aux_task,
             "request_json": to_json(_enrich_request_payload(row)),
-            "response_json": to_json(_enrich_response_payload(row)),
+            "response_json": to_json(enriched_response),
             "recorded_at": ts,
         }
 

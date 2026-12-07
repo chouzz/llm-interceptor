@@ -1,6 +1,7 @@
-import { useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Badge,
+  Button,
   EmptyState,
   Skeleton,
   StatusDot,
@@ -42,6 +43,60 @@ export function RequestDetail({ requestId, requestSeq, tab, onTabChange }: Reque
     () => (data ? normalizeConversation(data.request_json, data.response_json) : null),
     [data]
   )
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const [scrollState, setScrollState] = useState({ scrollable: false, atTop: true, atBottom: true })
+
+  const updateScrollState = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const scrollable = el.scrollHeight - el.clientHeight > 12
+    const atTop = el.scrollTop <= 8
+    const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 8
+    setScrollState(prev =>
+      prev.scrollable === scrollable && prev.atTop === atTop && prev.atBottom === atBottom
+        ? prev
+        : { scrollable, atTop, atBottom }
+    )
+  }, [])
+
+  useEffect(() => {
+    const el = scrollRef.current
+    if (el) {
+      el.scrollTop = 0
+    }
+    const raf = requestAnimationFrame(updateScrollState)
+    return () => cancelAnimationFrame(raf)
+  }, [requestId, tab, updateScrollState])
+
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const raf = requestAnimationFrame(updateScrollState)
+    if (typeof ResizeObserver === 'undefined') {
+      return () => cancelAnimationFrame(raf)
+    }
+    const observer = new ResizeObserver(updateScrollState)
+    observer.observe(el)
+    if (el.firstElementChild) {
+      observer.observe(el.firstElementChild)
+    }
+    return () => {
+      cancelAnimationFrame(raf)
+      observer.disconnect()
+    }
+  }, [data, tab, conversation?.messages.length, updateScrollState])
+
+  const scrollToEdge = (edge: 'top' | 'bottom') => {
+    const el = scrollRef.current
+    if (!el) return
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    el.scrollTo({
+      top: edge === 'top' ? 0 : el.scrollHeight,
+      behavior: reducedMotion ? 'auto' : 'smooth'
+    })
+  }
 
   if (requestId == null) {
     return (
@@ -170,6 +225,11 @@ export function RequestDetail({ requestId, requestSeq, tab, onTabChange }: Reque
       >
         <div
           style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
             padding: '6px 12px',
             borderBottom: '1px solid var(--ui-stroke-secondary)',
             flexShrink: 0
@@ -192,9 +252,36 @@ export function RequestDetail({ requestId, requestSeq, tab, onTabChange }: Reque
               Raw JSON
             </TabsTrigger>
           </TabsList>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={!scrollState.scrollable || scrollState.atTop}
+              title="Scroll to top"
+              onClick={() => scrollToEdge('top')}
+              style={{ height: 24, padding: '0 6px', fontSize: 11 }}
+            >
+              ↑ Top
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={!scrollState.scrollable || scrollState.atBottom}
+              title="Scroll to bottom"
+              onClick={() => scrollToEdge('bottom')}
+              style={{ height: 24, padding: '0 6px', fontSize: 11 }}
+            >
+              ↓ Bottom
+            </Button>
+          </div>
         </div>
 
-        <div className="lli-scroll" style={{ ...PANE_SCROLL_BODY_STYLE, padding: 12 }}>
+        <div
+          ref={scrollRef}
+          onScroll={updateScrollState}
+          className="lli-scroll"
+          style={{ ...PANE_SCROLL_BODY_STYLE, padding: 12 }}
+        >
           {tab === 'chat' && (
             <MessageView
               conversation={conversation}

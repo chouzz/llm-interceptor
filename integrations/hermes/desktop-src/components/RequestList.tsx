@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Badge,
   Button,
@@ -20,6 +20,13 @@ import {
   PANE_HEADER_STYLE,
   PANE_SCROLL_BODY_STYLE
 } from './styles'
+
+interface HoveredToolTooltip {
+  name: string
+  args: string | null
+  count: number
+  rect: { left: number; right: number; top: number; bottom: number }
+}
 
 interface RequestListProps {
   sessionId: string | null
@@ -64,6 +71,11 @@ export function RequestList({
 }: RequestListProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const sentinelRef = useRef<HTMLDivElement>(null)
+  const [hoveredTool, setHoveredTool] = useState<HoveredToolTooltip | null>(null)
+
+  useEffect(() => {
+    setHoveredTool(null)
+  }, [sessionId])
 
   const maybeLoadMore = useCallback(() => {
     if (!hasMore || isLoading || isLoadingMore || loadMoreError) return
@@ -89,6 +101,7 @@ export function RequestList({
   }, [hasMore, loadMoreError, maybeLoadMore, requests.length])
 
   const handleScroll = () => {
+    setHoveredTool(null)
     const el = scrollRef.current
     if (!el) return
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
@@ -286,8 +299,15 @@ export function RequestList({
             const active = selectedId === req.id
             const isError = req.status === 'error'
             const toolCallCount = req.assistant_tool_call_count ?? 0
+            const toolName = req.assistant_tool_name?.trim() || null
+            const hasToolCalls = toolCallCount > 0 || toolName !== null
             const seqNumber = req.session_seq ?? req.id
             const auxLabel = req.aux_task ?? 'aux'
+            const toolLabel = toolName
+              ? toolCallCount > 1
+                ? `${toolName} (+${toolCallCount - 1})`
+                : toolName
+              : `${toolCallCount} tool${toolCallCount > 1 ? 's' : ''}`
 
             return (
               <RowButton
@@ -439,16 +459,73 @@ export function RequestList({
                         </span>
                       </Badge>
                     )}
-                    {toolCallCount > 0 && (
-                      <Badge
-                        variant="warn"
-                        size="xs"
-                        style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                    {hasToolCalls && (
+                      <span
+                        tabIndex={toolName ? 0 : undefined}
+                        aria-label={
+                          toolName
+                            ? `Tool ${toolName}: ${req.assistant_tool_args ?? 'no arguments'}`
+                            : toolLabel
+                        }
+                        onMouseEnter={
+                          toolName
+                            ? e => {
+                                const r = e.currentTarget.getBoundingClientRect()
+                                setHoveredTool({
+                                  name: toolName,
+                                  args: req.assistant_tool_args ?? null,
+                                  count: Math.max(1, toolCallCount),
+                                  rect: {
+                                    left: r.left,
+                                    right: r.right,
+                                    top: r.top,
+                                    bottom: r.bottom
+                                  }
+                                })
+                              }
+                            : undefined
+                        }
+                        onFocus={
+                          toolName
+                            ? e => {
+                                const r = e.currentTarget.getBoundingClientRect()
+                                setHoveredTool({
+                                  name: toolName,
+                                  args: req.assistant_tool_args ?? null,
+                                  count: Math.max(1, toolCallCount),
+                                  rect: {
+                                    left: r.left,
+                                    right: r.right,
+                                    top: r.top,
+                                    bottom: r.bottom
+                                  }
+                                })
+                              }
+                            : undefined
+                        }
+                        onMouseLeave={() => setHoveredTool(null)}
+                        onBlur={() => setHoveredTool(null)}
+                        style={{ display: 'inline-flex', maxWidth: '100%', minWidth: 0 }}
                       >
-                        {toolCallCount} tool{toolCallCount > 1 ? 's' : ''}
-                      </Badge>
+                        <Badge
+                          variant="warn"
+                          size="xs"
+                          style={{ maxWidth: '100%', minWidth: 0 }}
+                        >
+                          <span
+                            style={{
+                              display: 'block',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap'
+                            }}
+                          >
+                            {toolLabel}
+                          </span>
+                        </Badge>
+                      </span>
                     )}
-                    {req.finish_reason && toolCallCount === 0 && (
+                    {req.finish_reason && !hasToolCalls && (
                       <span
                         title={req.finish_reason}
                         style={{
@@ -493,6 +570,88 @@ export function RequestList({
           )}
         </div>
       </div>
+
+      {hoveredTool && (
+        <div
+          role="tooltip"
+          style={{
+            position: 'fixed',
+            left:
+              typeof window !== 'undefined'
+                ? hoveredTool.rect.right + 8 + 380 <= window.innerWidth - 12
+                  ? hoveredTool.rect.right + 8
+                  : Math.max(12, window.innerWidth - 392)
+                : hoveredTool.rect.right + 8,
+            top:
+              typeof window !== 'undefined'
+                ? Math.max(12, Math.min(hoveredTool.rect.top - 4, window.innerHeight - 240))
+                : hoveredTool.rect.top,
+            width: 360,
+            maxWidth: 'calc(100vw - 24px)',
+            maxHeight: 224,
+            overflow: 'hidden',
+            pointerEvents: 'none',
+            zIndex: 9999,
+            borderRadius: 8,
+            border: '1px solid var(--ui-stroke-primary, var(--ui-stroke-secondary))',
+            backgroundColor: 'var(--ui-bg-primary, #18181b)',
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.28)',
+            padding: '8px 10px'
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              marginBottom: 6,
+              paddingBottom: 5,
+              borderBottom: '1px solid var(--ui-stroke-secondary)'
+            }}
+          >
+            <span
+              style={{
+                fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+                fontSize: 11.5,
+                fontWeight: 700,
+                color: '#d97706',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              Tool: {hoveredTool.name}
+            </span>
+            {hoveredTool.count > 1 && (
+              <span
+                style={{
+                  fontSize: 10,
+                  color: 'var(--ui-text-tertiary)',
+                  flexShrink: 0
+                }}
+              >
+                last of {hoveredTool.count} calls
+              </span>
+            )}
+          </div>
+          <pre
+            style={{
+              margin: 0,
+              maxHeight: 170,
+              overflow: 'hidden',
+              whiteSpace: 'pre-wrap',
+              overflowWrap: 'anywhere',
+              fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+              fontSize: 11,
+              lineHeight: 1.45,
+              color: 'var(--ui-text-primary)'
+            }}
+          >
+            {hoveredTool.args || '(no arguments)'}
+          </pre>
+        </div>
+      )}
     </div>
   )
 }
