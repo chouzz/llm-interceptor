@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import {
   Badge,
   Button,
+  GlyphSpinner,
   RowButton,
   SearchField,
   Skeleton,
@@ -10,6 +11,7 @@ import {
 } from '@hermes/plugin-sdk'
 
 import { formatTokens, type SessionSummary } from '../api'
+import type { LiveSessionStatus } from '../liveSessions'
 import {
   COLLAPSED_PANE_STYLE,
   PANE_COLUMN_STYLE,
@@ -19,6 +21,7 @@ import {
 
 interface SessionListProps {
   sessions: SessionSummary[]
+  liveStatusBySession?: Record<string, LiveSessionStatus>
   selectedId: string | null
   isLoading: boolean
   collapsed: boolean
@@ -31,6 +34,7 @@ interface SessionListProps {
 
 export function SessionList({
   sessions,
+  liveStatusBySession = {},
   selectedId,
   isLoading,
   collapsed,
@@ -189,6 +193,9 @@ export function SessionList({
             const shortId = session.session_id ? session.session_id.slice(0, 14) : '(no session)'
             const displayTitle = session.title?.trim() || shortId
             const hasDistinctTitle = Boolean(session.title?.trim())
+            const liveStatus = liveStatusBySession[session.session_id]
+            const isRunning = liveStatus === 'working' || liveStatus === 'starting'
+            const isWaiting = liveStatus === 'waiting'
 
             return (
               <RowButton
@@ -205,8 +212,18 @@ export function SessionList({
                   borderRadius: 6,
                   border: active
                     ? '1px solid var(--ui-accent)'
-                    : '1px solid var(--ui-stroke-secondary)',
-                  backgroundColor: active ? 'var(--ui-bg-quaternary)' : 'transparent',
+                    : isRunning
+                      ? '1px solid rgba(59, 130, 246, 0.45)'
+                      : isWaiting
+                        ? '1px solid rgba(245, 158, 11, 0.45)'
+                        : '1px solid var(--ui-stroke-secondary)',
+                  backgroundColor: active
+                    ? 'var(--ui-bg-quaternary)'
+                    : isRunning
+                      ? 'rgba(59, 130, 246, 0.05)'
+                      : isWaiting
+                        ? 'rgba(245, 158, 11, 0.05)'
+                        : 'transparent',
                   padding: '8px 10px',
                   textAlign: 'left',
                   cursor: 'pointer'
@@ -231,7 +248,28 @@ export function SessionList({
                       overflow: 'hidden'
                     }}
                   >
-                    <StatusDot tone={session.error_count > 0 ? 'bad' : 'good'} />
+                    {isRunning ? (
+                      <span
+                        title={
+                          liveStatus === 'starting' ? 'Session starting' : 'Session running'
+                        }
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          width: 12,
+                          height: 12,
+                          color: '#3b82f6',
+                          flexShrink: 0
+                        }}
+                      >
+                        <GlyphSpinner />
+                      </span>
+                    ) : isWaiting ? (
+                      <StatusDot tone="warn" />
+                    ) : (
+                      <StatusDot tone={session.error_count > 0 ? 'bad' : 'good'} />
+                    )}
                     <span
                       title={hasDistinctTitle ? `${session.title} (${session.session_id})` : session.session_id}
                       style={{
@@ -249,15 +287,44 @@ export function SessionList({
                       {displayTitle}
                     </span>
                   </div>
-                  {session.platform && (
-                    <Badge
-                      variant="outline"
-                      size="xs"
-                      style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
-                    >
-                      {session.platform}
-                    </Badge>
-                  )}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                    {liveStatus === 'working' && (
+                      <Badge
+                        variant="default"
+                        size="xs"
+                        style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                      >
+                        running
+                      </Badge>
+                    )}
+                    {liveStatus === 'starting' && (
+                      <Badge
+                        variant="muted"
+                        size="xs"
+                        style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                      >
+                        starting
+                      </Badge>
+                    )}
+                    {liveStatus === 'waiting' && (
+                      <Badge
+                        variant="warn"
+                        size="xs"
+                        style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                      >
+                        waiting
+                      </Badge>
+                    )}
+                    {session.platform && (
+                      <Badge
+                        variant="outline"
+                        size="xs"
+                        style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                      >
+                        {session.platform}
+                      </Badge>
+                    )}
+                  </div>
                 </div>
 
                 {hasDistinctTitle && (
@@ -316,8 +383,11 @@ export function SessionList({
                   }}
                 >
                   <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
-                    {session.request_count} req
-                    {session.error_count > 0 ? ` · ${session.error_count} err` : ''}
+                    {session.request_count == null
+                      ? isWaiting
+                        ? 'awaiting input'
+                        : 'in progress'
+                      : `${session.request_count} req${session.error_count > 0 ? ` · ${session.error_count} err` : ''}`}
                   </span>
                   <span
                     style={{

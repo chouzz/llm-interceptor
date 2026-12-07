@@ -1,4 +1,5 @@
-import type { PluginContext } from '@hermes/plugin-sdk'
+import { host, type PluginContext } from '@hermes/plugin-sdk'
+import { normalizeActiveSessionList, type LiveSessionInfo } from './liveSessions'
 
 export interface HealthResponse {
   ok: boolean
@@ -28,10 +29,10 @@ export interface SessionSummary {
   title?: string | null
   platform: string | null
   models: string[]
-  request_count: number
+  request_count: number | null
   error_count: number
-  input_tokens: number
-  output_tokens: number
+  input_tokens: number | null
+  output_tokens: number | null
   first_at: number
   last_at: number
 }
@@ -139,6 +140,17 @@ export async function fetchDiagnostics(lines = 80): Promise<DiagnosticsResponse>
 
 export async function fetchSessions(limit = 200): Promise<{ sessions: SessionSummary[] }> {
   return getContext().rest<{ sessions: SessionSummary[] }>(`/sessions?limit=${limit}`)
+}
+
+/** Query live Hermes Desktop/TUI gateway sessions; fails open to `[]` outside Desktop or on disconnect. */
+export async function fetchLiveSessions(): Promise<LiveSessionInfo[]> {
+  if (typeof host.request !== 'function') return []
+  try {
+    const payload = await host.request<unknown>('session.active_list')
+    return normalizeActiveSessionList(payload)
+  } catch {
+    return []
+  }
 }
 
 export async function fetchRequests(

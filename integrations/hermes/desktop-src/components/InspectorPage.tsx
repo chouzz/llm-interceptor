@@ -2,7 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import { EmptyState, host, useQueryClient } from '@hermes/plugin-sdk'
 
 import { fetchRequests, getContext, type RequestRow } from '../api'
-import { invalidateInspectorQueries, useClearData, useHealth, useRequests, useSessions } from '../queries'
+import { mergeLiveSessions, resolveLiveStatusMap } from '../liveSessions'
+import {
+  invalidateInspectorQueries,
+  queryKeys,
+  useClearData,
+  useHealth,
+  useLiveSessions,
+  useRequests,
+  useSessions
+} from '../queries'
 import { DiagnosticsView } from './DiagnosticsView'
 import { parseDetailTab, RequestDetail, type DetailTab } from './RequestDetail'
 import { RequestList } from './RequestList'
@@ -196,7 +205,77 @@ export function InspectorPage() {
 
   const backendDisabled = !healthLoading && health !== undefined && !health.ok
   const sessionsQuery = useSessions(!backendDisabled)
-  const sessions = sessionsQuery.data?.sessions ?? []
+  const liveSessionsQuery = useLiveSessions(!backendDisabled)
+  const [busyBySession, setBusyBySession] = useState<Record<string, boolean>>(() => {
+    try {
+      return host.state?.busyBySession?.get?.() ?? {}
+    } catch {
+      return {}
+    }
+  })
+  const liveRefreshTimerRef = useRef<number | null>(null)
+
+  const scheduleLiveRefresh = useCallback(() => {
+    if (liveRefreshTimerRef.current != null) return
+    liveRefreshTimerRef.current = window.setTimeout(() => {
+      liveRefreshTimerRef.current = null
+      void queryClient.invalidateQueries({ queryKey: queryKeys.liveSessions() })
+    }, 120)
+  }, [queryClient])
+
+  useEffect(() => {
+    const busyAtom = host.state?.busyBySession
+    if (!busyAtom) return
+    try {
+      setBusyBySession(busyAtom.get() ?? {})
+    } catch {
+      // ignore initial atom read errors
+    }
+    if (typeof busyAtom.subscribe !== 'function') return
+    return busyAtom.subscribe(next => {
+      setBusyBySession(next ?? {})
+      scheduleLiveRefresh()
+    })
+  }, [scheduleLiveRefresh])
+
+  useEffect(() => {
+    if (typeof host.onEvent !== 'function') return
+    const LIVE_TRIGGER_EVENTS = new Set([
+      'message.start',
+      'message.complete',
+      'tool.start',
+      'tool.complete',
+      'session.info',
+      'notification.show',
+      'error'
+    ])
+    return host.onEvent('*', event => {
+      const eventType = typeof event?.type === 'string' ? event.type : ''
+      if (LIVE_TRIGGER_EVENTS.has(eventType)) {
+        scheduleLiveRefresh()
+      }
+    })
+  }, [scheduleLiveRefresh])
+
+  useEffect(() => {
+    return () => {
+      if (liveRefreshTimerRef.current != null) {
+        window.clearTimeout(liveRefreshTimerRef.current)
+        liveRefreshTimerRef.current = null
+      }
+    }
+  }, [])
+
+  const dbSessions = sessionsQuery.data?.sessions ?? []
+  const liveSessions = liveSessionsQuery.data ?? []
+  const liveStatusBySession = useMemo(
+    () => resolveLiveStatusMap(liveSessions, busyBySession),
+    [liveSessions, busyBySession]
+  )
+  const sessions = useMemo(
+    () => mergeLiveSessions(dbSessions, liveSessions, liveStatusBySession),
+    [dbSessions, liveSessions, liveStatusBySession]
+  )
   const backendUnavailable =
     backendDisabled || (!healthLoading && !health?.ok && sessionsQuery.error != null)
 
@@ -572,6 +651,7 @@ export function InspectorPage() {
     >
       <SessionList
         sessions={sessions}
+        liveStatusBySession={liveStatusBySession}
         selectedId={selectedSessionId}
         isLoading={sessionsQuery.isLoading}
         collapsed={sessionsCollapsed}

@@ -6,10 +6,91 @@ import {
   ROUTES_AREA,
   SIDEBAR_NAV_AREA,
   STATUSBAR_AREAS,
-  host as host3,
+  host as host4,
   useQueryClient as useQueryClient4
 } from "@hermes/plugin-sdk";
 import { useEffect as useEffect5 } from "react";
+
+// api.ts
+import { host } from "@hermes/plugin-sdk";
+
+// liveSessions.ts
+var VALID_STATUSES = /* @__PURE__ */ new Set(["working", "waiting", "starting", "idle"]);
+var STATUS_PRIORITY = {
+  waiting: 4,
+  working: 3,
+  starting: 2,
+  idle: 1
+};
+function parseLiveStatus(raw) {
+  return typeof raw === "string" && VALID_STATUSES.has(raw) ? raw : "idle";
+}
+function normalizeActiveSessionList(raw) {
+  if (!raw || typeof raw !== "object") return [];
+  const list = raw.sessions;
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    const sessionKey = typeof rec.session_key === "string" && rec.session_key.trim() ? rec.session_key.trim() : id;
+    if (!id && !sessionKey) continue;
+    out.push({
+      id: id || sessionKey,
+      sessionKey: sessionKey || id,
+      status: parseLiveStatus(rec.status),
+      title: typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : void 0,
+      model: typeof rec.model === "string" && rec.model.trim() ? rec.model.trim() : void 0,
+      lastActive: typeof rec.last_active === "number" && Number.isFinite(rec.last_active) ? rec.last_active : void 0,
+      startedAt: typeof rec.started_at === "number" && Number.isFinite(rec.started_at) ? rec.started_at : void 0
+    });
+  }
+  return out;
+}
+function resolveLiveStatusMap(liveSessions, busyBySession = {}) {
+  const statusMap = {};
+  for (const live of liveSessions) {
+    let effective = live.status;
+    if (effective !== "waiting" && busyBySession[live.id] === true) {
+      effective = "working";
+    }
+    const existing = statusMap[live.sessionKey];
+    if (!existing || STATUS_PRIORITY[effective] > STATUS_PRIORITY[existing]) {
+      statusMap[live.sessionKey] = effective;
+    }
+  }
+  return statusMap;
+}
+function mergeLiveSessions(dbSessions, liveSessions, statusMap) {
+  if (liveSessions.length === 0) return dbSessions;
+  const knownIds = new Set(dbSessions.map((s) => s.session_id));
+  const seenSynthetic = /* @__PURE__ */ new Set();
+  const pendingLive = [];
+  for (const live of liveSessions) {
+    const key = live.sessionKey;
+    if (!key || knownIds.has(key) || seenSynthetic.has(key)) continue;
+    const status = statusMap[key] ?? live.status;
+    if (status === "idle") continue;
+    seenSynthetic.add(key);
+    const nowSec = live.lastActive ?? live.startedAt ?? Date.now() / 1e3;
+    pendingLive.push({
+      session_id: key,
+      title: live.title ?? null,
+      platform: "desktop",
+      models: live.model ? [live.model] : [],
+      request_count: null,
+      error_count: 0,
+      input_tokens: null,
+      output_tokens: null,
+      first_at: live.startedAt ?? nowSec,
+      last_at: nowSec
+    });
+  }
+  if (pendingLive.length === 0) return dbSessions;
+  pendingLive.sort((a, b) => (b.last_at || 0) - (a.last_at || 0));
+  return [...pendingLive, ...dbSessions];
+}
 
 // api.ts
 var activeCtx = null;
@@ -35,6 +116,15 @@ async function fetchDiagnostics(lines = 80) {
 }
 async function fetchSessions(limit = 200) {
   return getContext().rest(`/sessions?limit=${limit}`);
+}
+async function fetchLiveSessions() {
+  if (typeof host.request !== "function") return [];
+  try {
+    const payload = await host.request("session.active_list");
+    return normalizeActiveSessionList(payload);
+  } catch {
+    return [];
+  }
 }
 async function fetchRequests(sessionId, filters = {}) {
   const params = new URLSearchParams({ session_id: sessionId });
@@ -76,7 +166,7 @@ function formatTimeClock(epochSec) {
 
 // components/InspectorPage.tsx
 import { useCallback as useCallback3, useEffect as useEffect3, useMemo as useMemo5, useRef as useRef3, useState as useState7 } from "react";
-import { EmptyState as EmptyState7, host, useQueryClient as useQueryClient2 } from "@hermes/plugin-sdk";
+import { EmptyState as EmptyState7, host as host2, useQueryClient as useQueryClient2 } from "@hermes/plugin-sdk";
 
 // queries.ts
 import { useMutation, useQuery, useQueryClient } from "@hermes/plugin-sdk";
@@ -85,6 +175,7 @@ var queryKeys = {
   health: () => ["llm-interceptor", "health"],
   diagnostics: (lines) => ["llm-interceptor", "diagnostics", lines],
   sessions: () => ["llm-interceptor", "sessions"],
+  liveSessions: () => ["llm-interceptor", "live-sessions"],
   requests: (sessionId, filters) => ["llm-interceptor", "requests", sessionId, filters],
   request: (id) => ["llm-interceptor", "request", id],
   stats: (window2) => ["llm-interceptor", "stats", window2]
@@ -113,6 +204,14 @@ function useSessions(enabled = true) {
     queryFn: () => fetchSessions(200),
     enabled,
     refetchInterval: 5e3
+  });
+}
+function useLiveSessions(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.liveSessions(),
+    queryFn: fetchLiveSessions,
+    enabled,
+    refetchInterval: 2500
   });
 }
 function useRequests(sessionId, filters, enabled = true) {
@@ -3399,6 +3498,7 @@ import { useMemo as useMemo4, useState as useState6 } from "react";
 import {
   Badge as Badge8,
   Button as Button6,
+  GlyphSpinner,
   RowButton as RowButton2,
   SearchField as SearchField2,
   Skeleton as Skeleton4,
@@ -3408,6 +3508,7 @@ import {
 import { jsx as jsx10, jsxs as jsxs9 } from "react/jsx-runtime";
 function SessionList({
   sessions,
+  liveStatusBySession = {},
   selectedId,
   isLoading,
   collapsed,
@@ -3578,6 +3679,9 @@ function SessionList({
             const shortId = session.session_id ? session.session_id.slice(0, 14) : "(no session)";
             const displayTitle = session.title?.trim() || shortId;
             const hasDistinctTitle = Boolean(session.title?.trim());
+            const liveStatus = liveStatusBySession[session.session_id];
+            const isRunning = liveStatus === "working" || liveStatus === "starting";
+            const isWaiting = liveStatus === "waiting";
             return /* @__PURE__ */ jsxs9(
               RowButton2,
               {
@@ -3591,8 +3695,8 @@ function SessionList({
                   minWidth: 0,
                   overflow: "hidden",
                   borderRadius: 6,
-                  border: active ? "1px solid var(--ui-accent)" : "1px solid var(--ui-stroke-secondary)",
-                  backgroundColor: active ? "var(--ui-bg-quaternary)" : "transparent",
+                  border: active ? "1px solid var(--ui-accent)" : isRunning ? "1px solid rgba(59, 130, 246, 0.45)" : isWaiting ? "1px solid rgba(245, 158, 11, 0.45)" : "1px solid var(--ui-stroke-secondary)",
+                  backgroundColor: active ? "var(--ui-bg-quaternary)" : isRunning ? "rgba(59, 130, 246, 0.05)" : isWaiting ? "rgba(245, 158, 11, 0.05)" : "transparent",
                   padding: "8px 10px",
                   textAlign: "left",
                   cursor: "pointer"
@@ -3621,7 +3725,22 @@ function SessionList({
                               overflow: "hidden"
                             },
                             children: [
-                              /* @__PURE__ */ jsx10(StatusDot4, { tone: session.error_count > 0 ? "bad" : "good" }),
+                              isRunning ? /* @__PURE__ */ jsx10(
+                                "span",
+                                {
+                                  title: liveStatus === "starting" ? "Session starting" : "Session running",
+                                  style: {
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    width: 12,
+                                    height: 12,
+                                    color: "#3b82f6",
+                                    flexShrink: 0
+                                  },
+                                  children: /* @__PURE__ */ jsx10(GlyphSpinner, {})
+                                }
+                              ) : isWaiting ? /* @__PURE__ */ jsx10(StatusDot4, { tone: "warn" }) : /* @__PURE__ */ jsx10(StatusDot4, { tone: session.error_count > 0 ? "bad" : "good" }),
                               /* @__PURE__ */ jsx10(
                                 "span",
                                 {
@@ -3641,15 +3760,44 @@ function SessionList({
                             ]
                           }
                         ),
-                        session.platform && /* @__PURE__ */ jsx10(
-                          Badge8,
-                          {
-                            variant: "outline",
-                            size: "xs",
-                            style: { flexShrink: 0, whiteSpace: "nowrap" },
-                            children: session.platform
-                          }
-                        )
+                        /* @__PURE__ */ jsxs9("div", { style: { display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }, children: [
+                          liveStatus === "working" && /* @__PURE__ */ jsx10(
+                            Badge8,
+                            {
+                              variant: "default",
+                              size: "xs",
+                              style: { flexShrink: 0, whiteSpace: "nowrap" },
+                              children: "running"
+                            }
+                          ),
+                          liveStatus === "starting" && /* @__PURE__ */ jsx10(
+                            Badge8,
+                            {
+                              variant: "muted",
+                              size: "xs",
+                              style: { flexShrink: 0, whiteSpace: "nowrap" },
+                              children: "starting"
+                            }
+                          ),
+                          liveStatus === "waiting" && /* @__PURE__ */ jsx10(
+                            Badge8,
+                            {
+                              variant: "warn",
+                              size: "xs",
+                              style: { flexShrink: 0, whiteSpace: "nowrap" },
+                              children: "waiting"
+                            }
+                          ),
+                          session.platform && /* @__PURE__ */ jsx10(
+                            Badge8,
+                            {
+                              variant: "outline",
+                              size: "xs",
+                              style: { flexShrink: 0, whiteSpace: "nowrap" },
+                              children: session.platform
+                            }
+                          )
+                        ] })
                       ]
                     }
                   ),
@@ -3704,11 +3852,7 @@ function SessionList({
                         color: "var(--ui-text-tertiary)"
                       },
                       children: [
-                        /* @__PURE__ */ jsxs9("span", { style: { flexShrink: 0, whiteSpace: "nowrap" }, children: [
-                          session.request_count,
-                          " req",
-                          session.error_count > 0 ? ` \xB7 ${session.error_count} err` : ""
-                        ] }),
+                        /* @__PURE__ */ jsx10("span", { style: { flexShrink: 0, whiteSpace: "nowrap" }, children: session.request_count == null ? isWaiting ? "awaiting input" : "in progress" : `${session.request_count} req${session.error_count > 0 ? ` \xB7 ${session.error_count} err` : ""}` }),
                         /* @__PURE__ */ jsxs9(
                           "span",
                           {
@@ -3901,7 +4045,71 @@ function InspectorPage() {
   }, []);
   const backendDisabled = !healthLoading && health !== void 0 && !health.ok;
   const sessionsQuery = useSessions(!backendDisabled);
-  const sessions = sessionsQuery.data?.sessions ?? [];
+  const liveSessionsQuery = useLiveSessions(!backendDisabled);
+  const [busyBySession, setBusyBySession] = useState7(() => {
+    try {
+      return host2.state?.busyBySession?.get?.() ?? {};
+    } catch {
+      return {};
+    }
+  });
+  const liveRefreshTimerRef = useRef3(null);
+  const scheduleLiveRefresh = useCallback3(() => {
+    if (liveRefreshTimerRef.current != null) return;
+    liveRefreshTimerRef.current = window.setTimeout(() => {
+      liveRefreshTimerRef.current = null;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.liveSessions() });
+    }, 120);
+  }, [queryClient]);
+  useEffect3(() => {
+    const busyAtom = host2.state?.busyBySession;
+    if (!busyAtom) return;
+    try {
+      setBusyBySession(busyAtom.get() ?? {});
+    } catch {
+    }
+    if (typeof busyAtom.subscribe !== "function") return;
+    return busyAtom.subscribe((next) => {
+      setBusyBySession(next ?? {});
+      scheduleLiveRefresh();
+    });
+  }, [scheduleLiveRefresh]);
+  useEffect3(() => {
+    if (typeof host2.onEvent !== "function") return;
+    const LIVE_TRIGGER_EVENTS = /* @__PURE__ */ new Set([
+      "message.start",
+      "message.complete",
+      "tool.start",
+      "tool.complete",
+      "session.info",
+      "notification.show",
+      "error"
+    ]);
+    return host2.onEvent("*", (event) => {
+      const eventType = typeof event?.type === "string" ? event.type : "";
+      if (LIVE_TRIGGER_EVENTS.has(eventType)) {
+        scheduleLiveRefresh();
+      }
+    });
+  }, [scheduleLiveRefresh]);
+  useEffect3(() => {
+    return () => {
+      if (liveRefreshTimerRef.current != null) {
+        window.clearTimeout(liveRefreshTimerRef.current);
+        liveRefreshTimerRef.current = null;
+      }
+    };
+  }, []);
+  const dbSessions = sessionsQuery.data?.sessions ?? [];
+  const liveSessions = liveSessionsQuery.data ?? [];
+  const liveStatusBySession = useMemo5(
+    () => resolveLiveStatusMap(liveSessions, busyBySession),
+    [liveSessions, busyBySession]
+  );
+  const sessions = useMemo5(
+    () => mergeLiveSessions(dbSessions, liveSessions, liveStatusBySession),
+    [dbSessions, liveSessions, liveStatusBySession]
+  );
   const backendUnavailable = backendDisabled || !healthLoading && !health?.ok && sessionsQuery.error != null;
   useEffect3(() => {
     const el = containerRef.current;
@@ -4082,7 +4290,7 @@ function InspectorPage() {
         hasMore: prev.scopeKey === targetScope ? prev.hasMore : null,
         error: true
       }));
-      host.notifyError(err, "Failed to load older requests");
+      host2.notifyError(err, "Failed to load older requests");
     } finally {
       setLoadingMore(false);
     }
@@ -4096,7 +4304,7 @@ function InspectorPage() {
         setSelectedRequestId(null);
         setPagingState({ scopeKey, requests: [], hasMore: null, error: false });
       },
-      onError: (err) => host.notifyError(err, "Failed to clear session logs")
+      onError: (err) => host2.notifyError(err, "Failed to clear session logs")
     });
   };
   const selectedRequestSeq = selectedRequestId != null ? mergedRequests.find((req) => req.id === selectedRequestId)?.session_seq ?? null : null;
@@ -4223,6 +4431,7 @@ function InspectorPage() {
           SessionList,
           {
             sessions,
+            liveStatusBySession,
             selectedId: selectedSessionId,
             isLoading: sessionsQuery.isLoading,
             collapsed: sessionsCollapsed,
@@ -4310,7 +4519,7 @@ function InspectorPage() {
 }
 
 // components/StatusChip.tsx
-import { Tip, cn, host as host2, useQueryClient as useQueryClient3 } from "@hermes/plugin-sdk";
+import { Tip, cn, host as host3, useQueryClient as useQueryClient3 } from "@hermes/plugin-sdk";
 import { useEffect as useEffect4 } from "react";
 import { jsx as jsx12, jsxs as jsxs11 } from "react/jsx-runtime";
 function StatusChip({
@@ -4333,7 +4542,7 @@ function StatusChip({
     "button",
     {
       type: "button",
-      onClick: () => host2.navigate("/llm-interceptor"),
+      onClick: () => host3.navigate("/llm-interceptor"),
       className: cn(
         "inline-flex h-full items-center gap-1 rounded-none px-1.5 text-[0.6875rem] tabular-nums transition-colors",
         "text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-(--ui-text-primary)"
@@ -4414,7 +4623,7 @@ var plugin = {
           id: "llm-interceptor.open",
           label: "Open LLM Interceptor",
           keywords: ["llm", "interceptor", "inspector", "requests", "prompts", "tokens"],
-          run: () => host3.navigate("/llm-interceptor")
+          run: () => host4.navigate("/llm-interceptor")
         }
       }
     ]);

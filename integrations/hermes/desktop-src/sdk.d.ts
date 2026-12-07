@@ -30,10 +30,29 @@ declare module '@hermes/plugin-sdk' {
     register: (ctx: PluginContext) => void
   }
 
+  export interface ReadableAtom<T> {
+    get: () => T
+    subscribe?: (listener: (value: T) => void) => () => void
+  }
+
   export const host: {
     navigate: (path: string) => void
     notify: (opts: { kind?: 'info' | 'success' | 'warning' | 'error'; message: string }) => void
     notifyError: (err: unknown, fallback?: string) => void
+    request?: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
+    onEvent?: (
+      type: string,
+      listener: (event: { type?: string; session_id?: string; payload?: unknown }) => void
+    ) => () => void
+    state?: {
+      activeSessionId?: ReadableAtom<string | null>
+      awaitingResponse?: ReadableAtom<boolean>
+      busy?: ReadableAtom<boolean>
+      busyBySession?: ReadableAtom<Record<string, boolean>>
+      focusedSessionId?: ReadableAtom<string | null>
+      focusedStoredSessionId?: ReadableAtom<string | null>
+      gateway?: ReadableAtom<string>
+    }
   }
 
   export function useQuery<TData = unknown>(opts: {
