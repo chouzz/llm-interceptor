@@ -1,5 +1,6 @@
 name: llm-interceptor
 version: 0.1.0
+requires_hermes: ">=0.23.4"
 description: >-
   Record every LLM API request/response (sanitized observer payloads) to a
   plugin-owned SQLite database and inspect them in a Hermes Desktop page.
