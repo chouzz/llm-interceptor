@@ -8,6 +8,7 @@ import logging
 import os
 import sqlite3
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -55,14 +56,17 @@ _AGGREGATE_METRICS_SQL = """
 """
 
 _schema_ready = False
+_SCHEMA_LOCK = threading.Lock()
 
 
 def _connect() -> sqlite3.Connection:
     global _schema_ready
     conn = cast(sqlite3.Connection, _storage.connect_plugin_db(row_factory=sqlite3.Row))
     if not _schema_ready:
-        _storage.ensure_schema(conn)
-        _schema_ready = True
+        with _SCHEMA_LOCK:
+            if not _schema_ready:
+                _storage.ensure_schema(conn)
+                _schema_ready = True
     return conn
 
 

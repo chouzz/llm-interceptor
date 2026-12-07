@@ -350,16 +350,178 @@ def _collect_tool_calls_from_node(node: Any) -> list[tuple[str, Any]]:
     return found
 
 
+def _strip_trailing_broken_escape(prefix: str) -> str:
+    backslashes = 0
+    for ch in reversed(prefix):
+        if ch == "\\":
+            backslashes += 1
+        else:
+            break
+    out = prefix[:-1] if backslashes % 2 == 1 else prefix
+    idx = out.rfind("\\u")
+    if idx != -1 and len(out) - idx <= 6:
+        tail = out[idx + 2 :]
+        if len(tail) < 4 and all(c in "0123456789abcdefABCDEF" for c in tail):
+            prev_bs = 0
+            for ch in reversed(out[:idx]):
+                if ch == "\\":
+                    prev_bs += 1
+                else:
+                    break
+            if prev_bs % 2 == 0:
+                out = out[:idx]
+    return out
+
+
+def _recover_truncated_json(preview: str) -> Any | None:
+    """Repair truncated JSON object/array previews so complete leading fields remain readable."""
+    trimmed = preview.lstrip()
+    if not trimmed or trimmed[0] not in "{[":
+        return None
+    try:
+        return json.loads(trimmed)
+    except Exception:
+        pass
+
+    stack: list[dict[str, Any]] = []
+    in_string = False
+    str_start = -1
+    escaped = False
+    i = 0
+    n = len(trimmed)
+
+    def mark_value_done(idx: int) -> None:
+        if not stack:
+            return
+        top = stack[-1]
+        if top["stage"] in {"value", "value_or_end"}:
+            top["stage"] = "comma_or_end"
+            top["edge"] = idx + 1
+
+    while i < n:
+        ch = trimmed[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+                if stack:
+                    top = stack[-1]
+                    if top["stage"] in {"key", "key_or_end"}:
+                        top["stage"] = "colon"
+                        top["edge"] = i + 1
+                    elif top["stage"] in {"value", "value_or_end"}:
+                        top["stage"] = "comma_or_end"
+                        top["edge"] = i + 1
+            i += 1
+            continue
+
+        if ch in " \t\n\r":
+            i += 1
+            continue
+
+        if ch == '"':
+            in_string = True
+            str_start = i
+            if stack:
+                top = stack[-1]
+                if top["stage"] == "key_or_end":
+                    top["stage"] = "key"
+                elif top["stage"] == "value_or_end":
+                    top["stage"] = "value"
+            i += 1
+            continue
+
+        if ch in "{[":
+            stack.append(
+                {
+                    "kind": ch,
+                    "stage": "key_or_end" if ch == "{" else "value_or_end",
+                    "edge": i + 1,
+                }
+            )
+            i += 1
+            continue
+
+        if ch in "}]":
+            if stack:
+                stack.pop()
+                mark_value_done(i)
+            i += 1
+            continue
+
+        if ch == ":":
+            if stack and stack[-1]["stage"] == "colon":
+                stack[-1]["stage"] = "value_or_end"
+            i += 1
+            continue
+
+        if ch == ",":
+            if stack:
+                top = stack[-1]
+                top["stage"] = "key" if top["kind"] == "{" else "value"
+                top["edge"] = i
+            i += 1
+            continue
+
+        prim_start = i
+        while i < n and trimmed[i] not in " \t\n\r,]}:{}":
+            i += 1
+        if i < n:
+            mark_value_done(i)
+            continue
+
+        raw_prim = trimmed[prim_start:]
+        is_complete = raw_prim in {"true", "false", "null"}
+        if not is_complete:
+            try:
+                float(raw_prim)
+                is_complete = not raw_prim.endswith((".", "e", "E", "+", "-"))
+            except ValueError:
+                is_complete = False
+        repaired = trimmed if is_complete else f"{trimmed[:prim_start]}null"
+        repaired += "".join("}" if frame["kind"] == "{" else "]" for frame in reversed(stack))
+        try:
+            return json.loads(repaired)
+        except Exception:
+            return None
+
+    out = trimmed
+    last_frame = stack[-1] if stack else None
+    if in_string:
+        if last_frame and last_frame["stage"] in {"key_or_end", "key"}:
+            out = trimmed[: min(str_start, last_frame["edge"])]
+            if out.endswith(","):
+                out = out[:-1]
+        else:
+            out = _strip_trailing_broken_escape(trimmed) + '"'
+    elif last_frame:
+        if last_frame["stage"] == "colon":
+            out += ": null"
+        elif last_frame["stage"] == "value":
+            if last_frame["kind"] == "{":
+                out += "null"
+            else:
+                out = trimmed[: last_frame["edge"]]
+        elif last_frame["stage"] == "key":
+            out = trimmed[: last_frame["edge"]]
+
+    out += "".join("}" if frame["kind"] == "{" else "]" for frame in reversed(stack))
+    try:
+        return json.loads(out)
+    except Exception:
+        return None
+
+
 def extract_last_tool_call(
     response_payload: Any, *, max_args_chars: int = 2000
 ) -> tuple[str | None, str | None]:
     """Extract (name, formatted_args_preview) of the last tool call in a response payload."""
     payload = response_payload
     if isinstance(payload, str):
-        try:
-            payload = json.loads(payload)
-        except Exception:
-            return (None, None)
+        payload = _recover_truncated_json(payload)
     if not isinstance(payload, dict):
         return (None, None)
 
@@ -382,18 +544,35 @@ def extract_last_tool_call(
             return (name, _format_tool_args_preview(raw_args, max_chars=max_args_chars))
 
     if payload.get("_truncated") is True and isinstance(payload.get("preview"), str):
-        return extract_last_tool_call(payload["preview"], max_args_chars=max_args_chars)
+        recovered = _recover_truncated_json(payload["preview"])
+        if isinstance(recovered, dict):
+            return extract_last_tool_call(recovered, max_args_chars=max_args_chars)
     return (None, None)
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
-    """Create tables and indexes idempotently and migrate missing columns."""
+    """Create tables and indexes idempotently and migrate missing columns safely."""
     conn.executescript(DDL)
     existing = {str(row[1]) for row in conn.execute("PRAGMA table_info(requests)").fetchall()}
-    for col_name, col_type in _MIGRATION_COLUMNS:
-        if col_name not in existing:
-            conn.execute(f"ALTER TABLE requests ADD COLUMN {col_name} {col_type}")
-    conn.commit()
+    missing = [(c, t) for c, t in _MIGRATION_COLUMNS if c not in existing]
+    if missing:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = {
+                str(row[1]) for row in conn.execute("PRAGMA table_info(requests)").fetchall()
+            }
+            for col_name, col_type in missing:
+                if col_name not in existing:
+                    try:
+                        conn.execute(f"ALTER TABLE requests ADD COLUMN {col_name} {col_type}")
+                    except sqlite3.OperationalError as exc:
+                        if "duplicate column name" not in str(exc).lower():
+                            raise
+            conn.commit()
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
 
 
 def connect_plugin_db(*, row_factory: Any = None) -> sqlite3.Connection:

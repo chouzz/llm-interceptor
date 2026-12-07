@@ -680,3 +680,48 @@ def test_recorder_serializes_last_tool_call_from_observer_assistant(db: sqlite3.
     serialized = rec._serialize_row(rec._q[0], 1234.0)
     assert serialized["assistant_tool_name"] == "write_file"
     assert serialized["assistant_tool_args"] == '{\n  "path": "note.md"\n}'
+
+
+def test_extract_last_tool_call_recovers_truncated_preview_and_handles_concurrent_upgrade(
+    tmp_path: Path,
+) -> None:
+    partial_preview = (
+        '{"model": "m1", "assistant_message": {"role": "assistant", '
+        '"tool_calls": [{"id": "tc_1", "function": {"name": "terminal", '
+        '"arguments": "{\\"cmd\\":\\"pwd\\"}"}}]}, '
+        '"usage": {"prompt_tokens": 1'
+    )
+    name, args = storage.extract_last_tool_call(
+        {"_truncated": True, "original_type": "dict", "preview": partial_preview}
+    )
+    assert name == "terminal"
+    assert args == '{\n  "cmd": "pwd"\n}'
+
+    # Calling ensure_schema twice or with concurrent connections tolerates an existing column
+    db_file = tmp_path / "concurrent_upgrade.db"
+    c1 = sqlite3.connect(str(db_file))
+    c2 = sqlite3.connect(str(db_file))
+    try:
+        c1.execute(
+            "CREATE TABLE requests ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "api_request_id TEXT NOT NULL, "
+            "session_id TEXT NOT NULL, "
+            "platform TEXT, "
+            "model TEXT, "
+            "status TEXT NOT NULL DEFAULT 'ok', "
+            "input_tokens INTEGER, "
+            "output_tokens INTEGER, "
+            "retry_count INTEGER NOT NULL DEFAULT 0, "
+            "is_auxiliary INTEGER NOT NULL DEFAULT 0, "
+            "recorded_at REAL NOT NULL"
+            ")"
+        )
+        c1.commit()
+        storage.ensure_schema(c1)
+        storage.ensure_schema(c2)
+        cols = {r[1] for r in c2.execute("PRAGMA table_info(requests)").fetchall()}
+        assert {"assistant_tool_name", "assistant_tool_args"} <= cols
+    finally:
+        c1.close()
+        c2.close()
