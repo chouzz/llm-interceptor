@@ -21,6 +21,10 @@ import { PANE_COLUMN_STYLE, PANE_HEADER_STYLE, PANE_SCROLL_BODY_STYLE } from './
 
 export type DetailTab = 'chat' | 'system' | 'tools' | 'usage' | 'raw'
 
+const BASE_SCROLL_PADDING = 12
+// Reserve space for two 34px buttons + 8px gap + 16px bottom offset (92px) plus breathing room.
+const CHAT_FAB_CLEARANCE = 100
+
 const VALID_TABS = new Set<DetailTab>(['chat', 'system', 'tools', 'usage', 'raw'])
 
 export function parseDetailTab(value: unknown): DetailTab {
@@ -48,7 +52,10 @@ export function RequestDetail({ requestId, requestSeq, tab, onTabChange }: Reque
   const updateScrollState = useCallback(() => {
     const el = scrollRef.current
     if (!el) return
-    const scrollable = el.scrollHeight - el.clientHeight > 12
+    // Subtract any extra FAB clearance so resizing a long chat larger doesn't keep `scrollable` stuck on.
+    const currentPaddingBottom = parseFloat(el.style.paddingBottom) || BASE_SCROLL_PADDING
+    const extraBottomPadding = Math.max(0, currentPaddingBottom - BASE_SCROLL_PADDING)
+    const scrollable = el.scrollHeight - extraBottomPadding - el.clientHeight > 12
     const atTop = el.scrollTop <= 8
     const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 8
     setScrollState(prev =>
@@ -83,7 +90,7 @@ export function RequestDetail({ requestId, requestSeq, tab, onTabChange }: Reque
       cancelAnimationFrame(raf)
       observer.disconnect()
     }
-  }, [data, tab, conversation?.messages.length, updateScrollState])
+  }, [data, tab, conversation?.messages.length, scrollState.scrollable, updateScrollState])
 
   const scrollToEdge = (edge: 'top' | 'bottom') => {
     const el = scrollRef.current
@@ -264,7 +271,13 @@ export function RequestDetail({ requestId, requestSeq, tab, onTabChange }: Reque
             className="lli-scroll"
             style={{
               ...PANE_SCROLL_BODY_STYLE,
-              padding: tab === 'chat' && scrollState.scrollable ? '12px 12px 56px 12px' : 12
+              paddingTop: BASE_SCROLL_PADDING,
+              paddingRight: BASE_SCROLL_PADDING,
+              paddingLeft: BASE_SCROLL_PADDING,
+              paddingBottom:
+                tab === 'chat' && scrollState.scrollable
+                  ? CHAT_FAB_CLEARANCE
+                  : BASE_SCROLL_PADDING
             }}
           >
           {tab === 'chat' && (

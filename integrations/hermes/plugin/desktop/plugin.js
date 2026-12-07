@@ -2593,6 +2593,8 @@ function UsageView({ detail }) {
 
 // components/RequestDetail.tsx
 import { jsx as jsx8, jsxs as jsxs7 } from "react/jsx-runtime";
+var BASE_SCROLL_PADDING = 12;
+var CHAT_FAB_CLEARANCE = 100;
 var VALID_TABS = /* @__PURE__ */ new Set(["chat", "system", "tools", "usage", "raw"]);
 function parseDetailTab(value) {
   return typeof value === "string" && VALID_TABS.has(value) ? value : "chat";
@@ -2608,7 +2610,9 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
   const updateScrollState = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const scrollable = el.scrollHeight - el.clientHeight > 12;
+    const currentPaddingBottom = parseFloat(el.style.paddingBottom) || BASE_SCROLL_PADDING;
+    const extraBottomPadding = Math.max(0, currentPaddingBottom - BASE_SCROLL_PADDING);
+    const scrollable = el.scrollHeight - extraBottomPadding - el.clientHeight > 12;
     const atTop = el.scrollTop <= 8;
     const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
     setScrollState(
@@ -2639,7 +2643,7 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
       cancelAnimationFrame(raf);
       observer.disconnect();
     };
-  }, [data, tab, conversation?.messages.length, updateScrollState]);
+  }, [data, tab, conversation?.messages.length, scrollState.scrollable, updateScrollState]);
   const scrollToEdge = (edge) => {
     const el = scrollRef.current;
     if (!el) return;
@@ -2823,7 +2827,10 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
                     className: "lli-scroll",
                     style: {
                       ...PANE_SCROLL_BODY_STYLE,
-                      padding: tab === "chat" && scrollState.scrollable ? "12px 12px 56px 12px" : 12
+                      paddingTop: BASE_SCROLL_PADDING,
+                      paddingRight: BASE_SCROLL_PADDING,
+                      paddingLeft: BASE_SCROLL_PADDING,
+                      paddingBottom: tab === "chat" && scrollState.scrollable ? CHAT_FAB_CLEARANCE : BASE_SCROLL_PADDING
                     },
                     children: [
                       tab === "chat" && /* @__PURE__ */ jsx8(
