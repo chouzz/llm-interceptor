@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Hermes Desktop plugin Tool-name Request cards & Chat quick-scroll** - Replaced generic `1 tool` request badges with the model's last invoked tool name (`assistant_tool_name`, stored at record time and lazily backfilled for existing SQLite rows) plus an instant hover popover displaying its formatted arguments (`assistant_tool_args`), and added `↑ Top` / `↓ Bottom` quick-scroll controls to the pinned `RequestDetail` tab bar
 - **Hermes Plugin Catalog metadata** - Added `requires_hermes: ">=0.23.4"` to `integrations/hermes/plugin/plugin.yaml` and a dedicated Marketplace `integrations/hermes/plugin/README.md` with installation, configuration, and privacy/security disclosures
 - **Hermes Desktop plugin Live session indicator** - Queried Hermes Desktop's `session.active_list` RPC alongside `host.state.busyBySession` / `host.onEvent` to surface active in-progress sessions (`running` spinner, `starting`, and `waiting` approval state) directly in the `Sessions` pane, including brand-new active sessions whose first request is still in flight
+- **Hermes Desktop plugin Floating Chat scroll buttons** - Replaced the tab-bar `↑ Top` / `↓ Bottom` text controls with fixed bottom-right floating circular arrow icon buttons scoped to the `Chat` tab (shown when scrollable, disabled when already at top/bottom, matching the original `lli` Web UI)
 
 ### Performance
 

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Badge,
-  Button,
   EmptyState,
   Skeleton,
   StatusDot,
@@ -225,11 +224,6 @@ export function RequestDetail({ requestId, requestSeq, tab, onTabChange }: Reque
       >
         <div
           style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 8,
             padding: '6px 12px',
             borderBottom: '1px solid var(--ui-stroke-secondary)',
             flexShrink: 0
@@ -252,36 +246,27 @@ export function RequestDetail({ requestId, requestSeq, tab, onTabChange }: Reque
               Raw JSON
             </TabsTrigger>
           </TabsList>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={!scrollState.scrollable || scrollState.atTop}
-              title="Scroll to top"
-              onClick={() => scrollToEdge('top')}
-              style={{ height: 24, padding: '0 6px', fontSize: 11 }}
-            >
-              ↑ Top
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={!scrollState.scrollable || scrollState.atBottom}
-              title="Scroll to bottom"
-              onClick={() => scrollToEdge('bottom')}
-              style={{ height: 24, padding: '0 6px', fontSize: 11 }}
-            >
-              ↓ Bottom
-            </Button>
-          </div>
         </div>
 
         <div
-          ref={scrollRef}
-          onScroll={updateScrollState}
-          className="lli-scroll"
-          style={{ ...PANE_SCROLL_BODY_STYLE, padding: 12 }}
+          style={{
+            position: 'relative',
+            flex: 1,
+            minHeight: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden'
+          }}
         >
+          <div
+            ref={scrollRef}
+            onScroll={updateScrollState}
+            className="lli-scroll"
+            style={{
+              ...PANE_SCROLL_BODY_STYLE,
+              padding: tab === 'chat' && scrollState.scrollable ? '12px 12px 56px 12px' : 12
+            }}
+          >
           {tab === 'chat' && (
             <MessageView
               conversation={conversation}
@@ -314,6 +299,68 @@ export function RequestDetail({ requestId, requestSeq, tab, onTabChange }: Reque
               usageJson={data.usage_json}
               errorJson={data.error_json}
             />
+          )}
+          </div>
+
+          {tab === 'chat' && scrollState.scrollable && (
+            <div
+              style={{
+                position: 'absolute',
+                right: 16,
+                bottom: 16,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                zIndex: 20
+              }}
+            >
+              <button
+                type="button"
+                className="lli-scroll-fab"
+                aria-label="Scroll to top"
+                title="Scroll to top"
+                disabled={scrollState.atTop}
+                onClick={() => scrollToEdge('top')}
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 19V5" />
+                  <path d="m5 12 7-7 7 7" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="lli-scroll-fab lli-scroll-fab-down"
+                aria-label="Scroll to bottom"
+                title="Scroll to bottom"
+                disabled={scrollState.atBottom}
+                onClick={() => scrollToEdge('bottom')}
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 5v14" />
+                  <path d="m19 12-7 7-7-7" />
+                </svg>
+              </button>
+            </div>
           )}
         </div>
       </Tabs>
