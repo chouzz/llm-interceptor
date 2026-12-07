@@ -64,6 +64,8 @@ export interface RequestRow {
   api_call_count: number | null
   assistant_tool_call_count: number | null
   assistant_content_chars: number | null
+  assistant_tool_name?: string | null
+  assistant_tool_args?: string | null
   is_auxiliary: number
   aux_task: string | null
   recorded_at: number

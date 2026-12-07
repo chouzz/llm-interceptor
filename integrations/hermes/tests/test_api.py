@@ -69,6 +69,8 @@ def _seed_row(db_path: str, **overrides: Any) -> int:
         "api_call_count": 1,
         "assistant_tool_call_count": 0,
         "assistant_content_chars": 50,
+        "assistant_tool_name": None,
+        "assistant_tool_args": None,
         "is_auxiliary": 0,
         "aux_task": None,
         "request_json": json.dumps({"method": "POST", "body": {"messages": []}}),
@@ -551,3 +553,75 @@ def test_resolve_titles_does_not_restore_cleared_session(
     finally:
         conn.close()
     assert count == 0
+
+
+def test_requests_backfills_last_tool_name_and_args_for_legacy_rows(
+    api_client: tuple[TestClient, str],
+) -> None:
+    client, db_path = api_client
+    _seed_row(
+        db_path,
+        api_request_id="legacy-empty-tool",
+        session_id="sess-tools",
+        assistant_tool_call_count=1,
+        assistant_tool_name=None,
+        assistant_tool_args=None,
+        response_json=json.dumps({"model": "m1"}),
+        recorded_at=90.0,
+    )
+    _seed_row(
+        db_path,
+        api_request_id="legacy-multi-tool",
+        session_id="sess-tools",
+        assistant_tool_call_count=2,
+        assistant_tool_name=None,
+        assistant_tool_args=None,
+        response_json=json.dumps(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "search_files",
+                                        "arguments": '{"q":"foo"}',
+                                    },
+                                },
+                                {
+                                    "id": "call_2",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "read_file",
+                                        "arguments": '{"path":"README.md","line":1}',
+                                    },
+                                },
+                            ],
+                        }
+                    }
+                ]
+            }
+        ),
+        recorded_at=100.0,
+    )
+
+    resp = client.get("/api/plugins/llm-interceptor/requests?session_id=sess-tools")
+    assert resp.status_code == 200
+    rows = resp.json()["requests"]
+    assert rows[0]["assistant_tool_name"] == "read_file"
+    assert '"path": "README.md"' in rows[0]["assistant_tool_args"]
+    assert rows[1]["assistant_tool_name"] is None
+    assert rows[1]["assistant_tool_args"] is None
+
+    # Verify both rows were persisted (second row uses '' sentinel to avoid rescanning)
+    conn = sqlite3.connect(db_path)
+    try:
+        saved = conn.execute(
+            "SELECT api_request_id, assistant_tool_name FROM requests ORDER BY id DESC"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert saved == [("legacy-multi-tool", "read_file"), ("legacy-empty-tool", "")]

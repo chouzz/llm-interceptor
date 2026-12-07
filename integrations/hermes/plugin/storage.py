@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import logging.handlers
 import sqlite3
@@ -59,6 +60,8 @@ COLUMNS: tuple[str, ...] = (
     "api_call_count",
     "assistant_tool_call_count",
     "assistant_content_chars",
+    "assistant_tool_name",
+    "assistant_tool_args",
     "is_auxiliary",
     "aux_task",
     "request_json",
@@ -71,7 +74,8 @@ LIGHTWEIGHT_COLUMNS = (
     "model, response_model, api_mode, status, started_at, ended_at, first_chunk_at, "
     "duration_ms, finish_reason, status_code, retry_count, input_tokens, output_tokens, "
     "approx_input_tokens, message_count, tool_count, api_call_count, "
-    "assistant_tool_call_count, assistant_content_chars, is_auxiliary, aux_task, recorded_at"
+    "assistant_tool_call_count, assistant_content_chars, assistant_tool_name, "
+    "assistant_tool_args, is_auxiliary, aux_task, recorded_at"
 )
 
 DDL = """
@@ -105,6 +109,8 @@ CREATE TABLE IF NOT EXISTS requests (
   api_call_count            INTEGER,
   assistant_tool_call_count INTEGER,
   assistant_content_chars   INTEGER,
+  assistant_tool_name       TEXT,
+  assistant_tool_args       TEXT,
   is_auxiliary              INTEGER NOT NULL DEFAULT 0,
   aux_task                  TEXT,
   request_json              TEXT,
@@ -172,6 +178,8 @@ class RequestRecord:
     api_call_count: int | None = None
     assistant_tool_call_count: int | None = None
     assistant_content_chars: int | None = None
+    assistant_tool_name: str | None = None
+    assistant_tool_args: str | None = None
     is_auxiliary: int = 0
     aux_task: str | None = None
     request: Any = None
@@ -265,9 +273,126 @@ def read_log_tail(log_path: str | Path | None, lines: int = 80) -> list[str]:
         return []
 
 
+_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("assistant_tool_name", "TEXT"),
+    ("assistant_tool_args", "TEXT"),
+)
+
+
+def _format_tool_args_preview(raw_args: Any, *, max_chars: int = 2000) -> str | None:
+    if raw_args is None:
+        return None
+    text: str
+    if isinstance(raw_args, str):
+        stripped = raw_args.strip()
+        if not stripped:
+            return "{}"
+        text = stripped
+        if stripped[0] in "{[":
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, (dict, list)):
+                    text = json.dumps(parsed, ensure_ascii=False, indent=2, allow_nan=False)
+            except Exception:
+                text = stripped
+    else:
+        try:
+            text = json.dumps(raw_args, ensure_ascii=False, indent=2, default=str, allow_nan=False)
+        except Exception:
+            text = str(raw_args)
+
+    if len(text) > max_chars:
+        return text[:max_chars].rstrip() + "\n...[truncated]"
+    return text
+
+
+def _collect_tool_calls_from_node(node: Any) -> list[tuple[str, Any]]:
+    if not isinstance(node, dict):
+        return []
+    found: list[tuple[str, Any]] = []
+
+    content = node.get("content")
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                name = block.get("name")
+                if isinstance(name, str) and name.strip():
+                    found.append((name.strip(), block.get("input")))
+
+    tool_calls = node.get("tool_calls")
+    if isinstance(tool_calls, list):
+        for tc in tool_calls:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else None
+            raw_name = fn.get("name") if fn else tc.get("name")
+            if isinstance(raw_name, str) and raw_name.strip():
+                raw_args = (
+                    fn.get("arguments")
+                    if fn and "arguments" in fn
+                    else tc.get("arguments", tc.get("input"))
+                )
+                found.append((raw_name.strip(), raw_args))
+
+    output = node.get("output")
+    if isinstance(output, list):
+        for item in output:
+            if not isinstance(item, dict):
+                continue
+            item_type = item.get("type")
+            if item_type == "function_call":
+                raw_name = item.get("name")
+                if isinstance(raw_name, str) and raw_name.strip():
+                    found.append((raw_name.strip(), item.get("arguments", item.get("input"))))
+            elif item_type == "message":
+                found.extend(_collect_tool_calls_from_node(item))
+
+    return found
+
+
+def extract_last_tool_call(
+    response_payload: Any, *, max_args_chars: int = 2000
+) -> tuple[str | None, str | None]:
+    """Extract (name, formatted_args_preview) of the last tool call in a response payload."""
+    payload = response_payload
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except Exception:
+            return (None, None)
+    if not isinstance(payload, dict):
+        return (None, None)
+
+    candidates: list[Any] = []
+    if isinstance(payload.get("_hermes_observer_assistant"), dict):
+        candidates.append(payload["_hermes_observer_assistant"])
+    if isinstance(payload.get("assistant_message"), dict):
+        candidates.append(payload["assistant_message"])
+    choices = payload.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        msg = choices[0].get("message")
+        if isinstance(msg, dict):
+            candidates.append(msg)
+    candidates.append(payload)
+
+    for node in candidates:
+        calls = _collect_tool_calls_from_node(node)
+        if calls:
+            name, raw_args = calls[-1]
+            return (name, _format_tool_args_preview(raw_args, max_chars=max_args_chars))
+
+    if payload.get("_truncated") is True and isinstance(payload.get("preview"), str):
+        return extract_last_tool_call(payload["preview"], max_args_chars=max_args_chars)
+    return (None, None)
+
+
 def ensure_schema(conn: sqlite3.Connection) -> None:
-    """Create tables and indexes idempotently."""
+    """Create tables and indexes idempotently and migrate missing columns."""
     conn.executescript(DDL)
+    existing = {str(row[1]) for row in conn.execute("PRAGMA table_info(requests)").fetchall()}
+    for col_name, col_type in _MIGRATION_COLUMNS:
+        if col_name not in existing:
+            conn.execute(f"ALTER TABLE requests ADD COLUMN {col_name} {col_type}")
     conn.commit()
 
 

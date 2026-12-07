@@ -590,3 +590,93 @@ def test_observer_passthrough_skips_duplication_when_request_is_small_and_untrun
     serialized = rec._serialize_row(rec._q[0], 1234.0)
     req = json.loads(serialized["request_json"])
     assert "_hermes_observer" not in req
+
+
+def test_extract_last_tool_call_variants_and_schema_migration(tmp_path: Path) -> None:
+    # OpenAI chat completions: picks last tool call and formats JSON arguments
+    name, args = storage.extract_last_tool_call(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {"function": {"name": "search", "arguments": '{"q":"a"}'}},
+                            {"function": {"name": "terminal", "arguments": '{"cmd":"ls -la"}'}},
+                        ],
+                    }
+                }
+            ]
+        }
+    )
+    assert name == "terminal"
+    assert args == '{\n  "cmd": "ls -la"\n}'
+
+    # Anthropic tool_use blocks
+    name_a, args_a = storage.extract_last_tool_call(
+        {
+            "content": [
+                {"type": "text", "text": "Checking..."},
+                {"type": "tool_use", "id": "tu_1", "name": "read_file", "input": {"path": "a.py"}},
+            ]
+        }
+    )
+    assert name_a == "read_file"
+    assert args_a == '{\n  "path": "a.py"\n}'
+
+    # OpenAI Responses API function_call
+    name_r, args_r = storage.extract_last_tool_call(
+        {
+            "output": [
+                {"type": "function_call", "name": "web_search", "arguments": '{"query":"hermes"}'}
+            ]
+        }
+    )
+    assert name_r == "web_search"
+    assert args_r == '{\n  "query": "hermes"\n}'
+
+    # Legacy table missing assistant_tool_name / assistant_tool_args is migrated in place
+    legacy_db = sqlite3.connect(str(tmp_path / "legacy.db"))
+    try:
+        legacy_db.execute(
+            "CREATE TABLE requests ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "api_request_id TEXT NOT NULL, "
+            "session_id TEXT NOT NULL, "
+            "platform TEXT, "
+            "model TEXT, "
+            "status TEXT NOT NULL DEFAULT 'ok', "
+            "input_tokens INTEGER, "
+            "output_tokens INTEGER, "
+            "retry_count INTEGER NOT NULL DEFAULT 0, "
+            "is_auxiliary INTEGER NOT NULL DEFAULT 0, "
+            "recorded_at REAL NOT NULL"
+            ")"
+        )
+        storage.ensure_schema(legacy_db)
+        cols = {r[1] for r in legacy_db.execute("PRAGMA table_info(requests)").fetchall()}
+        assert {"assistant_tool_name", "assistant_tool_args"} <= cols
+    finally:
+        legacy_db.close()
+
+
+def test_recorder_serializes_last_tool_call_from_observer_assistant(db: sqlite3.Connection) -> None:
+    rec = _make_recorder(db)
+    rec.on_pre_api_request(**_pre("r-tool-summary"))
+    rec.on_post_api_request(
+        **_post(
+            "r-tool-summary",
+            assistant_tool_call_count=1,
+            response={
+                "_truncated": True,
+                "preview": '{"model":"m1"}',
+            },
+        ),
+        assistant_message={
+            "role": "assistant",
+            "tool_calls": [{"function": {"name": "write_file", "arguments": '{"path":"note.md"}'}}],
+        },
+    )
+    serialized = rec._serialize_row(rec._q[0], 1234.0)
+    assert serialized["assistant_tool_name"] == "write_file"
+    assert serialized["assistant_tool_args"] == '{\n  "path": "note.md"\n}'
