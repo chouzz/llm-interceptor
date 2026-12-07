@@ -4,6 +4,7 @@ import {
   clearData,
   fetchDiagnostics,
   fetchHealth,
+  fetchLiveSessions,
   fetchRequestDetail,
   fetchRequests,
   fetchSessions,
@@ -17,6 +18,7 @@ export const queryKeys = {
   health: () => ['llm-interceptor', 'health'] as const,
   diagnostics: (lines: number) => ['llm-interceptor', 'diagnostics', lines] as const,
   sessions: () => ['llm-interceptor', 'sessions'] as const,
+  liveSessions: () => ['llm-interceptor', 'live-sessions'] as const,
   requests: (sessionId: string, filters: RequestFilters) =>
     ['llm-interceptor', 'requests', sessionId, filters] as const,
   request: (id: number) => ['llm-interceptor', 'request', id] as const,
@@ -50,6 +52,15 @@ export function useSessions(enabled = true) {
     queryFn: () => fetchSessions(200),
     enabled,
     refetchInterval: 5_000
+  })
+}
+
+export function useLiveSessions(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.liveSessions(),
+    queryFn: fetchLiveSessions,
+    enabled,
+    refetchInterval: 2_500
   })
 }
 
