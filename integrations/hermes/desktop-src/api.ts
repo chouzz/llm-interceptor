@@ -29,10 +29,10 @@ export interface SessionSummary {
   title?: string | null
   platform: string | null
   models: string[]
-  request_count: number
+  request_count: number | null
   error_count: number
-  input_tokens: number
-  output_tokens: number
+  input_tokens: number | null
+  output_tokens: number | null
   first_at: number
   last_at: number
 }

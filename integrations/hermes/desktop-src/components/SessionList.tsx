@@ -383,7 +383,7 @@ export function SessionList({
                   }}
                 >
                   <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
-                    {session.request_count === 0 && (isRunning || isWaiting)
+                    {session.request_count == null
                       ? isWaiting
                         ? 'awaiting input'
                         : 'in progress'

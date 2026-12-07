@@ -107,10 +107,10 @@ export function mergeLiveSessions(
       title: live.title ?? null,
       platform: 'desktop',
       models: live.model ? [live.model] : [],
-      request_count: 0,
+      request_count: null,
       error_count: 0,
-      input_tokens: 0,
-      output_tokens: 0,
+      input_tokens: null,
+      output_tokens: null,
       first_at: live.startedAt ?? nowSec,
       last_at: nowSec
     })

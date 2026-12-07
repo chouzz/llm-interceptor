@@ -79,10 +79,10 @@ function mergeLiveSessions(dbSessions, liveSessions, statusMap) {
       title: live.title ?? null,
       platform: "desktop",
       models: live.model ? [live.model] : [],
-      request_count: 0,
+      request_count: null,
       error_count: 0,
-      input_tokens: 0,
-      output_tokens: 0,
+      input_tokens: null,
+      output_tokens: null,
       first_at: live.startedAt ?? nowSec,
       last_at: nowSec
     });
@@ -3852,7 +3852,7 @@ function SessionList({
                         color: "var(--ui-text-tertiary)"
                       },
                       children: [
-                        /* @__PURE__ */ jsx10("span", { style: { flexShrink: 0, whiteSpace: "nowrap" }, children: session.request_count === 0 && (isRunning || isWaiting) ? isWaiting ? "awaiting input" : "in progress" : `${session.request_count} req${session.error_count > 0 ? ` \xB7 ${session.error_count} err` : ""}` }),
+                        /* @__PURE__ */ jsx10("span", { style: { flexShrink: 0, whiteSpace: "nowrap" }, children: session.request_count == null ? isWaiting ? "awaiting input" : "in progress" : `${session.request_count} req${session.error_count > 0 ? ` \xB7 ${session.error_count} err` : ""}` }),
                         /* @__PURE__ */ jsxs9(
                           "span",
                           {
