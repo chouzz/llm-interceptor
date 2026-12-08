@@ -6,6 +6,7 @@ Handles traffic interception, data capture, and sensitive data masking.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
@@ -30,9 +31,10 @@ from lli.logger import (
     log_streaming_progress,
     log_tls_handshake_failure,
 )
+from lli.merger import merge_single_exchange, normalize_non_streaming_response
 
 if TYPE_CHECKING:
-    from lli.watch import WatchManager
+    from lli.watch import AutoSessionManager, WatchManager
 
 
 class WatchAddon:
@@ -46,7 +48,7 @@ class WatchAddon:
     def __init__(
         self,
         config: LLIConfig,
-        watch_manager: WatchManager,
+        watch_manager: WatchManager | AutoSessionManager,
         url_filter: URLFilter,
     ):
         """
@@ -54,7 +56,7 @@ class WatchAddon:
 
         Args:
             config: LLI configuration
-            watch_manager: WatchManager instance for session management
+            watch_manager: WatchManager or AutoSessionManager instance for session management
             url_filter: URL filter for traffic selection
         """
         self.config = config
@@ -67,6 +69,11 @@ class WatchAddon:
         self._request_times: dict[int, float] = {}
         self._request_ids: dict[int, str] = {}
         self._request_sessions: dict[int, str | None] = {}
+        self._request_seqs: dict[int, int | None] = {}
+
+    def _is_auto_mode(self) -> bool:
+        """Return True only when bound to an AutoSessionManager instance."""
+        return getattr(self.watch_manager, "is_auto_mode", False) is True
 
     def request(self, flow: http.HTTPFlow) -> None:
         """Handle an outgoing request."""
@@ -92,19 +99,15 @@ class WatchAddon:
             self._logger.debug("URL not matched, skipping: %s", masked_url)
             return
 
-        # Capture current session ID for this request
-        session_id = self.watch_manager.current_session_id
-        self._request_sessions[flow_id] = session_id
+        # Keep raw headers/body before masking so session rules can inspect auth/session fields
+        raw_headers = dict(flow.request.headers)
+        headers = self._mask_headers(raw_headers)
 
-        # Parse headers (with masking)
-        headers = self._mask_headers(dict(flow.request.headers))
-
-        # Parse body
-        body = self._parse_body(flow.request.content, flow.request.headers.get("content-type"))
-
-        # Mask sensitive body fields if configured
-        if body and isinstance(body, dict):
-            body = self._mask_body_fields(body)
+        raw_body = self._parse_body(flow.request.content, flow.request.headers.get("content-type"))
+        if raw_body and isinstance(raw_body, dict):
+            body = self._mask_body_fields(raw_body)
+        else:
+            body = raw_body
 
         # Create request record
         record = {
@@ -117,7 +120,16 @@ class WatchAddon:
             "body": body,
         }
 
-        self.watch_manager.write_record(record, session_id=session_id)
+        if self._is_auto_mode():
+            auto_mgr: AutoSessionManager = self.watch_manager  # type: ignore[assignment]
+            session_id, seq = auto_mgr.on_request(url, raw_headers, raw_body, record)
+            self._request_sessions[flow_id] = session_id
+            self._request_seqs[flow_id] = seq
+        else:
+            manual_mgr: WatchManager = self.watch_manager  # type: ignore[assignment]
+            session_id = manual_mgr.current_session_id
+            self._request_sessions[flow_id] = session_id
+            manual_mgr.write_record(record, session_id=session_id)
         self._logger.debug("Captured request %s to %s", request_id[:8], masked_url)
 
     def response(self, flow: http.HTTPFlow) -> None:
@@ -149,8 +161,10 @@ class WatchAddon:
             self._cleanup_flow(flow_id)
             return
 
-        # Use the session ID from the request start
+        # Use the session ID (and sequence ID in auto mode) from the request start
         session_id = self._request_sessions.get(flow_id)
+        seq = self._request_seqs.get(flow_id)
+        is_auto = self._is_auto_mode()
 
         # Check if this is a streaming response
         content_type = flow.response.headers.get("content-type", "")
@@ -167,8 +181,9 @@ class WatchAddon:
         if is_streaming:
             # For streaming SSE responses, parse the complete body into chunks
             sse_events = self._parse_sse_body(flow.response.content)
+            chunk_records: list[dict[str, Any]] = []
 
-            # Write individual chunk records for each SSE event
+            # Build individual chunk records for each SSE event
             for chunk_index, event_content in enumerate(sse_events):
                 chunk_record = {
                     "type": "response_chunk",
@@ -178,10 +193,13 @@ class WatchAddon:
                     "chunk_index": chunk_index,
                     "content": event_content,
                 }
-                self.watch_manager.write_record(chunk_record, session_id=session_id)
+                chunk_records.append(chunk_record)
+                if not is_auto:
+                    manual_mgr: WatchManager = self.watch_manager  # type: ignore[assignment]
+                    manual_mgr.write_record(chunk_record, session_id=session_id)
                 log_streaming_progress(request_id, chunk_index)
 
-            # Write meta record with chunk count
+            # Build meta record with chunk count
             meta_record = {
                 "type": "response_meta",
                 "request_id": request_id,
@@ -189,7 +207,24 @@ class WatchAddon:
                 "status_code": status_code,
                 "total_chunks": len(sse_events),
             }
-            self.watch_manager.write_record(meta_record, session_id=session_id)
+            if is_auto:
+                auto_mgr: AutoSessionManager = self.watch_manager  # type: ignore[assignment]
+                resp_headers = self._mask_headers(dict(flow.response.headers))
+                merged_resp = merge_single_exchange(
+                    request_id,
+                    chunk_records,
+                    meta_record,
+                    headers=resp_headers,
+                )
+                auto_mgr.on_response(
+                    session_id,
+                    seq,
+                    merged_resp,
+                    raw_records=[*chunk_records, meta_record],
+                )
+            else:
+                manual_mgr = self.watch_manager  # type: ignore[assignment]
+                manual_mgr.write_record(meta_record, session_id=session_id)
         else:
             # Non-streaming response - capture complete body
             headers = self._mask_headers(dict(flow.response.headers))
@@ -206,9 +241,28 @@ class WatchAddon:
                 "body": body,
                 "latency_ms": latency_ms,
             }
-            self.watch_manager.write_record(record, session_id=session_id)
+            if is_auto:
+                auto_mgr = self.watch_manager  # type: ignore[assignment]
+                normalized_resp = normalize_non_streaming_response(record)
+                auto_mgr.on_response(
+                    session_id,
+                    seq,
+                    normalized_resp,
+                    raw_records=[record],
+                )
+            else:
+                manual_mgr = self.watch_manager  # type: ignore[assignment]
+                manual_mgr.write_record(record, session_id=session_id)
 
         # Cleanup
+        self._cleanup_flow(flow_id)
+
+    def error(self, flow: http.HTTPFlow) -> None:
+        """Handle failed flows so auto-session in-flight counters stay balanced."""
+        flow_id = id(flow)
+        if self._is_auto_mode():
+            auto_mgr: AutoSessionManager = self.watch_manager  # type: ignore[assignment]
+            auto_mgr.on_flow_error(self._request_sessions.get(flow_id))
         self._cleanup_flow(flow_id)
 
     def responseheaders(self, flow: http.HTTPFlow) -> None:
@@ -361,7 +415,7 @@ class WatchAddon:
         if not self.masking_config.sensitive_body_fields:
             return body
 
-        masked = body.copy()
+        masked = copy.deepcopy(body)
         for field_path in self.masking_config.sensitive_body_fields:
             parts = field_path.split(".")
             self._mask_nested_field(masked, parts)
@@ -387,6 +441,7 @@ class WatchAddon:
         self._request_times.pop(flow_id, None)
         self._request_ids.pop(flow_id, None)
         self._request_sessions.pop(flow_id, None)
+        self._request_seqs.pop(flow_id, None)
 
 
 def _suppress_mitmproxy_logs() -> None:
@@ -402,7 +457,7 @@ def _suppress_mitmproxy_logs() -> None:
 
 def create_watch_master(
     config: LLIConfig,
-    watch_manager: WatchManager,
+    watch_manager: WatchManager | AutoSessionManager,
 ) -> tuple[DumpMaster, WatchAddon]:
     """
     Create a configured DumpMaster with the watch addon attached.
@@ -477,7 +532,7 @@ def create_watch_master(
 
 async def run_watch_proxy(
     config: LLIConfig,
-    watch_manager: WatchManager,
+    watch_manager: WatchManager | AutoSessionManager,
 ) -> None:
     """
     Start the mitmproxy server in watch mode.

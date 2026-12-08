@@ -62,3 +62,34 @@ def test_api_status_reports_has_sessions_when_session_dir_exists(tmp_path: Path)
         assert payload["active"] is False
     finally:
         watch_manager.shutdown()
+
+
+def test_api_status_reports_auto_mode_and_active_sessions(tmp_path: Path) -> None:
+    from lli.watch import AutoSessionManager
+
+    auto_mgr = AutoSessionManager(output_dir=tmp_path, reaper_interval=60.0)
+    auto_mgr.initialize()
+    try:
+        sid, _ = auto_mgr.on_request(
+            "https://api.anthropic.com/v1/messages",
+            {"X-Claude-Code-Session-Id": "status-sess-1"},
+            {"messages": []},
+            {"type": "request", "id": "req-1", "timestamp": "2026-12-08T12:00:00Z"},
+        )
+        auto_mgr.flush()
+        assert sid is not None
+
+        app = create_app(auto_mgr)
+        client = TestClient(app)
+
+        res = client.get("/api/status")
+        assert res.status_code == 200
+        payload = res.json()
+
+        assert payload["mode"] == "auto"
+        assert payload["active"] is True
+        assert payload["session_id"] == sid
+        assert payload["active_sessions"] == [sid]
+        assert payload["has_sessions"] is True
+    finally:
+        auto_mgr.shutdown()

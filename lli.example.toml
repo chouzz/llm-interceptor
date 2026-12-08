@@ -73,3 +73,39 @@ level = "INFO"
 
 # Optional log file path (in addition to console)
 # log_file = "/var/log/lli/lli.log"
+
+[session]
+# Watch mode session capture mode:
+# - "auto": automatically split traffic by session ID (default)
+# - "manual": legacy interactive Enter-to-start/stop capture mode
+mode = "auto"
+
+# Idle timeout (seconds) after which inactive auto sessions are marked closed (0 disables)
+idle_timeout_seconds = 300
+
+# Fallback strategy when no rule/header matches:
+# - "idle_window": group by (host, user-agent) and split after fallback_idle_seconds
+# - "unassigned": group all unmatched requests into one unassigned bucket
+# - "ignore": do not materialize unmatched requests into session directories
+fallback = "idle_window"
+fallback_idle_seconds = 180
+
+# Enable built-in agent rules (currently Claude Code)
+enable_builtin_rules = true
+
+# Enable conservative wildcard session header detection
+# (matches headers like X-Cursor-Session-Id, session_id, conversation_id, X-Thread-Id;
+#  never matches per-request trace/request IDs like X-Request-Id or X-Trace-Id)
+enable_wildcard_header = true
+
+# Custom session rules (evaluated before built-in rules; first match wins)
+# [[session.rules]]
+# name = "my-agent"
+# url_glob = "*my-gateway.example.com*"
+# header = "X-My-Agent-Session-Id"
+#
+# [[session.rules]]
+# name = "my-body-agent"
+# body_path = "metadata.session_id"
+# regex = "^([a-zA-Z0-9_-]+)$"
+

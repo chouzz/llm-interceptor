@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import mimetypes
+import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -19,7 +20,7 @@ from typing import Any, Protocol
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from lli.watch import SessionContext
 
@@ -73,6 +74,10 @@ class SessionSummary(BaseModel):
     total_tokens: int
     duration_ms: int = 0
     failed_count: int = 0
+    agent: str | None = None
+    external_session_id: str | None = None
+    status: str | None = None
+    capture_mode: str | None = None
 
 
 class UsageMetrics(BaseModel):
@@ -136,6 +141,8 @@ class WatchStatus(BaseModel):
     has_sessions: bool
     active: bool
     session_id: str | None = None
+    mode: str = "manual"
+    active_sessions: list[str] = Field(default_factory=list)
 
 
 class ServerState:
@@ -159,13 +166,15 @@ class SessionPairCache:
 class SessionCacheEntry:
     """Cached data derived from a session directory."""
 
-    dir_mtime: float
+    cache_key: tuple[int, int, int]
     summary: SessionSummary
     overview: SessionOverview
     pairs: dict[str, SessionPairCache]
 
 
-SESSION_ID_TIMESTAMP_RE = re.compile(r"^session_(\d{8}_\d{6})(?:_\d+)?$")
+SESSION_ID_TIMESTAMP_RE = re.compile(
+    r"^session_(\d{8}_\d{6})(?:_[a-zA-Z0-9][a-zA-Z0-9_-]{0,63})?$"
+)
 SPLIT_FILE_TIMESTAMP_RE = re.compile(
     r"^\d+_(?:request|response)_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})\.json$"
 )
@@ -208,23 +217,36 @@ def _parse_split_filename_timestamp(filename: str) -> datetime | None:
         return None
 
 
-def _read_session_metadata_timestamp(session_dir: Path) -> datetime | None:
-    """Read the persisted session start time, if available."""
+def _read_session_metadata(session_dir: Path) -> dict[str, Any]:
+    """Read persisted session_meta.json, returning an empty dict if absent or invalid."""
     metadata_path = session_dir / SESSION_METADATA_FILE
     if not metadata_path.exists():
-        return None
+        return {}
 
     try:
         with open(metadata_path, encoding="utf-8") as f:
             payload = json.load(f)
     except (OSError, json.JSONDecodeError) as exc:
         logger.warning("Failed to read session metadata %s: %s", metadata_path, exc)
-        return None
+        return {}
 
-    if not isinstance(payload, dict):
-        return None
+    return payload if isinstance(payload, dict) else {}
 
-    return _parse_iso_datetime(payload.get("started_at"))
+
+def _compute_session_cache_key(session_dir: Path) -> tuple[int, int, int]:
+    """Build a cache invalidation key covering dir mtime, JSON file count, and meta mtime."""
+    dir_stat = session_dir.stat()
+    json_count = 0
+    with os.scandir(session_dir) as entries:
+        for entry in entries:
+            if entry.name.endswith(".json") and entry.is_file():
+                json_count += 1
+    meta_path = session_dir / SESSION_METADATA_FILE
+    try:
+        meta_mtime_ns = meta_path.stat().st_mtime_ns
+    except OSError:
+        meta_mtime_ns = 0
+    return (dir_stat.st_mtime_ns, json_count, meta_mtime_ns)
 
 
 def _is_openai_format(body: object) -> bool:
@@ -770,7 +792,8 @@ def _build_session_cache_entry(session_dir: Path) -> SessionCacheEntry:
     total_latency_ms = 0.0
     total_tokens = 0
     failed_count = 0
-    earliest_timestamp: datetime | None = _read_session_metadata_timestamp(session_dir)
+    session_meta = _read_session_metadata(session_dir)
+    earliest_timestamp: datetime | None = _parse_iso_datetime(session_meta.get("started_at"))
     latest_timestamp: datetime | None = None
     oldest_file_timestamp: datetime | None = None
     oldest_record_file_mtime: datetime | None = None
@@ -929,6 +952,11 @@ def _build_session_cache_entry(session_dir: Path) -> SessionCacheEntry:
             0,
         )
 
+    agent = session_meta.get("agent")
+    external_session_id = session_meta.get("external_session_id")
+    session_status = session_meta.get("status")
+    capture_mode = session_meta.get("capture_mode")
+
     summary = SessionSummary(
         id=session_dir.name,
         timestamp=earliest_timestamp,
@@ -937,6 +965,12 @@ def _build_session_cache_entry(session_dir: Path) -> SessionCacheEntry:
         total_tokens=total_tokens,
         duration_ms=duration_ms,
         failed_count=failed_count,
+        agent=agent if isinstance(agent, str) else None,
+        external_session_id=(
+            external_session_id if isinstance(external_session_id, str) else None
+        ),
+        status=session_status if isinstance(session_status, str) else None,
+        capture_mode=capture_mode if isinstance(capture_mode, str) else None,
     )
     overview = SessionOverview(
         id=session_dir.name,
@@ -949,9 +983,9 @@ def _build_session_cache_entry(session_dir: Path) -> SessionCacheEntry:
         ],
     )
     try:
-        dir_mtime = session_dir.stat().st_mtime
+        cache_key = _compute_session_cache_key(session_dir)
     except OSError:
-        dir_mtime = 0.0
+        cache_key = (0, 0, 0)
 
     logger.debug(
         "Built session cache for %s in %.1fms (%d exchanges)",
@@ -960,7 +994,7 @@ def _build_session_cache_entry(session_dir: Path) -> SessionCacheEntry:
         len(overview.exchanges),
     )
     return SessionCacheEntry(
-        dir_mtime=dir_mtime,
+        cache_key=cache_key,
         summary=summary,
         overview=overview,
         pairs=pair_cache,
@@ -970,12 +1004,12 @@ def _build_session_cache_entry(session_dir: Path) -> SessionCacheEntry:
 def _get_or_build_session_cache(state: ServerState, session_dir: Path) -> SessionCacheEntry:
     """Return a warm cache entry for a session directory."""
     try:
-        dir_mtime = session_dir.stat().st_mtime
+        cache_key = _compute_session_cache_key(session_dir)
     except OSError as exc:
         raise HTTPException(status_code=404, detail="Session not found") from exc
 
     cached = state._session_cache.get(session_dir.name)
-    if cached is not None and cached.dir_mtime == dir_mtime:
+    if cached is not None and cached.cache_key == cache_key:
         return cached
 
     entry = _build_session_cache_entry(session_dir)
@@ -1051,16 +1085,28 @@ def create_app(traces: TracesSource) -> FastAPI:
             has_sessions = any(p.is_dir() for p in traces_dir.glob("session_*"))
 
         current_session = state.traces.current_session
+        raw_mode = getattr(state.traces, "watch_mode", "manual")
+        mode = raw_mode if isinstance(raw_mode, str) else "manual"
+        raw_active = getattr(state.traces, "active_session_ids", None)
+        if isinstance(raw_active, list):
+            active_sessions = [str(s) for s in raw_active]
+        elif current_session is not None:
+            active_sessions = [current_session.session_id]
+        else:
+            active_sessions = []
+
         return WatchStatus(
             output_dir=str(traces_dir),
             has_sessions=has_sessions,
             active=current_session is not None,
             session_id=current_session.session_id if current_session else None,
+            mode=mode,
+            active_sessions=active_sessions,
         )
 
     @app.get("/api/sessions", response_model=list[SessionSummary])
     def list_sessions():
-        """List all captured sessions with mtime-based caching."""
+        """List all captured sessions with cache-key invalidation."""
         traces_dir = state.traces.output_dir
 
         if not traces_dir.exists():
@@ -1072,12 +1118,12 @@ def create_app(traces: TracesSource) -> FastAPI:
 
         for path in session_dirs:
             try:
-                dir_mtime = path.stat().st_mtime
+                cache_key = _compute_session_cache_key(path)
             except OSError:
                 continue
 
             cached = state._session_cache.get(path.name)
-            if cached is not None and cached.dir_mtime == dir_mtime:
+            if cached is not None and cached.cache_key == cache_key:
                 new_cache[path.name] = cached
                 sessions.append(cached.summary)
             else:
