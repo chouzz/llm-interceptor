@@ -526,6 +526,102 @@ class TestAutoSessionManager:
         finally:
             mgr.shutdown()
 
+    def test_interleaved_snapengine_prefix_end_to_end(self, tmp_path: Path) -> None:
+        clock = FakeClock()
+        cfg = SessionConfig(fallback="conversation_prefix", fallback_idle_seconds=180)
+        mgr = AutoSessionManager(
+            output_dir=tmp_path,
+            session_config=cfg,
+            clock=clock,
+            reaper_interval=60.0,
+        )
+        mgr.initialize()
+        try:
+            config = LLIConfig(session=cfg, filter=FilterConfig(include_patterns=[r".*"]))
+            addon = WatchAddon(config, mgr, URLFilter(config.filter))
+            url = "https://snapengine.example.com/api/v2/chat/completions"
+            headers_base = {"User-Agent": "gw/JS 6.34.0"}
+
+            fa1 = _make_flow(
+                url,
+                {**headers_base, "X-snap-traceid": "trace-a1"},
+                {"messages": [{"role": "user", "content": "topic alpha"}]},
+            )
+            fb1 = _make_flow(
+                url,
+                {**headers_base, "X-snap-traceid": "trace-b1"},
+                {"messages": [{"role": "user", "content": "topic beta"}]},
+            )
+            fa2 = _make_flow(
+                url,
+                {**headers_base, "X-snap-traceid": "trace-a2"},
+                {
+                    "messages": [
+                        {"role": "user", "content": "topic alpha"},
+                        {"role": "assistant", "content": "ans alpha"},
+                        {"role": "user", "content": "follow up alpha"},
+                    ]
+                },
+            )
+            for flow in (fa1, fb1, fa2):
+                addon.request(flow)
+                addon.response(flow)
+            mgr.flush()
+
+            sdirs = sorted(p for p in tmp_path.iterdir() if p.is_dir())
+            assert len(sdirs) == 2
+            counts = sorted(len(list(d.glob("*_request_*.json"))) for d in sdirs)
+            assert counts == [1, 2]
+        finally:
+            mgr.shutdown()
+
+    def test_responses_previous_response_id_end_to_end(self, tmp_path: Path) -> None:
+        clock = FakeClock()
+        cfg = SessionConfig(fallback="conversation_prefix", fallback_idle_seconds=180)
+        mgr = AutoSessionManager(
+            output_dir=tmp_path,
+            session_config=cfg,
+            clock=clock,
+            reaper_interval=60.0,
+        )
+        mgr.initialize()
+        try:
+            config = LLIConfig(session=cfg, filter=FilterConfig(include_patterns=[r".*"]))
+            addon = WatchAddon(config, mgr, URLFilter(config.filter))
+            url = "https://api.openai.com/v1/responses"
+            headers = {"User-Agent": "codex/1.0"}
+
+            f1 = _make_flow(
+                url,
+                headers,
+                {"input": [{"role": "user", "content": "start task"}]},
+                resp_content=b'{"id":"resp_turn1_xyz","object":"response","output":[]}',
+            )
+            addon.request(f1)
+            addon.response(f1)
+
+            f2 = _make_flow(
+                url,
+                headers,
+                {"previous_response_id": "resp_turn1_xyz", "input": "continue"},
+                resp_content=b'{"id":"resp_turn2_xyz","object":"response","output":[]}',
+            )
+            addon.request(f2)
+            addon.response(f2)
+            mgr.flush()
+
+            sdirs = [p for p in tmp_path.iterdir() if p.is_dir()]
+            assert len(sdirs) == 1
+            assert len(list(sdirs[0].glob("*_request_*.json"))) == 2
+            assert len(list(sdirs[0].glob("*_response_*.json"))) == 2
+            meta = json.loads((sdirs[0] / "session_meta.json").read_text(encoding="utf-8"))
+            assert meta["rule"] == "fallback:conversation_prefix"
+            assert mgr.global_log_path is not None
+            entries = read_jsonl(mgr.global_log_path)
+            assert len([e for e in entries if e.get("type") == "request"]) == 2
+        finally:
+            mgr.shutdown()
+
 
 class TestWatchCLISessionOptions:
     """Test CLI watch flags and config output for session mode."""

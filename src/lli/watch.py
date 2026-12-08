@@ -28,7 +28,7 @@ from uuid import uuid4
 
 from lli.config import MaskingConfig, SessionConfig, get_default_trace_dir
 from lli.logger import get_logger
-from lli.session_resolver import SessionResolver, make_session_dir_name
+from lli.session_resolver import ResolvedSession, SessionResolver, make_session_dir_name
 
 SESSION_METADATA_FILE = "session_meta.json"
 
@@ -739,6 +739,7 @@ class AutoSessionState:
     next_seq: int = 1
     request_count: int = 0
     in_flight: int = 0
+    resolved: ResolvedSession | None = None
 
     def to_meta_dict(self) -> dict[str, Any]:
         """Serialize session state into session_meta.json payload."""
@@ -782,8 +783,12 @@ class AutoSessionManager:
         self.session_config = session_config or SessionConfig()
         self.masking_config = masking_config
         self.is_auto_mode = True
-        self.resolver = SessionResolver(self.session_config, masking_config=self.masking_config)
         self._now = clock or (lambda: datetime.now(timezone.utc))
+        self.resolver = SessionResolver(
+            self.session_config,
+            masking_config=self.masking_config,
+            clock=self._now,
+        )
         self._logger = get_logger()
 
         self._lock = threading.Lock()
@@ -1040,12 +1045,14 @@ class AutoSessionManager:
                     session_dir=session_dir,
                     started_at=now,
                     last_activity_at=now,
+                    resolved=resolved,
                 )
                 self._sessions_by_key[resolved.canonical_key] = state
                 self._sessions_by_id[session_id] = state
             else:
                 state.status = "active"
                 state.ended_at = None
+                state.resolved = resolved
 
             seq = state.next_seq
             state.next_seq += 1
@@ -1087,6 +1094,7 @@ class AutoSessionManager:
             return
 
         now = self._now()
+        resolved_for_chain: ResolvedSession | None = None
         with self._lock:
             state = self._sessions_by_id.get(session_id)
             if state is None:
@@ -1094,6 +1102,15 @@ class AutoSessionManager:
             state.in_flight = max(0, state.in_flight - 1)
             state.last_activity_at = now
             meta_dict = state.to_meta_dict()
+            resolved_for_chain = state.resolved or ResolvedSession(
+                canonical_key=state.canonical_key,
+                external_session_id=state.external_session_id,
+                agent=state.agent,
+                rule=state.rule,
+                match_source=state.match_source,
+                is_explicit=state.is_explicit,
+                allow_rollover=state.allow_rollover,
+            )
 
             resp_filename = _format_record_filename(
                 seq, "response", merged_response.get("timestamp")
@@ -1104,6 +1121,8 @@ class AutoSessionManager:
 
             self._enqueue_json(resp_path, resp_payload)
             self._enqueue_json(meta_path, meta_dict)
+
+        self.resolver.record_response(merged_response.get("body"), resolved_for_chain)
 
     def on_flow_error(self, session_id: str | None) -> None:
         """Decrement in-flight counter when a flow fails before response completion."""

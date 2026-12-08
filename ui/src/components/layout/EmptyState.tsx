@@ -8,7 +8,8 @@ export const EmptyState: React.FC<{
   outputDir: string | null;
   isRecording: boolean;
   recordingSessionId: string | null;
-}> = ({ isDarkMode, isLoadingList, onToggleTheme, outputDir, isRecording, recordingSessionId }) => {
+  watchMode?: string | null;
+}> = ({ isDarkMode, isLoadingList, onToggleTheme, outputDir, isRecording, recordingSessionId, watchMode }) => {
   return (
     <div className="flex-1 flex flex-col items-center justify-center p-8 text-center relative overflow-hidden bg-gray-50 dark:bg-[#0f172a]">
       <div className="absolute inset-0 bg-[url('https://grainy-gradients.vercel.app/noise.svg')] opacity-20 pointer-events-none"></div>
@@ -59,15 +60,25 @@ export const EmptyState: React.FC<{
 
           <div className="text-left inline-block rounded-2xl bg-white/80 dark:bg-slate-800/30 border border-gray-200 dark:border-slate-700/50 px-5 py-4 shadow-sm backdrop-blur-sm">
             <div className="font-semibold text-slate-800 dark:text-slate-200 mb-2">How to capture</div>
-            <ol className="list-decimal pl-5 space-y-1">
-              <li>
-                In the terminal running <code>lli watch</code>, press <code>Enter</code> to start capturing.
-              </li>
-              <li>Start your conversation in your tool/app (with proxy env vars configured).</li>
-              <li>
-                Press <code>Enter</code> again to stop and process the session.
-              </li>
-            </ol>
+            {watchMode === 'auto' ? (
+              <ol className="list-decimal pl-5 space-y-1">
+                <li>
+                  Keep <code>lli watch</code> running (automatic session mode is active — no Enter needed).
+                </li>
+                <li>Run your coding agent or tool with proxy env vars configured.</li>
+                <li>Conversations split automatically by session ID or message lineage and appear here live.</li>
+              </ol>
+            ) : (
+              <ol className="list-decimal pl-5 space-y-1">
+                <li>
+                  In the terminal running <code>lli watch</code>, press <code>Enter</code> to start capturing.
+                </li>
+                <li>Start your conversation in your tool/app (with proxy env vars configured).</li>
+                <li>
+                  Press <code>Enter</code> again to stop and process the session.
+                </li>
+              </ol>
+            )}
           </div>
         </div>
       )}
