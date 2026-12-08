@@ -1,12 +1,13 @@
 """Basic tests for LLM Interceptor."""
 
+import logging
 from unittest.mock import MagicMock
 
 import pytest
 from mitmproxy.options import Options
 
 from lli import __version__
-from lli.config import FilterConfig, LLIConfig, ProxyConfig, load_config
+from lli.config import FilterConfig, LLIConfig, MaskingConfig, ProxyConfig, load_config
 from lli.filters import URLFilter, get_provider_patterns
 from lli.models import RecordType, RequestRecord
 from lli.proxy import WatchAddon
@@ -365,6 +366,76 @@ class TestMasking:
         )
         masked_first = addon._mask_url(first_param)
         assert masked_first.endswith("?key=***MASKED***&api_key=***MASKED***")
+
+    def test_url_filter_debug_logs_mask_query_keys(self, caplog: pytest.LogCaptureFixture) -> None:
+        """Test that URLFilter debug logs mask query API keys on match and exclude."""
+        logger = logging.getLogger("llm_interceptor")
+        prev_propagate = logger.propagate
+        logger.propagate = True
+        try:
+            url_filter = URLFilter(
+                FilterConfig(
+                    include_patterns=[r".*generativelanguage\.googleapis\.com.*"],
+                    exclude_patterns=[r".*exclude-me.*"],
+                )
+            )
+            secret = "AIzaSySecretLeak987654"
+            matched_url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"gemini-2.5-pro:streamGenerateContent?alt=sse&key={secret}"
+            )
+            excluded_url = f"https://generativelanguage.googleapis.com/exclude-me?key={secret}"
+
+            with caplog.at_level(logging.DEBUG, logger="llm_interceptor"):
+                assert url_filter.should_capture(matched_url) is True
+                assert url_filter.should_capture(excluded_url) is False
+                assert (
+                    url_filter.should_capture(
+                        matched_url,
+                        log_url="https://generativelanguage.googleapis.com/custom?key=REDACTED",
+                    )
+                    is True
+                )
+
+            assert secret not in caplog.text
+            assert "key=***MASKED***" in caplog.text
+            assert "key=REDACTED" in caplog.text
+        finally:
+            logger.propagate = prev_propagate
+
+    def test_watch_addon_debug_logs_never_leak_url_query_key(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Test that WatchAddon request/response/responseheaders mask query keys in debug logs."""
+        logger = logging.getLogger("llm_interceptor")
+        prev_propagate = logger.propagate
+        logger.propagate = True
+        try:
+            config = LLIConfig(masking=MaskingConfig(mask_pattern="[MASKED]"))
+            addon = WatchAddon(config, MagicMock(), URLFilter(config.filter))
+            secret = "AIzaSyFlowSecret123456"
+
+            flow = MagicMock()
+            flow.request.pretty_url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"gemini-2.5-flash:streamGenerateContent?alt=sse&key={secret}"
+            )
+            flow.request.method = "POST"
+            flow.request.headers = {"content-type": "application/json"}
+            flow.request.content = b'{"contents":[]}'
+            flow.response.status_code = 200
+            flow.response.headers = {"content-type": "text/event-stream"}
+            flow.response.content = b'data: {"candidates":[]}\r\n\r\n'
+
+            with caplog.at_level(logging.DEBUG, logger="llm_interceptor"):
+                addon.request(flow)
+                addon.responseheaders(flow)
+                addon.response(flow)
+
+            assert secret not in caplog.text
+            assert "key=[MASKED]" in caplog.text
+        finally:
+            logger.propagate = prev_propagate
 
 
 class TestSSEParsing:

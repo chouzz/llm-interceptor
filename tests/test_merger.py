@@ -2354,6 +2354,62 @@ class TestStreamMergerIntegration:
             lines = [json.loads(line) for line in f]
         assert lines[1]["body"] == err_body
 
+    def test_merge_gemini_mixed_candidates_and_error_array_preserves_error(
+        self, tmp_path: Path
+    ) -> None:
+        """Test that mixed Gemini candidate + error JSON arrays preserve the trailing error."""
+        input_file = tmp_path / "input.jsonl"
+        output_file = tmp_path / "output.jsonl"
+        request_id = "req_gemini_mixed_err"
+        stream_error = {
+            "code": 503,
+            "message": "Service unavailable",
+            "status": "UNAVAILABLE",
+        }
+
+        records = [
+            {
+                "type": "request",
+                "id": request_id,
+                "timestamp": "2026-01-01T12:00:00Z",
+                "method": "POST",
+                "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent",
+                "body": {"contents": [{"role": "user", "parts": [{"text": "Hi"}]}]},
+            },
+            {
+                "type": "response",
+                "request_id": request_id,
+                "status_code": 200,
+                "latency_ms": 180,
+                "body": [
+                    {
+                        "candidates": [
+                            {
+                                "index": 0,
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": "Partial output"}],
+                                },
+                            }
+                        ]
+                    },
+                    {"error": stream_error},
+                ],
+            },
+        ]
+
+        with open(input_file, "w", encoding="utf-8") as f:
+            for record in records:
+                f.write(json.dumps(record) + "\n")
+
+        StreamMerger(input_file, output_file).merge()
+        with open(output_file, encoding="utf-8") as f:
+            lines = [json.loads(line) for line in f]
+
+        body = lines[1]["body"]
+        assert body["candidates"][0]["content"]["parts"] == [{"text": "Partial output"}]
+        assert body["error"] == stream_error
+
     def test_merge_non_streaming_preserves_original_response(self, tmp_path: Path) -> None:
         """Test that non-streaming responses are preserved as-is."""
         input_file = tmp_path / "input.jsonl"
@@ -2710,4 +2766,59 @@ class TestRebuildGeminiResponse:
         assert [(c.id, c.name, c.input) for c in body_calls] == [
             ("fc_1", "read", {"file": "a.py"}),
             ("", "write", {"file": "b.py"}),
+        ]
+
+    def test_rebuild_gemini_stream_preserves_trailing_error(self, tmp_path: Path) -> None:
+        """Test that SSE Gemini streams preserve trailing error payloads for direct & wrapped."""
+        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        err = {"code": 500, "message": "Internal error"}
+
+        direct_chunks = [
+            {
+                "status_code": 200,
+                "timestamp": "2026-01-01T12:00:00Z",
+                "content": {
+                    "candidates": [
+                        {
+                            "index": 0,
+                            "content": {"role": "model", "parts": [{"text": "Start "}]},
+                        }
+                    ]
+                },
+            },
+            {
+                "status_code": 200,
+                "content": {"error": err},
+            },
+        ]
+        direct_resp = merger._rebuild_gemini_response("req_dir_err", direct_chunks, {})
+        assert direct_resp["body"]["candidates"][0]["content"]["parts"] == [{"text": "Start "}]
+        assert direct_resp["body"]["error"] == err
+
+        wrapped_chunks = [
+            {
+                "status_code": 200,
+                "timestamp": "2026-01-01T12:00:00Z",
+                "content": {
+                    "response": {
+                        "candidates": [
+                            {
+                                "index": 0,
+                                "content": {"role": "model", "parts": [{"text": "Wrapped "}]},
+                            }
+                        ]
+                    },
+                    "traceId": "t1",
+                },
+            },
+            {
+                "status_code": 200,
+                "content": {"error": err},
+            },
+        ]
+        wrapped_resp = merger._rebuild_gemini_response("req_wrap_err", wrapped_chunks, {})
+        assert wrapped_resp["body"]["traceId"] == "t1"
+        assert wrapped_resp["body"]["error"] == err
+        assert wrapped_resp["body"]["response"]["candidates"][0]["content"]["parts"] == [
+            {"text": "Wrapped "}
         ]

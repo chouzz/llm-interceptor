@@ -23,7 +23,7 @@ from mitmproxy.tls import TlsData
 from mitmproxy.tools.dump import DumpMaster
 
 from lli.config import LLIConfig
-from lli.filters import URLFilter
+from lli.filters import URLFilter, mask_sensitive_query_params
 from lli.logger import (
     get_logger,
     log_request_summary,
@@ -77,7 +77,7 @@ class WatchAddon:
         self._logger.debug("Intercepted request: %s %s", method, masked_url)
 
         # Determine if we should capture this request
-        should_capture = self.url_filter.should_capture(url)
+        should_capture = self.url_filter.should_capture(url, log_url=masked_url)
 
         # Log summary for all requests
         log_request_summary(method, masked_url, captured=should_capture)
@@ -128,7 +128,7 @@ class WatchAddon:
         status_code = flow.response.status_code
 
         # Determine if we should capture this response
-        should_capture = self.url_filter.should_capture(url)
+        should_capture = self.url_filter.should_capture(url, log_url=masked_url)
 
         flow_id = id(flow)
         request_id = self._request_ids.get(flow_id, str(uuid4()))
@@ -214,12 +214,13 @@ class WatchAddon:
     def responseheaders(self, flow: http.HTTPFlow) -> None:
         """Handle response headers (called before body is received)."""
         url = flow.request.pretty_url
-        if not self.url_filter.should_capture(url):
+        masked_url = self._mask_url(url)
+        if not self.url_filter.should_capture(url, log_url=masked_url):
             return
 
         content_type = flow.response.headers.get("content-type", "")
         if "text/event-stream" in content_type:
-            self._logger.debug("Detected streaming response for %s", self._mask_url(url))
+            self._logger.debug("Detected streaming response for %s", masked_url)
 
     def in_flight_count(self) -> int:
         """Return the number of in-flight flows (request seen, response pending).
@@ -330,8 +331,7 @@ class WatchAddon:
 
         return masked
 
-    # Pre-compiled regex patterns for API key and URL query masking
-    _SENSITIVE_QUERY_RE = re.compile(r"([?&](?:key|api_key|apikey)=)[^&#]*", re.IGNORECASE)
+    # Pre-compiled regex patterns for API key masking
     _MASK_PATTERNS = [
         (re.compile(r"(sk-[a-zA-Z0-9]{4})[a-zA-Z0-9]+"), r"\1***"),
         (re.compile(r"(AIza[0-9A-Za-z_-]{4})[0-9A-Za-z_-]+"), r"\1***"),
@@ -343,10 +343,7 @@ class WatchAddon:
         """Mask sensitive API key query parameters in URLs."""
         if not self.masking_config.mask_auth_headers:
             return url
-        return self._SENSITIVE_QUERY_RE.sub(
-            lambda match: f"{match.group(1)}{self.masking_config.mask_pattern}",
-            url,
-        )
+        return mask_sensitive_query_params(url, self.masking_config.mask_pattern)
 
     def _mask_api_key(self, value: str) -> str:
         """Mask an API key value."""

@@ -11,6 +11,16 @@ from re import Pattern
 from lli.config import FilterConfig
 from lli.logger import get_logger
 
+_SENSITIVE_QUERY_RE = re.compile(r"([?&](?:key|api_key|apikey)=)[^&#]*", re.IGNORECASE)
+
+
+def mask_sensitive_query_params(url: str, mask_pattern: str = "***MASKED***") -> str:
+    """Mask sensitive API key query parameters in a URL without altering other parts."""
+    return _SENSITIVE_QUERY_RE.sub(
+        lambda match: f"{match.group(1)}{mask_pattern}",
+        url,
+    )
+
 
 class URLFilter:
     """
@@ -44,42 +54,44 @@ class URLFilter:
         self.exclude_globs: list[str] = list(config.exclude_globs)
         self._logger = get_logger()
 
-    def should_capture(self, url: str) -> bool:
+    def should_capture(self, url: str, *, log_url: str | None = None) -> bool:
         """
         Determine if a URL should be captured.
 
         Args:
             url: The full URL to check
+            log_url: Optional pre-masked URL to emit in debug logs
 
         Returns:
             True if the URL should be captured, False otherwise
         """
         url_lower = url.lower()
+        logged_url = log_url if log_url is not None else mask_sensitive_query_params(url)
 
         # Check exclude patterns first (highest priority)
         # Check regex exclude patterns
         for pattern in self.exclude_patterns:
             if pattern.search(url):
-                self._logger.debug("URL excluded by regex pattern: %s", url)
+                self._logger.debug("URL excluded by regex pattern: %s", logged_url)
                 return False
 
         # Check glob exclude patterns
         for glob_pattern in self.exclude_globs:
             if fnmatch.fnmatch(url_lower, glob_pattern.lower()):
-                self._logger.debug("URL excluded by glob pattern: %s", url)
+                self._logger.debug("URL excluded by glob pattern: %s", logged_url)
                 return False
 
         # Check include patterns
         # Check regex include patterns
         for pattern in self.include_patterns:
             if pattern.search(url):
-                self._logger.debug("URL matched regex include pattern: %s", url)
+                self._logger.debug("URL matched regex include pattern: %s", logged_url)
                 return True
 
         # Check glob include patterns
         for glob_pattern in self.include_globs:
             if fnmatch.fnmatch(url_lower, glob_pattern.lower()):
-                self._logger.debug("URL matched glob include pattern: %s", url)
+                self._logger.debug("URL matched glob include pattern: %s", logged_url)
                 return True
 
         # No match - don't capture

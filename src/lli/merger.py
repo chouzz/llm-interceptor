@@ -928,6 +928,7 @@ class StreamMerger:
             "create_time",
             "promptFeedback",
             "prompt_feedback",
+            "error",
         )
 
         for payload in payloads:
