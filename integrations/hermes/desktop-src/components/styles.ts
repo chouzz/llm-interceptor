@@ -87,6 +87,38 @@ const PLUGIN_CSS = `
   background-color: var(--ui-accent, #3b82f6);
   outline: none;
 }
+.lli-scroll-fab {
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--ui-stroke-primary, var(--ui-stroke-secondary));
+  background-color: var(--ui-bg-secondary, var(--ui-bg-primary));
+  color: var(--ui-text-secondary);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+  cursor: pointer;
+  transition: transform 140ms ease, background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+.lli-scroll-fab:hover:not(:disabled) {
+  background-color: var(--ui-bg-quaternary, var(--chrome-action-hover));
+  color: var(--ui-text-primary);
+  border-color: var(--ui-accent, var(--ui-stroke-primary));
+  transform: translateY(-2px);
+}
+.lli-scroll-fab-down:hover:not(:disabled) {
+  transform: translateY(2px);
+}
+.lli-scroll-fab:focus-visible {
+  outline: 2px solid var(--ui-accent, #3b82f6);
+  outline-offset: 2px;
+}
+.lli-scroll-fab:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+  box-shadow: none;
+}
 `
 
 export function ensureInspectorStyles(): void {

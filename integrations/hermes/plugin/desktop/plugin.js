@@ -349,6 +349,38 @@ var PLUGIN_CSS = `
   background-color: var(--ui-accent, #3b82f6);
   outline: none;
 }
+.lli-scroll-fab {
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--ui-stroke-primary, var(--ui-stroke-secondary));
+  background-color: var(--ui-bg-secondary, var(--ui-bg-primary));
+  color: var(--ui-text-secondary);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+  cursor: pointer;
+  transition: transform 140ms ease, background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+.lli-scroll-fab:hover:not(:disabled) {
+  background-color: var(--ui-bg-quaternary, var(--chrome-action-hover));
+  color: var(--ui-text-primary);
+  border-color: var(--ui-accent, var(--ui-stroke-primary));
+  transform: translateY(-2px);
+}
+.lli-scroll-fab-down:hover:not(:disabled) {
+  transform: translateY(2px);
+}
+.lli-scroll-fab:focus-visible {
+  outline: 2px solid var(--ui-accent, #3b82f6);
+  outline-offset: 2px;
+}
+.lli-scroll-fab:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+  box-shadow: none;
+}
 `;
 function ensureInspectorStyles() {
   if (typeof document === "undefined") return;
@@ -598,7 +630,6 @@ function DiagnosticsView({ onClose }) {
 import { useCallback, useEffect, useMemo as useMemo3, useRef, useState as useState4 } from "react";
 import {
   Badge as Badge6,
-  Button as Button4,
   EmptyState as EmptyState5,
   Skeleton as Skeleton2,
   StatusDot as StatusDot2,
@@ -2562,6 +2593,8 @@ function UsageView({ detail }) {
 
 // components/RequestDetail.tsx
 import { jsx as jsx8, jsxs as jsxs7 } from "react/jsx-runtime";
+var BASE_SCROLL_PADDING = 12;
+var CHAT_FAB_CLEARANCE = 100;
 var VALID_TABS = /* @__PURE__ */ new Set(["chat", "system", "tools", "usage", "raw"]);
 function parseDetailTab(value) {
   return typeof value === "string" && VALID_TABS.has(value) ? value : "chat";
@@ -2577,7 +2610,9 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
   const updateScrollState = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const scrollable = el.scrollHeight - el.clientHeight > 12;
+    const currentPaddingBottom = parseFloat(el.style.paddingBottom) || BASE_SCROLL_PADDING;
+    const extraBottomPadding = Math.max(0, currentPaddingBottom - BASE_SCROLL_PADDING);
+    const scrollable = el.scrollHeight - extraBottomPadding - el.clientHeight > 12;
     const atTop = el.scrollTop <= 8;
     const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
     setScrollState(
@@ -2608,7 +2643,7 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
       cancelAnimationFrame(raf);
       observer.disconnect();
     };
-  }, [data, tab, conversation?.messages.length, updateScrollState]);
+  }, [data, tab, conversation?.messages.length, scrollState.scrollable, updateScrollState]);
   const scrollToEdge = (edge) => {
     const el = scrollRef.current;
     if (!el) return;
@@ -2747,107 +2782,169 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
           overflow: "hidden"
         },
         children: [
-          /* @__PURE__ */ jsxs7(
+          /* @__PURE__ */ jsx8(
             "div",
             {
               style: {
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                flexWrap: "wrap",
-                gap: 8,
                 padding: "6px 12px",
                 borderBottom: "1px solid var(--ui-stroke-secondary)",
                 flexShrink: 0
               },
-              children: [
-                /* @__PURE__ */ jsxs7(TabsList, { style: { height: 28 }, children: [
-                  /* @__PURE__ */ jsxs7(TabsTrigger, { value: "chat", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: [
-                    "Chat (",
-                    conversation.messages.length,
-                    ")"
-                  ] }),
-                  /* @__PURE__ */ jsx8(TabsTrigger, { value: "system", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "System" }),
-                  /* @__PURE__ */ jsxs7(TabsTrigger, { value: "tools", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: [
-                    "Tools (",
-                    toolDisplayCount,
-                    ")"
-                  ] }),
-                  /* @__PURE__ */ jsx8(TabsTrigger, { value: "usage", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "Usage" }),
-                  /* @__PURE__ */ jsx8(TabsTrigger, { value: "raw", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "Raw JSON" })
+              children: /* @__PURE__ */ jsxs7(TabsList, { style: { height: 28 }, children: [
+                /* @__PURE__ */ jsxs7(TabsTrigger, { value: "chat", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: [
+                  "Chat (",
+                  conversation.messages.length,
+                  ")"
                 ] }),
-                /* @__PURE__ */ jsxs7("div", { style: { display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }, children: [
-                  /* @__PURE__ */ jsx8(
-                    Button4,
-                    {
-                      variant: "ghost",
-                      size: "xs",
-                      disabled: !scrollState.scrollable || scrollState.atTop,
-                      title: "Scroll to top",
-                      onClick: () => scrollToEdge("top"),
-                      style: { height: 24, padding: "0 6px", fontSize: 11 },
-                      children: "\u2191 Top"
-                    }
-                  ),
-                  /* @__PURE__ */ jsx8(
-                    Button4,
-                    {
-                      variant: "ghost",
-                      size: "xs",
-                      disabled: !scrollState.scrollable || scrollState.atBottom,
-                      title: "Scroll to bottom",
-                      onClick: () => scrollToEdge("bottom"),
-                      style: { height: 24, padding: "0 6px", fontSize: 11 },
-                      children: "\u2193 Bottom"
-                    }
-                  )
-                ] })
-              ]
+                /* @__PURE__ */ jsx8(TabsTrigger, { value: "system", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "System" }),
+                /* @__PURE__ */ jsxs7(TabsTrigger, { value: "tools", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: [
+                  "Tools (",
+                  toolDisplayCount,
+                  ")"
+                ] }),
+                /* @__PURE__ */ jsx8(TabsTrigger, { value: "usage", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "Usage" }),
+                /* @__PURE__ */ jsx8(TabsTrigger, { value: "raw", style: { height: 22, padding: "0 10px", fontSize: 12 }, children: "Raw JSON" })
+              ] })
             }
           ),
           /* @__PURE__ */ jsxs7(
             "div",
             {
-              ref: scrollRef,
-              onScroll: updateScrollState,
-              className: "lli-scroll",
-              style: { ...PANE_SCROLL_BODY_STYLE, padding: 12 },
+              style: {
+                position: "relative",
+                flex: 1,
+                minHeight: 0,
+                display: "flex",
+                flexDirection: "column",
+                overflow: "hidden"
+              },
               children: [
-                tab === "chat" && /* @__PURE__ */ jsx8(
-                  MessageView,
+                /* @__PURE__ */ jsxs7(
+                  "div",
                   {
-                    conversation,
-                    requestJson: data.request_json,
-                    responseJson: data.response_json,
-                    errorJson: data.error_json,
-                    requestStatus: data.status
+                    ref: scrollRef,
+                    onScroll: updateScrollState,
+                    className: "lli-scroll",
+                    style: {
+                      ...PANE_SCROLL_BODY_STYLE,
+                      paddingTop: BASE_SCROLL_PADDING,
+                      paddingRight: BASE_SCROLL_PADDING,
+                      paddingLeft: BASE_SCROLL_PADDING,
+                      paddingBottom: tab === "chat" && scrollState.scrollable ? CHAT_FAB_CLEARANCE : BASE_SCROLL_PADDING
+                    },
+                    children: [
+                      tab === "chat" && /* @__PURE__ */ jsx8(
+                        MessageView,
+                        {
+                          conversation,
+                          requestJson: data.request_json,
+                          responseJson: data.response_json,
+                          errorJson: data.error_json,
+                          requestStatus: data.status
+                        }
+                      ),
+                      tab === "system" && /* @__PURE__ */ jsx8(
+                        SystemView,
+                        {
+                          systemPrompt: conversation.systemPrompt,
+                          truncated: conversation.systemTruncated,
+                          previewRecovered: conversation.previewRecovered
+                        }
+                      ),
+                      tab === "tools" && /* @__PURE__ */ jsx8(
+                        ToolsView,
+                        {
+                          tools: conversation.tools,
+                          toolCount: toolDisplayCount,
+                          truncated: conversation.toolsTruncated,
+                          previewRecovered: conversation.previewRecovered
+                        }
+                      ),
+                      tab === "usage" && /* @__PURE__ */ jsx8(UsageView, { detail: data }),
+                      tab === "raw" && /* @__PURE__ */ jsx8(
+                        JsonView,
+                        {
+                          requestJson: data.request_json,
+                          responseJson: data.response_json,
+                          usageJson: data.usage_json,
+                          errorJson: data.error_json
+                        }
+                      )
+                    ]
                   }
                 ),
-                tab === "system" && /* @__PURE__ */ jsx8(
-                  SystemView,
+                tab === "chat" && scrollState.scrollable && /* @__PURE__ */ jsxs7(
+                  "div",
                   {
-                    systemPrompt: conversation.systemPrompt,
-                    truncated: conversation.systemTruncated,
-                    previewRecovered: conversation.previewRecovered
-                  }
-                ),
-                tab === "tools" && /* @__PURE__ */ jsx8(
-                  ToolsView,
-                  {
-                    tools: conversation.tools,
-                    toolCount: toolDisplayCount,
-                    truncated: conversation.toolsTruncated,
-                    previewRecovered: conversation.previewRecovered
-                  }
-                ),
-                tab === "usage" && /* @__PURE__ */ jsx8(UsageView, { detail: data }),
-                tab === "raw" && /* @__PURE__ */ jsx8(
-                  JsonView,
-                  {
-                    requestJson: data.request_json,
-                    responseJson: data.response_json,
-                    usageJson: data.usage_json,
-                    errorJson: data.error_json
+                    style: {
+                      position: "absolute",
+                      right: 16,
+                      bottom: 16,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                      zIndex: 20
+                    },
+                    children: [
+                      /* @__PURE__ */ jsx8(
+                        "button",
+                        {
+                          type: "button",
+                          className: "lli-scroll-fab",
+                          "aria-label": "Scroll to top",
+                          title: "Scroll to top",
+                          disabled: scrollState.atTop,
+                          onClick: () => scrollToEdge("top"),
+                          children: /* @__PURE__ */ jsxs7(
+                            "svg",
+                            {
+                              width: "15",
+                              height: "15",
+                              viewBox: "0 0 24 24",
+                              fill: "none",
+                              stroke: "currentColor",
+                              strokeWidth: "2.2",
+                              strokeLinecap: "round",
+                              strokeLinejoin: "round",
+                              "aria-hidden": "true",
+                              children: [
+                                /* @__PURE__ */ jsx8("path", { d: "M12 19V5" }),
+                                /* @__PURE__ */ jsx8("path", { d: "m5 12 7-7 7 7" })
+                              ]
+                            }
+                          )
+                        }
+                      ),
+                      /* @__PURE__ */ jsx8(
+                        "button",
+                        {
+                          type: "button",
+                          className: "lli-scroll-fab lli-scroll-fab-down",
+                          "aria-label": "Scroll to bottom",
+                          title: "Scroll to bottom",
+                          disabled: scrollState.atBottom,
+                          onClick: () => scrollToEdge("bottom"),
+                          children: /* @__PURE__ */ jsxs7(
+                            "svg",
+                            {
+                              width: "15",
+                              height: "15",
+                              viewBox: "0 0 24 24",
+                              fill: "none",
+                              stroke: "currentColor",
+                              strokeWidth: "2.2",
+                              strokeLinecap: "round",
+                              strokeLinejoin: "round",
+                              "aria-hidden": "true",
+                              children: [
+                                /* @__PURE__ */ jsx8("path", { d: "M12 5v14" }),
+                                /* @__PURE__ */ jsx8("path", { d: "m19 12-7 7-7-7" })
+                              ]
+                            }
+                          )
+                        }
+                      )
+                    ]
                   }
                 )
               ]
@@ -2863,7 +2960,7 @@ function RequestDetail({ requestId, requestSeq, tab, onTabChange }) {
 import { useCallback as useCallback2, useEffect as useEffect2, useRef as useRef2, useState as useState5 } from "react";
 import {
   Badge as Badge7,
-  Button as Button5,
+  Button as Button4,
   EmptyState as EmptyState6,
   RowButton,
   Select,
@@ -2933,7 +3030,7 @@ function RequestList({
   if (collapsed) {
     return /* @__PURE__ */ jsxs8("div", { className: "lli-nosel", style: COLLAPSED_PANE_STYLE, children: [
       /* @__PURE__ */ jsx9(
-        Button5,
+        Button4,
         {
           variant: "ghost",
           size: "xs",
@@ -2987,7 +3084,7 @@ function RequestList({
           }
         ),
         /* @__PURE__ */ jsx9(
-          Button5,
+          Button4,
           {
             variant: "ghost",
             size: "xs",
@@ -3059,7 +3156,7 @@ function RequestList({
                   /* @__PURE__ */ jsx9(Badge7, { variant: "muted", size: "xs", children: badgeCountLabel })
                 ] }),
                 /* @__PURE__ */ jsx9("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: /* @__PURE__ */ jsx9(
-                  Button5,
+                  Button4,
                   {
                     variant: "ghost",
                     size: "xs",
@@ -3089,9 +3186,9 @@ function RequestList({
               }
             ),
             /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
-              /* @__PURE__ */ jsx9(Button5, { variant: "outline", size: "xs", onClick: onRefresh, children: "Refresh" }),
+              /* @__PURE__ */ jsx9(Button4, { variant: "outline", size: "xs", onClick: onRefresh, children: "Refresh" }),
               /* @__PURE__ */ jsx9(
-                Button5,
+                Button4,
                 {
                   variant: "ghost",
                   size: "xs",
@@ -3393,7 +3490,7 @@ function RequestList({
               },
               children: isLoadingMore ? "Loading older requests..." : loadMoreError ? /* @__PURE__ */ jsxs8("div", { style: { display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }, children: [
                 /* @__PURE__ */ jsx9("span", { style: { color: "#ef4444" }, children: "Failed to load more." }),
-                /* @__PURE__ */ jsx9(Button5, { variant: "outline", size: "xs", onClick: () => onLoadMore(true), children: "Retry" })
+                /* @__PURE__ */ jsx9(Button4, { variant: "outline", size: "xs", onClick: () => onLoadMore(true), children: "Retry" })
               ] }) : `Scroll to load more (${requests.length}/${totalCount})`
             }
           )
@@ -3497,7 +3594,7 @@ function RequestList({
 import { useMemo as useMemo4, useState as useState6 } from "react";
 import {
   Badge as Badge8,
-  Button as Button6,
+  Button as Button5,
   GlyphSpinner,
   RowButton as RowButton2,
   SearchField as SearchField2,
@@ -3531,7 +3628,7 @@ function SessionList({
   if (collapsed) {
     return /* @__PURE__ */ jsxs9("div", { className: "lli-nosel", style: COLLAPSED_PANE_STYLE, children: [
       /* @__PURE__ */ jsx10(
-        Button6,
+        Button5,
         {
           variant: "ghost",
           size: "xs",
@@ -3561,7 +3658,7 @@ function SessionList({
         }
       ),
       /* @__PURE__ */ jsx10(
-        Button6,
+        Button5,
         {
           variant: showDiagnostics ? "secondary" : "ghost",
           size: "xs",
@@ -3623,7 +3720,7 @@ function SessionList({
                     ] }),
                     /* @__PURE__ */ jsxs9("div", { className: "lli-nosel", style: { display: "flex", alignItems: "center", gap: 4 }, children: [
                       /* @__PURE__ */ jsx10(
-                        Button6,
+                        Button5,
                         {
                           variant: showDiagnostics ? "secondary" : "ghost",
                           size: "xs",
@@ -3633,7 +3730,7 @@ function SessionList({
                         }
                       ),
                       /* @__PURE__ */ jsx10(
-                        Button6,
+                        Button5,
                         {
                           variant: "ghost",
                           size: "xs",
