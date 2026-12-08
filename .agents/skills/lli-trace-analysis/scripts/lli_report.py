@@ -2,11 +2,13 @@
 """Summarize LLM Interceptor (lli) capture sessions.
 
 Usage:
-  python3 lli_report.py TRACES_DIR            summarize every session
-  python3 lli_report.py SESSION_DIR           per-exchange detail for one session
+  python3 lli_report.py TRACES_DIR_OR_DB     summarize every session (lli.db or legacy dirs)
+  python3 lli_report.py SESSION_DIR           per-exchange detail for one legacy session
+  python3 lli_report.py lli.db --session ID   per-exchange detail for one SQLite session
   python3 lli_report.py PATH --format json    machine-readable output
 
-Works on plain trace files only (standard library, no lli import needed).
+Works on SQLite traces (`lli.db`) and legacy plain JSON trace files
+(standard library only, no lli import needed).
 Supports Anthropic Messages, OpenAI Chat Completions, OpenAI Responses,
 and Google Gemini (AI Studio, Vertex AI, Cloud Code Assist) capture formats.
 """
@@ -16,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
@@ -284,28 +287,11 @@ def terminal_reason(body: Any, fmt: str) -> str | None:
     return None
 
 
-def parse_session(session_dir: Path) -> dict[str, Any]:
-    requests: dict[str, dict[str, Any]] = {}
-    responses: dict[str, dict[str, Any]] = {}
-    for entry in sorted(session_dir.iterdir()):
-        req_match = REQ_RE.match(entry.name)
-        resp_match = RESP_RE.match(entry.name)
-        if req_match:
-            data = load_json(entry)
-            if data is not None:
-                requests[req_match.group(1)] = data
-        elif resp_match:
-            data = load_json(entry)
-            if data is not None:
-                responses[resp_match.group(1)] = data
-
-    run_meta = None
-    meta_path = session_dir / "run_meta.json"
-    if meta_path.exists():
-        loaded = load_json(meta_path)
-        if isinstance(loaded, dict):
-            run_meta = loaded
-
+def _summarize_session_pairs(
+    session_name: str,
+    pairs: list[tuple[str, dict[str, Any], dict[str, Any] | None]],
+    run_meta: dict[str, Any] | None,
+) -> dict[str, Any]:
     exchanges = []
     totals = {
         "input": 0,
@@ -320,9 +306,7 @@ def parse_session(session_dir: Path) -> dict[str, Any]:
     failed = 0
     orphan = 0
 
-    for seq in sorted(requests):
-        req = requests[seq]
-        resp = responses.get(seq)
+    for seq, req, resp in pairs:
         url = str(req.get("url") or "")
         body = req.get("body") if isinstance(req.get("body"), dict) else {}
         fmt = detect_format(url, body)
@@ -367,7 +351,7 @@ def parse_session(session_dir: Path) -> dict[str, Any]:
         )
 
     return {
-        "session": session_dir.name,
+        "session": session_name,
         "kind": "run" if run_meta else "watch",
         "label": (run_meta or {}).get("label"),
         "command": (run_meta or {}).get("command"),
@@ -381,6 +365,103 @@ def parse_session(session_dir: Path) -> dict[str, Any]:
         "totals": totals,
         "exchanges": exchanges,
     }
+
+
+def parse_session(session_dir: Path) -> dict[str, Any]:
+    requests: dict[str, dict[str, Any]] = {}
+    responses: dict[str, dict[str, Any]] = {}
+    for entry in sorted(session_dir.iterdir()):
+        req_match = REQ_RE.match(entry.name)
+        resp_match = RESP_RE.match(entry.name)
+        if req_match:
+            data = load_json(entry)
+            if data is not None:
+                requests[req_match.group(1)] = data
+        elif resp_match:
+            data = load_json(entry)
+            if data is not None:
+                responses[resp_match.group(1)] = data
+
+    run_meta = None
+    meta_path = session_dir / "run_meta.json"
+    if meta_path.exists():
+        loaded = load_json(meta_path)
+        if isinstance(loaded, dict):
+            run_meta = loaded
+
+    pairs = [(seq, requests[seq], responses.get(seq)) for seq in sorted(requests)]
+    return _summarize_session_pairs(session_dir.name, pairs, run_meta)
+
+
+def parse_sqlite_db(db_path: Path, session_id: str | None = None) -> list[dict[str, Any]]:
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        query = (
+            "SELECT * FROM sessions "
+            "WHERE status != 'cancelled' "
+            "AND (status IN ('completed', 'closed', 'active') OR request_count > 0)"
+        )
+        params: list[Any] = []
+        if session_id is not None:
+            query += " AND id = ?"
+            params.append(session_id)
+        query += " ORDER BY started_at ASC, id ASC"
+        sess_rows = conn.execute(query, params).fetchall()
+
+        results: list[dict[str, Any]] = []
+        for srow in sess_rows:
+            sid = str(srow["id"])
+            ex_rows = conn.execute(
+                """
+                SELECT e.sequence_id, p.request_json, p.response_json
+                FROM exchanges e
+                LEFT JOIN exchange_payloads p ON p.exchange_id = e.id
+                WHERE e.session_id = ?
+                ORDER BY e.sequence_num ASC, e.created_at ASC
+                """,
+                (sid,),
+            ).fetchall()
+
+            pairs: list[tuple[str, dict[str, Any], dict[str, Any] | None]] = []
+            for ex in ex_rows:
+                req_raw = ex["request_json"]
+                if not req_raw:
+                    continue
+                try:
+                    req_obj = json.loads(req_raw)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(req_obj, dict):
+                    continue
+                resp_obj: dict[str, Any] | None = None
+                resp_raw = ex["response_json"]
+                if resp_raw:
+                    try:
+                        parsed_resp = json.loads(resp_raw)
+                        if isinstance(parsed_resp, dict):
+                            resp_obj = parsed_resp
+                    except json.JSONDecodeError:
+                        pass
+                pairs.append((str(ex["sequence_id"]), req_obj, resp_obj))
+
+            run_meta: dict[str, Any] | None = None
+            if srow["source"] == "run" or srow["command_json"] is not None:
+                try:
+                    cmd = json.loads(srow["command_json"]) if srow["command_json"] else []
+                except json.JSONDecodeError:
+                    cmd = []
+                run_meta = {
+                    "label": srow["label"],
+                    "command": cmd,
+                    "exit_code": srow["exit_code"],
+                    "duration_seconds": float(srow["duration_ms"] or 0) / 1000.0,
+                }
+
+            results.append(_summarize_session_pairs(sid, pairs, run_meta))
+        return results
+    finally:
+        conn.close()
 
 
 def find_session_dirs(root: Path) -> list[Path]:
@@ -488,7 +569,11 @@ def main() -> int:
         epilog=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("path", help="traces root directory or a single session directory")
+    parser.add_argument(
+        "path",
+        help="SQLite DB file (lli.db), traces root directory, or a legacy session directory",
+    )
+    parser.add_argument("--session", default=None, help="Filter to a single session ID (SQLite)")
     parser.add_argument("--format", choices=["md", "json"], default="md")
     parser.add_argument(
         "--exchanges",
@@ -497,23 +582,33 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    root = Path(args.path)
-    if not root.is_dir():
-        print(f"error: {root} is not a directory", file=sys.stderr)
+    target = Path(args.path)
+    if not target.exists():
+        print(f"error: {target} does not exist", file=sys.stderr)
         return 1
 
-    if any(REQ_RE.match(f.name) for f in root.iterdir()):
-        session_dirs = [root]
+    sessions: list[dict[str, Any]] = []
+    detailed = args.exchanges or (args.session is not None)
+
+    if target.is_file():
+        if target.suffix.lower() not in {".db", ".sqlite", ".sqlite3"}:
+            print(f"error: unsupported trace file: {target}", file=sys.stderr)
+            return 1
+        sessions = parse_sqlite_db(target, session_id=args.session)
+    elif any(REQ_RE.match(f.name) for f in target.iterdir()):
+        sessions = [parse_session(target)]
         detailed = True
     else:
-        session_dirs = find_session_dirs(root)
-        detailed = args.exchanges
+        db_candidate = target / "lli.db"
+        if db_candidate.is_file():
+            sessions = parse_sqlite_db(db_candidate, session_id=args.session)
+        if not sessions and args.session is None:
+            session_dirs = find_session_dirs(target)
+            sessions = [parse_session(d) for d in session_dirs]
 
-    if not session_dirs:
-        print(f"error: no LLI sessions found under {root}", file=sys.stderr)
+    if not sessions:
+        print(f"error: no LLI sessions found under {target}", file=sys.stderr)
         return 2
-
-    sessions = [parse_session(d) for d in session_dirs]
 
     if args.format == "json":
         print(json.dumps(sessions, indent=2))

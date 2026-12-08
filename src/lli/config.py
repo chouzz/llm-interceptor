@@ -76,11 +76,15 @@ class ProxyConfig(BaseModel):
 class StorageConfig(BaseModel):
     """Storage configuration."""
 
-    # Default output file
+    # SQLite database path (default: <trace_dir>/lli.db)
+    db_path: str | None = None
+    # Persist raw SSE chunks into raw_chunks table (disabled by default to save space)
+    save_raw_chunks: bool = False
+    # In manual watch mode (or fallback="ignore" in auto mode), persist unmatched/idle traffic
+    capture_idle: bool = False
+    # Legacy JSONL options (kept for backward compatibility with existing lli.toml files)
     output_file: str = "lli_trace.jsonl"
-    # Enable pretty JSON (for debugging, not recommended for production)
     pretty_json: bool = False
-    # Max file size before rotation (0 = no rotation)
     max_file_size_mb: int = 0
 
 
@@ -227,6 +231,9 @@ def _apply_env_overrides(config: dict[str, Any]) -> dict[str, Any]:
     env_mapping = {
         "LLI_PROXY_HOST": ("proxy", "host"),
         "LLI_PROXY_PORT": ("proxy", "port"),
+        "LLI_DB_PATH": ("storage", "db_path"),
+        "LLI_SAVE_RAW_CHUNKS": ("storage", "save_raw_chunks"),
+        "LLI_CAPTURE_IDLE": ("storage", "capture_idle"),
         "LLI_OUTPUT_FILE": ("storage", "output_file"),
         "LLI_LOG_LEVEL": ("logging", "level"),
         "LLI_UPSTREAM_CA_CERT": ("proxy", "upstream_ca_cert"),
@@ -263,6 +270,8 @@ def _set_nested(d: dict[str, Any], path: tuple[str, ...], value: Any) -> None:
     # Type conversion for certain fields
     if path[-1] == "port":
         value = int(value)
+    elif path[-1] in {"save_raw_chunks", "capture_idle"} and isinstance(value, str):
+        value = value.strip().lower() in {"1", "true", "yes", "on"}
 
     d[path[-1]] = value
 
