@@ -3,12 +3,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from lli.server import (
     StaticTracesProvider,
     _is_gemini_request,
     _is_openai_responses_request,
+    _validate_session_id,
     create_app,
 )
 from lli.watch import WatchManager
@@ -91,22 +94,26 @@ def test_api_sessions_include_duration_and_total_latency(tmp_path: Path) -> None
     watch_manager = WatchManager(output_dir=tmp_path)
     watch_manager.initialize()
     try:
-        session_dir = tmp_path / "session_20260101_120000"
-        session_dir.mkdir(parents=True, exist_ok=True)
-
-        _write_json(
-            session_dir / "001_request_test.json",
+        sid = "session_20260101_120000"
+        watch_manager.store.create_session(
+            sid,
+            source="watch",
+            capture_mode="manual",
+            status="completed",
+            started_at="2026-01-01T12:00:00Z",
+        )
+        watch_manager.store.record_request(
             {
                 "type": "request",
-                "request_id": "req-1",
+                "id": "req-1",
                 "timestamp": "2026-01-01T12:00:00Z",
                 "method": "POST",
                 "url": "https://example.test/v1/chat/completions",
                 "body": {},
             },
+            session_id=sid,
         )
-        _write_json(
-            session_dir / "001_response_test.json",
+        watch_manager.store.record_response(
             {
                 "type": "response",
                 "request_id": "req-1",
@@ -115,20 +122,21 @@ def test_api_sessions_include_duration_and_total_latency(tmp_path: Path) -> None
                 "latency_ms": 500,
                 "body": {},
             },
+            request_id="req-1",
+            session_id=sid,
         )
-        _write_json(
-            session_dir / "002_request_test.json",
+        watch_manager.store.record_request(
             {
                 "type": "request",
-                "request_id": "req-2",
+                "id": "req-2",
                 "timestamp": "2026-01-01T12:00:05Z",
                 "method": "POST",
                 "url": "https://example.test/v1/chat/completions",
                 "body": {},
             },
+            session_id=sid,
         )
-        _write_json(
-            session_dir / "002_response_test.json",
+        watch_manager.store.record_response(
             {
                 "type": "response",
                 "request_id": "req-2",
@@ -137,13 +145,8 @@ def test_api_sessions_include_duration_and_total_latency(tmp_path: Path) -> None
                 "latency_ms": 1000,
                 "body": {"error": "boom"},
             },
-        )
-        _write_json(
-            session_dir / "annotations.json",
-            {
-                "session_note": "ignored by request count",
-                "requests": {},
-            },
+            request_id="req-2",
+            session_id=sid,
         )
 
         app = create_app(watch_manager)
@@ -154,8 +157,9 @@ def test_api_sessions_include_duration_and_total_latency(tmp_path: Path) -> None
 
         payload = res.json()
         assert len(payload) == 1
-        assert payload[0]["id"] == "session_20260101_120000"
+        assert payload[0]["id"] == sid
         assert payload[0]["request_count"] == 2
+        assert payload[0]["failed_count"] == 1
         assert payload[0]["total_latency_ms"] == 1500
         assert payload[0]["duration_ms"] == 7000
         assert payload[0]["timestamp"].startswith("2026-01-01T12:00:00")
@@ -166,16 +170,15 @@ def test_api_sessions_include_duration_and_total_latency(tmp_path: Path) -> None
 def test_api_sessions_keep_stable_timestamp_for_suffixed_session_ids(
     tmp_path: Path,
 ) -> None:
+    legacy_dir = tmp_path / "legacy"
+    session_dir = legacy_dir / "session_20260101_120000_2"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    _write_json(session_dir / "annotations.json", {"session_note": "", "requests": {}})
+
     watch_manager = WatchManager(output_dir=tmp_path)
     watch_manager.initialize()
     try:
-        session_dir = tmp_path / "session_20260101_120000_2"
-        session_dir.mkdir(parents=True, exist_ok=True)
-        (session_dir / "annotations.json").write_text(
-            json.dumps({"session_note": "", "requests": {}}),
-            encoding="utf-8",
-        )
-
+        watch_manager.store.import_legacy_path(legacy_dir)
         app = create_app(watch_manager)
         client = TestClient(app)
 
@@ -199,26 +202,23 @@ def test_api_sessions_keep_stable_timestamp_for_suffixed_session_ids(
 def test_api_sessions_keep_stable_timestamp_when_directory_is_renamed(
     tmp_path: Path,
 ) -> None:
+    legacy_dir = tmp_path / "legacy"
+    session_dir = legacy_dir / "renamed-by-user"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    _write_json(
+        session_dir / "session_meta.json",
+        {
+            "session_id": "session_20260101_120000",
+            "started_at": "2026-01-01T12:00:00",
+            "ended_at": "2026-01-01T12:05:00",
+        },
+    )
+    _write_json(session_dir / "annotations.json", {"session_note": "note", "requests": {}})
+
     watch_manager = WatchManager(output_dir=tmp_path)
     watch_manager.initialize()
     try:
-        session_dir = tmp_path / "renamed-by-user"
-        session_dir.mkdir(parents=True, exist_ok=True)
-        (session_dir / "session_meta.json").write_text(
-            json.dumps(
-                {
-                    "session_id": "session_20260101_120000",
-                    "started_at": "2026-01-01T12:00:00",
-                    "ended_at": "2026-01-01T12:05:00",
-                }
-            ),
-            encoding="utf-8",
-        )
-        (session_dir / "annotations.json").write_text(
-            json.dumps({"session_note": "note", "requests": {}}),
-            encoding="utf-8",
-        )
-
+        watch_manager.store.import_legacy_path(legacy_dir)
         app = create_app(watch_manager)
         client = TestClient(app)
 
@@ -240,34 +240,36 @@ def test_api_sessions_keep_stable_timestamp_when_directory_is_renamed(
 
 
 def test_api_sessions_detect_renamed_legacy_session_without_metadata(tmp_path: Path) -> None:
+    legacy_dir = tmp_path / "legacy"
+    session_dir = legacy_dir / "custom-folder-name"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    _write_json(
+        session_dir / "001_request_2026-01-01_12-00-00.json",
+        {
+            "type": "request",
+            "request_id": "req-1",
+            "timestamp": "2026-01-01T12:00:00Z",
+            "method": "POST",
+            "url": "https://example.test/v1/chat/completions",
+            "body": {},
+        },
+    )
+    _write_json(
+        session_dir / "001_response_2026-01-01_12-00-01.json",
+        {
+            "type": "response",
+            "request_id": "req-1",
+            "timestamp": "2026-01-01T12:00:01Z",
+            "status_code": 200,
+            "latency_ms": 321,
+            "body": {},
+        },
+    )
+
     watch_manager = WatchManager(output_dir=tmp_path)
     watch_manager.initialize()
     try:
-        session_dir = tmp_path / "custom-folder-name"
-        session_dir.mkdir(parents=True, exist_ok=True)
-        _write_json(
-            session_dir / "001_request_2026-01-01_12-00-00.json",
-            {
-                "type": "request",
-                "request_id": "req-1",
-                "timestamp": "2026-01-01T12:00:00Z",
-                "method": "POST",
-                "url": "https://example.test/v1/chat/completions",
-                "body": {},
-            },
-        )
-        _write_json(
-            session_dir / "001_response_2026-01-01_12-00-01.json",
-            {
-                "type": "response",
-                "request_id": "req-1",
-                "timestamp": "2026-01-01T12:00:01Z",
-                "status_code": 200,
-                "latency_ms": 321,
-                "body": {},
-            },
-        )
-
+        watch_manager.store.import_legacy_path(legacy_dir)
         app = create_app(watch_manager)
         client = TestClient(app)
 
@@ -289,14 +291,18 @@ def test_api_sessions_support_openai_responses_payloads(tmp_path: Path) -> None:
     watch_manager = WatchManager(output_dir=tmp_path)
     watch_manager.initialize()
     try:
-        session_dir = tmp_path / "session_20260101_120000"
-        session_dir.mkdir(parents=True, exist_ok=True)
-
-        _write_json(
-            session_dir / "001_request_test.json",
+        sid = "session_20260101_120000"
+        watch_manager.store.create_session(
+            sid,
+            source="watch",
+            capture_mode="manual",
+            status="completed",
+            started_at="2026-01-01T12:00:00Z",
+        )
+        watch_manager.store.record_request(
             {
                 "type": "request",
-                "request_id": "req-1",
+                "id": "req-1",
                 "timestamp": "2026-01-01T12:00:00Z",
                 "method": "POST",
                 "url": "https://api.openai.com/v1/responses",
@@ -317,9 +323,9 @@ def test_api_sessions_support_openai_responses_payloads(tmp_path: Path) -> None:
                     "stream": True,
                 },
             },
+            session_id=sid,
         )
-        _write_json(
-            session_dir / "001_response_test.json",
+        watch_manager.store.record_response(
             {
                 "type": "response",
                 "request_id": "req-1",
@@ -357,12 +363,14 @@ def test_api_sessions_support_openai_responses_payloads(tmp_path: Path) -> None:
                     },
                 },
             },
+            request_id="req-1",
+            session_id=sid,
         )
 
         app = create_app(watch_manager)
         client = TestClient(app)
 
-        res = client.get("/api/sessions/session_20260101_120000")
+        res = client.get(f"/api/sessions/{sid}")
         assert res.status_code == 200
 
         payload = res.json()
@@ -373,11 +381,8 @@ def test_api_sessions_support_openai_responses_payloads(tmp_path: Path) -> None:
         assert exchange["status_code"] == 200
         assert exchange["latency_ms"] == 750
         assert exchange["has_response"] is True
-        # System prompt key is hashed from the instructions field
         assert exchange["system_prompt_key"]
-        # Tool names are collected from both request tools and response function calls
         assert exchange["tool_names"] == ["get_weather"]
-        # Usage is normalized from the Responses API usage payload
         assert exchange["usage"] == {
             "input_tokens": 20,
             "output_tokens": 10,
@@ -389,400 +394,482 @@ def test_api_sessions_support_openai_responses_payloads(tmp_path: Path) -> None:
 
 def test_static_traces_provider_serves_sessions(tmp_path: Path) -> None:
     """The standalone provider (lli serve) lists sessions without a WatchManager."""
-    session_dir = tmp_path / "session_20260101_120000_123456"
-    session_dir.mkdir(parents=True, exist_ok=True)
-    _write_json(
-        session_dir / "001_request_test.json",
-        {
-            "type": "request",
-            "request_id": "req-1",
-            "timestamp": "2026-01-01T12:00:00Z",
-            "method": "POST",
-            "url": "https://api.anthropic.com/v1/messages",
-            "body": {"model": "claude-sonnet-4-5", "messages": []},
-        },
-    )
-    _write_json(
-        session_dir / "001_response_test.json",
-        {
-            "type": "response",
-            "request_id": "req-1",
-            "timestamp": "2026-01-01T12:00:01Z",
-            "status_code": 200,
-            "latency_ms": 100,
-            "body": {"content": [{"type": "text", "text": "hi"}]},
-        },
-    )
-    # run_meta.json must be ignored by the session file parser
-    _write_json(
-        session_dir / "run_meta.json",
-        {"command": ["claude", "-p", "hello"], "exit_code": 0},
-    )
-
     provider = StaticTracesProvider(output_dir=tmp_path)
-    app = create_app(provider)
-    client = TestClient(app)
+    try:
+        sid = "session_20260101_120000_123456"
+        provider.store.create_session(
+            sid,
+            source="run",
+            capture_mode="run",
+            status="completed",
+            started_at="2026-01-01T12:00:00Z",
+        )
+        provider.store.record_request(
+            {
+                "type": "request",
+                "id": "req-1",
+                "timestamp": "2026-01-01T12:00:00Z",
+                "method": "POST",
+                "url": "https://api.anthropic.com/v1/messages",
+                "body": {"model": "claude-sonnet-4-5", "messages": []},
+            },
+            session_id=sid,
+        )
+        provider.store.record_response(
+            {
+                "type": "response",
+                "request_id": "req-1",
+                "timestamp": "2026-01-01T12:00:01Z",
+                "status_code": 200,
+                "latency_ms": 100,
+                "body": {"content": [{"type": "text", "text": "hi"}]},
+            },
+            request_id="req-1",
+            session_id=sid,
+        )
 
-    res = client.get("/api/sessions")
-    assert res.status_code == 200
-    payload = res.json()
-    assert len(payload) == 1
-    assert payload[0]["id"] == "session_20260101_120000_123456"
-    assert payload[0]["request_count"] == 1
+        app = create_app(provider)
+        client = TestClient(app)
 
-    # Status: sessions exist, but no active recording (no capture process)
-    status = client.get("/api/status").json()
-    assert status["has_sessions"] is True
-    assert status["active"] is False
+        res = client.get("/api/sessions")
+        assert res.status_code == 200
+        payload = res.json()
+        assert len(payload) == 1
+        assert payload[0]["id"] == sid
+        assert payload[0]["request_count"] == 1
 
-    # Exchange details still resolve
-    detail = client.get("/api/sessions/session_20260101_120000_123456/exchanges/001")
-    assert detail.status_code == 200
-    assert detail.json()["pair"]["request"]["body"]["model"] == "claude-sonnet-4-5"
+        status = client.get("/api/status").json()
+        assert status["has_sessions"] is True
+        assert status["active"] is False
+
+        detail = client.get(f"/api/sessions/{sid}/exchanges/001")
+        assert detail.status_code == 200
+        assert detail.json()["pair"]["request"]["body"]["model"] == "claude-sonnet-4-5"
+    finally:
+        provider.close()
 
 
 def test_api_sessions_support_gemini_ai_studio_payloads(tmp_path: Path) -> None:
     """AI Studio Gemini exchanges expose URL model, system key, tools, and usage+thoughts."""
-    session_dir = tmp_path / "session_20260101_120000_000001"
-    session_dir.mkdir(parents=True, exist_ok=True)
-
-    _write_json(
-        session_dir / "001_request_test.json",
-        {
-            "type": "request",
-            "id": "req-gem-1",
-            "timestamp": "2026-01-01T12:00:00Z",
-            "method": "POST",
-            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse&key=***MASKED***",
-            "body": {
-                "systemInstruction": {"parts": [{"text": "You are a helpful coding assistant."}]},
-                "contents": [{"role": "user", "parts": [{"text": "Read foo.py"}]}],
-                "tools": [
-                    {
-                        "functionDeclarations": [
-                            {
-                                "name": "read_file",
-                                "description": "Read a file",
-                                "parameters": {"type": "object"},
-                            }
-                        ]
-                    }
-                ],
-            },
-        },
-    )
-    _write_json(
-        session_dir / "001_response_test.json",
-        {
-            "type": "response",
-            "request_id": "req-gem-1",
-            "timestamp": "2026-01-01T12:00:02Z",
-            "status_code": 200,
-            "latency_ms": 800,
-            "body": {
-                "candidates": [
-                    {
-                        "index": 0,
-                        "content": {
-                            "role": "model",
-                            "parts": [
-                                {"thought": True, "text": "Checking foo.py"},
-                                {"functionCall": {"name": "read_file", "args": {"path": "foo.py"}}},
-                                {"functionCall": {"name": "grep", "args": {"q": "main"}}},
-                            ],
-                        },
-                        "finishReason": "STOP",
-                    }
-                ],
-                "usageMetadata": {
-                    "promptTokenCount": 100,
-                    "candidatesTokenCount": 40,
-                    "thoughtsTokenCount": 60,
-                    "cachedContentTokenCount": 25,
-                    "totalTokenCount": 200,
+    provider = StaticTracesProvider(output_dir=tmp_path)
+    try:
+        sid = "session_20260101_120000_000001"
+        provider.store.create_session(sid, status="completed", started_at="2026-01-01T12:00:00Z")
+        provider.store.record_request(
+            {
+                "type": "request",
+                "id": "req-gem-1",
+                "timestamp": "2026-01-01T12:00:00Z",
+                "method": "POST",
+                "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse&key=***MASKED***",
+                "body": {
+                    "systemInstruction": {
+                        "parts": [{"text": "You are a helpful coding assistant."}]
+                    },
+                    "contents": [{"role": "user", "parts": [{"text": "Read foo.py"}]}],
+                    "tools": [
+                        {
+                            "functionDeclarations": [
+                                {
+                                    "name": "read_file",
+                                    "description": "Read a file",
+                                    "parameters": {"type": "object"},
+                                }
+                            ]
+                        }
+                    ],
                 },
-                "modelVersion": "gemini-2.5-pro",
             },
-        },
-    )
+            session_id=sid,
+        )
+        provider.store.record_response(
+            {
+                "type": "response",
+                "request_id": "req-gem-1",
+                "timestamp": "2026-01-01T12:00:02Z",
+                "status_code": 200,
+                "latency_ms": 800,
+                "body": {
+                    "candidates": [
+                        {
+                            "index": 0,
+                            "content": {
+                                "role": "model",
+                                "parts": [
+                                    {"thought": True, "text": "Checking foo.py"},
+                                    {
+                                        "functionCall": {
+                                            "name": "read_file",
+                                            "args": {"path": "foo.py"},
+                                        }
+                                    },
+                                    {"functionCall": {"name": "grep", "args": {"q": "main"}}},
+                                ],
+                            },
+                            "finishReason": "STOP",
+                        }
+                    ],
+                    "usageMetadata": {
+                        "promptTokenCount": 100,
+                        "candidatesTokenCount": 40,
+                        "thoughtsTokenCount": 60,
+                        "cachedContentTokenCount": 25,
+                        "totalTokenCount": 200,
+                    },
+                    "modelVersion": "gemini-2.5-pro",
+                },
+            },
+            request_id="req-gem-1",
+            session_id=sid,
+        )
 
-    app = create_app(StaticTracesProvider(output_dir=tmp_path))
-    client = TestClient(app)
+        app = create_app(provider)
+        client = TestClient(app)
 
-    overview = client.get("/api/sessions/session_20260101_120000_000001")
-    assert overview.status_code == 200
-    exchange = overview.json()["exchanges"][0]
-    assert exchange["model"] == "gemini-2.5-pro"
-    assert exchange["system_prompt_key"]
-    assert exchange["tool_names"] == ["read_file", "grep"]
-    assert exchange["usage"] == {
-        "input_tokens": 100,
-        "output_tokens": 100,
-        "total_tokens": 200,
-    }
+        overview = client.get(f"/api/sessions/{sid}")
+        assert overview.status_code == 200
+        exchange = overview.json()["exchanges"][0]
+        assert exchange["model"] == "gemini-2.5-pro"
+        assert exchange["system_prompt_key"]
+        assert exchange["tool_names"] == ["read_file", "grep"]
+        assert exchange["usage"] == {
+            "input_tokens": 100,
+            "output_tokens": 100,
+            "total_tokens": 200,
+        }
+    finally:
+        provider.close()
 
 
 def test_api_sessions_support_vertex_cloudcode_and_openai_compat(tmp_path: Path) -> None:
     """Vertex AI, Cloud Code Assist envelopes, modelVersion fallback, and OpenAI compat."""
-    session_dir = tmp_path / "session_20260101_120000_000002"
-    session_dir.mkdir(parents=True, exist_ok=True)
+    provider = StaticTracesProvider(output_dir=tmp_path)
+    try:
+        sid = "session_20260101_120000_000002"
+        provider.store.create_session(sid, status="completed", started_at="2026-01-01T12:00:00Z")
 
-    # 001: Vertex AI URL model extraction
-    _write_json(
-        session_dir / "001_request_test.json",
-        {
-            "type": "request",
-            "id": "req-vtx",
-            "timestamp": "2026-01-01T12:00:00Z",
-            "method": "POST",
-            "url": "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent",
-            "body": {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]},
-        },
-    )
-    _write_json(
-        session_dir / "001_response_test.json",
-        {
-            "type": "response",
-            "request_id": "req-vtx",
-            "timestamp": "2026-01-01T12:00:01Z",
-            "status_code": 200,
-            "latency_ms": 200,
-            "body": {
-                "candidates": [{"content": {"parts": [{"text": "hello"}]}}],
-                "usageMetadata": {
-                    "promptTokenCount": 5,
-                    "candidatesTokenCount": 2,
-                    "totalTokenCount": 7,
-                },
+        # 001: Vertex AI URL model extraction
+        provider.store.record_request(
+            {
+                "type": "request",
+                "id": "req-vtx",
+                "timestamp": "2026-01-01T12:00:00Z",
+                "method": "POST",
+                "url": "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent",
+                "body": {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]},
             },
-        },
-    )
-
-    # 002: Cloud Code Assist envelope with models/ prefix and nested request/response
-    _write_json(
-        session_dir / "002_request_test.json",
-        {
-            "type": "request",
-            "id": "req-cca",
-            "timestamp": "2026-01-01T12:00:02Z",
-            "method": "POST",
-            "url": "https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse",
-            "body": {
-                "model": "models/gemini-2.5-pro",
-                "project": "my-project",
-                "request": {
-                    "systemInstruction": {"parts": [{"text": "Code Assist prompt"}]},
-                    "contents": [{"role": "user", "parts": [{"text": "run"}]}],
-                    "tools": [{"functionDeclarations": [{"name": "shell"}]}],
-                },
-            },
-        },
-    )
-    _write_json(
-        session_dir / "002_response_test.json",
-        {
-            "type": "response",
-            "request_id": "req-cca",
-            "timestamp": "2026-01-01T12:00:03Z",
-            "status_code": 200,
-            "latency_ms": 300,
-            "body": {
-                "response": {
-                    "candidates": [{"content": {"parts": [{"text": "ok"}]}}],
+            session_id=sid,
+        )
+        provider.store.record_response(
+            {
+                "type": "response",
+                "request_id": "req-vtx",
+                "timestamp": "2026-01-01T12:00:01Z",
+                "status_code": 200,
+                "latency_ms": 200,
+                "body": {
+                    "candidates": [{"content": {"parts": [{"text": "hello"}]}}],
                     "usageMetadata": {
-                        "promptTokenCount": 10,
-                        "candidatesTokenCount": 4,
-                        "totalTokenCount": 14,
+                        "promptTokenCount": 5,
+                        "candidatesTokenCount": 2,
+                        "totalTokenCount": 7,
                     },
                 },
-                "traceId": "trace-123",
             },
-        },
-    )
+            request_id="req-vtx",
+            session_id=sid,
+        )
 
-    # 003: Fallback to response modelVersion when request has no model and no /models/ URL
-    _write_json(
-        session_dir / "003_request_test.json",
-        {
-            "type": "request",
-            "id": "req-fb",
-            "timestamp": "2026-01-01T12:00:04Z",
-            "method": "POST",
-            "url": "https://cloudcode-pa.googleapis.com/v1internal:generateContent",
-            "body": {"request": {"contents": [{"role": "user", "parts": [{"text": "ping"}]}]}},
-        },
-    )
-    _write_json(
-        session_dir / "003_response_test.json",
-        {
-            "type": "response",
-            "request_id": "req-fb",
-            "timestamp": "2026-01-01T12:00:05Z",
-            "status_code": 200,
-            "latency_ms": 100,
-            "body": {
-                "response": {
-                    "modelVersion": "gemini-2.5-flash-001",
-                    "candidates": [{"content": {"parts": [{"text": "pong"}]}}],
-                }
+        # 002: Cloud Code Assist envelope with models/ prefix and nested request/response
+        provider.store.record_request(
+            {
+                "type": "request",
+                "id": "req-cca",
+                "timestamp": "2026-01-01T12:00:02Z",
+                "method": "POST",
+                "url": "https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse",
+                "body": {
+                    "model": "models/gemini-2.5-pro",
+                    "project": "my-project",
+                    "request": {
+                        "systemInstruction": {"parts": [{"text": "Code Assist prompt"}]},
+                        "contents": [{"role": "user", "parts": [{"text": "run"}]}],
+                        "tools": [{"functionDeclarations": [{"name": "shell"}]}],
+                    },
+                },
             },
-        },
-    )
-
-    # 004: OpenAI-compat endpoint on generativelanguage.googleapis.com
-    _write_json(
-        session_dir / "004_request_test.json",
-        {
-            "type": "request",
-            "id": "req-oai-compat",
-            "timestamp": "2026-01-01T12:00:06Z",
-            "method": "POST",
-            "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-            "body": {
-                "model": "gemini-2.5-flash",
-                "messages": [
-                    {"role": "system", "content": "Be brief"},
-                    {"role": "user", "content": "Hi"},
-                ],
+            session_id=sid,
+        )
+        provider.store.record_response(
+            {
+                "type": "response",
+                "request_id": "req-cca",
+                "timestamp": "2026-01-01T12:00:03Z",
+                "status_code": 200,
+                "latency_ms": 300,
+                "body": {
+                    "response": {
+                        "candidates": [{"content": {"parts": [{"text": "ok"}]}}],
+                        "usageMetadata": {
+                            "promptTokenCount": 10,
+                            "candidatesTokenCount": 4,
+                            "totalTokenCount": 14,
+                        },
+                    },
+                    "traceId": "trace-123",
+                },
             },
-        },
-    )
-    _write_json(
-        session_dir / "004_response_test.json",
-        {
-            "type": "response",
-            "request_id": "req-oai-compat",
-            "timestamp": "2026-01-01T12:00:07Z",
-            "status_code": 200,
-            "latency_ms": 120,
-            "body": {
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hi!"}}],
-                "usage": {"prompt_tokens": 8, "completion_tokens": 2, "total_tokens": 10},
+            request_id="req-cca",
+            session_id=sid,
+        )
+
+        # 003: Fallback to response modelVersion when request has no model and no /models/ URL
+        provider.store.record_request(
+            {
+                "type": "request",
+                "id": "req-fb",
+                "timestamp": "2026-01-01T12:00:04Z",
+                "method": "POST",
+                "url": "https://cloudcode-pa.googleapis.com/v1internal:generateContent",
+                "body": {"request": {"contents": [{"role": "user", "parts": [{"text": "ping"}]}]}},
             },
-        },
-    )
+            session_id=sid,
+        )
+        provider.store.record_response(
+            {
+                "type": "response",
+                "request_id": "req-fb",
+                "timestamp": "2026-01-01T12:00:05Z",
+                "status_code": 200,
+                "latency_ms": 100,
+                "body": {
+                    "response": {
+                        "modelVersion": "gemini-2.5-flash-001",
+                        "candidates": [{"content": {"parts": [{"text": "pong"}]}}],
+                    }
+                },
+            },
+            request_id="req-fb",
+            session_id=sid,
+        )
 
-    app = create_app(StaticTracesProvider(output_dir=tmp_path))
-    client = TestClient(app)
-    res = client.get("/api/sessions/session_20260101_120000_000002")
-    assert res.status_code == 200
-    exchanges = res.json()["exchanges"]
+        # 004: OpenAI-compat endpoint on generativelanguage.googleapis.com
+        provider.store.record_request(
+            {
+                "type": "request",
+                "id": "req-oai-compat",
+                "timestamp": "2026-01-01T12:00:06Z",
+                "method": "POST",
+                "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                "body": {
+                    "model": "gemini-2.5-flash",
+                    "messages": [
+                        {"role": "system", "content": "Be brief"},
+                        {"role": "user", "content": "Hi"},
+                    ],
+                },
+            },
+            session_id=sid,
+        )
+        provider.store.record_response(
+            {
+                "type": "response",
+                "request_id": "req-oai-compat",
+                "timestamp": "2026-01-01T12:00:07Z",
+                "status_code": 200,
+                "latency_ms": 120,
+                "body": {
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hi!"}}],
+                    "usage": {"prompt_tokens": 8, "completion_tokens": 2, "total_tokens": 10},
+                },
+            },
+            request_id="req-oai-compat",
+            session_id=sid,
+        )
 
-    assert exchanges[0]["model"] == "gemini-2.5-flash"
-    assert exchanges[0]["usage"]["total_tokens"] == 7
+        app = create_app(provider)
+        client = TestClient(app)
+        res = client.get(f"/api/sessions/{sid}")
+        assert res.status_code == 200
+        exchanges = res.json()["exchanges"]
 
-    assert exchanges[1]["model"] == "gemini-2.5-pro"
-    assert exchanges[1]["system_prompt_key"]
-    assert exchanges[1]["tool_names"] == ["shell"]
-    assert exchanges[1]["usage"] == {"input_tokens": 10, "output_tokens": 4, "total_tokens": 14}
+        assert exchanges[0]["model"] == "gemini-2.5-flash"
+        assert exchanges[0]["usage"]["total_tokens"] == 7
 
-    assert exchanges[2]["model"] == "gemini-2.5-flash-001"
+        assert exchanges[1]["model"] == "gemini-2.5-pro"
+        assert exchanges[1]["system_prompt_key"]
+        assert exchanges[1]["tool_names"] == ["shell"]
+        assert exchanges[1]["usage"] == {"input_tokens": 10, "output_tokens": 4, "total_tokens": 14}
 
-    assert exchanges[3]["model"] == "gemini-2.5-flash"
-    assert exchanges[3]["system_prompt_key"]
-    assert exchanges[3]["usage"] == {"input_tokens": 8, "output_tokens": 2, "total_tokens": 10}
+        assert exchanges[2]["model"] == "gemini-2.5-flash-001"
+
+        assert exchanges[3]["model"] == "gemini-2.5-flash"
+        assert exchanges[3]["system_prompt_key"]
+        assert exchanges[3]["usage"] == {"input_tokens": 8, "output_tokens": 2, "total_tokens": 10}
+    finally:
+        provider.close()
 
 
-def test_validate_session_id_supports_auto_slug_and_blocks_traversal() -> None:
-    import pytest
-    from fastapi import HTTPException
-
-    from lli.server import _validate_session_id
-
+def test_validate_session_id_supports_auto_slug_uuid_and_blocks_traversal() -> None:
     _validate_session_id("session_20261208_120000")
     _validate_session_id("session_20261208_120000_000001")
     _validate_session_id("session_20261208_120000_claude-code_a1b2c3d4")
+    _validate_session_id("126a9410-d031-4d97-bb40-d3cccef40ceb")
+    _validate_session_id("renamed-by-user")
 
-    for bad_id in ("../etc", "session_20261208_120000_bad/id", "bad_id", "session_20261208"):
+    for bad_id in ("", "   ", "../etc", "session_20261208_bad/id", "bad\\id", "bad\x00id"):
         with pytest.raises(HTTPException) as exc_info:
             _validate_session_id(bad_id)
         assert exc_info.value.status_code == 400
 
 
-def test_api_sessions_exposes_auto_metadata_and_invalidates_cache(tmp_path: Path) -> None:
-    session_id = "session_20261208_120000_claude-code_a1b2c3d4"
-    session_dir = tmp_path / session_id
-    session_dir.mkdir(parents=True, exist_ok=True)
+def test_api_sessions_exposes_auto_metadata_and_live_updates(tmp_path: Path) -> None:
+    provider = StaticTracesProvider(output_dir=tmp_path)
+    try:
+        session_id = "session_20261208_120000_claude-code_a1b2c3d4"
+        provider.store.upsert_auto_session(
+            session_id,
+            canonical_key="claude-code:126a9410-d031-4d97-bb40-d3cccef40ceb",
+            external_session_id="126a9410-d031-4d97-bb40-d3cccef40ceb",
+            agent="claude-code",
+            rule="claude-code",
+            match_source="header:X-Claude-Code-Session-Id",
+            status="active",
+            started_at="2026-12-08T12:00:00+00:00",
+            last_activity_at="2026-12-08T12:00:00+00:00",
+        )
+        provider.store.record_request(
+            {
+                "type": "request",
+                "id": "req-1",
+                "timestamp": "2026-12-08T12:00:00Z",
+                "method": "POST",
+                "url": "https://api.anthropic.com/v1/messages",
+                "body": {"model": "claude-sonnet-4-5", "messages": []},
+            },
+            session_id=session_id,
+        )
 
-    _write_json(
-        session_dir / "session_meta.json",
-        {
-            "session_id": session_id,
-            "external_session_id": "126a9410-d031-4d97-bb40-d3cccef40ceb",
-            "agent": "claude-code",
-            "capture_mode": "auto",
-            "status": "active",
-            "started_at": "2026-12-08T12:00:00+00:00",
-        },
-    )
-    _write_json(
-        session_dir / "001_request_2026-12-08_12-00-00.json",
-        {
-            "type": "request",
-            "id": "req-1",
-            "timestamp": "2026-12-08T12:00:00Z",
-            "method": "POST",
-            "url": "https://api.anthropic.com/v1/messages",
-            "body": {"model": "claude-sonnet-4-5", "messages": []},
-        },
-    )
+        app = create_app(provider)
+        client = TestClient(app)
 
-    app = create_app(StaticTracesProvider(output_dir=tmp_path))
-    client = TestClient(app)
+        res1 = client.get("/api/sessions")
+        assert res1.status_code == 200
+        sessions = res1.json()
+        assert len(sessions) == 1
+        assert sessions[0]["id"] == session_id
+        assert sessions[0]["agent"] == "claude-code"
+        assert sessions[0]["external_session_id"] == "126a9410-d031-4d97-bb40-d3cccef40ceb"
+        assert sessions[0]["status"] == "active"
+        assert sessions[0]["capture_mode"] == "auto"
+        assert sessions[0]["request_count"] == 1
 
-    res1 = client.get("/api/sessions")
-    assert res1.status_code == 200
-    sessions = res1.json()
-    assert len(sessions) == 1
-    assert sessions[0]["id"] == session_id
-    assert sessions[0]["agent"] == "claude-code"
-    assert sessions[0]["external_session_id"] == "126a9410-d031-4d97-bb40-d3cccef40ceb"
-    assert sessions[0]["status"] == "active"
-    assert sessions[0]["capture_mode"] == "auto"
-    assert sessions[0]["request_count"] == 1
+        # Add response + second request + update status -> immediately visible in API
+        provider.store.record_response(
+            {
+                "type": "response",
+                "request_id": "req-1",
+                "timestamp": "2026-12-08T12:00:01Z",
+                "status_code": 200,
+                "latency_ms": 150,
+                "body": {"content": [{"type": "text", "text": "done"}]},
+            },
+            request_id="req-1",
+            session_id=session_id,
+        )
+        provider.store.record_request(
+            {
+                "type": "request",
+                "id": "req-2",
+                "timestamp": "2026-12-08T12:00:02Z",
+                "method": "POST",
+                "url": "https://api.anthropic.com/v1/messages",
+                "body": {"model": "claude-sonnet-4-5", "messages": []},
+            },
+            session_id=session_id,
+        )
+        provider.store.update_session_lifecycle(
+            session_id,
+            status="closed",
+            ended_at="2026-12-08T12:00:03+00:00",
+        )
 
-    # Add response + second request + update meta status -> cache must invalidate
-    _write_json(
-        session_dir / "001_response_2026-12-08_12-00-01.json",
-        {
-            "type": "response",
-            "request_id": "req-1",
-            "timestamp": "2026-12-08T12:00:01Z",
-            "status_code": 200,
-            "latency_ms": 150,
-            "body": {"content": [{"type": "text", "text": "done"}]},
-        },
-    )
-    _write_json(
-        session_dir / "002_request_2026-12-08_12-00-02.json",
-        {
-            "type": "request",
-            "id": "req-2",
-            "timestamp": "2026-12-08T12:00:02Z",
-            "method": "POST",
-            "url": "https://api.anthropic.com/v1/messages",
-            "body": {"model": "claude-sonnet-4-5", "messages": []},
-        },
-    )
-    _write_json(
-        session_dir / "session_meta.json",
-        {
-            "session_id": session_id,
-            "external_session_id": "126a9410-d031-4d97-bb40-d3cccef40ceb",
-            "agent": "claude-code",
-            "capture_mode": "auto",
-            "status": "closed",
-            "started_at": "2026-12-08T12:00:00+00:00",
-        },
-    )
+        res2 = client.get("/api/sessions")
+        assert res2.status_code == 200
+        updated = res2.json()[0]
+        assert updated["request_count"] == 2
+        assert updated["status"] == "closed"
 
-    res2 = client.get("/api/sessions")
-    assert res2.status_code == 200
-    updated = res2.json()[0]
-    assert updated["request_count"] == 2
-    assert updated["status"] == "closed"
+        detail_res = client.get(f"/api/sessions/{session_id}")
+        assert detail_res.status_code == 200
+        assert len(detail_res.json()["exchanges"]) == 2
+        assert detail_res.json()["exchanges"][0]["has_response"] is True
+    finally:
+        provider.close()
 
-    detail_res = client.get(f"/api/sessions/{session_id}")
-    assert detail_res.status_code == 200
-    assert len(detail_res.json()["exchanges"]) == 2
-    assert detail_res.json()["exchanges"][0]["has_response"] is True
+
+def test_api_uuid_session_active_annotations_and_delete(tmp_path: Path) -> None:
+    watch_manager = WatchManager(output_dir=tmp_path)
+    watch_manager.initialize()
+    try:
+        # 1. Active recording session appears in /api/active with its captured pairs
+        active_sess = watch_manager.start_recording()
+        watch_manager.record_request(
+            {
+                "type": "request",
+                "id": "active-req-1",
+                "timestamp": "2026-12-08T12:00:00Z",
+                "method": "POST",
+                "url": "https://api.anthropic.com/v1/messages",
+                "body": {"model": "claude-sonnet-4-5", "messages": []},
+            },
+            session_id=active_sess.session_id,
+        )
+
+        # 2. Raw UUID session in the same DB
+        uuid_sid = "126a9410-d031-4d97-bb40-d3cccef40ceb"
+        watch_manager.store.create_session(
+            uuid_sid,
+            status="completed",
+            started_at="2026-12-08T12:01:00Z",
+        )
+        watch_manager.store.record_request(
+            {
+                "type": "request",
+                "id": "uuid-req-1",
+                "timestamp": "2026-12-08T12:01:00Z",
+                "method": "POST",
+                "url": "https://api.openai.com/v1/chat/completions",
+                "body": {"model": "gpt-4o", "messages": []},
+            },
+            session_id=uuid_sid,
+        )
+
+        app = create_app(watch_manager)
+        client = TestClient(app)
+
+        active_res = client.get("/api/active")
+        assert active_res.status_code == 200
+        active_data = active_res.json()
+        assert active_data["active"] is True
+        assert active_data["session_id"] == active_sess.session_id
+        assert len(active_data["pairs"]) == 1
+        assert active_data["pairs"][0]["sequence_id"] == "001"
+
+        # Annotations PUT & GET on UUID session
+        put_res = client.put(
+            f"/api/sessions/{uuid_sid}/annotations",
+            json={"session_note": "uuid note", "requests": {"001": "check prompt"}},
+        )
+        assert put_res.status_code == 200
+        get_ann = client.get(f"/api/sessions/{uuid_sid}/annotations")
+        assert get_ann.status_code == 200
+        assert get_ann.json() == {"session_note": "uuid note", "requests": {"001": "check prompt"}}
+
+        # Delete UUID session
+        del_res = client.delete(f"/api/sessions/{uuid_sid}")
+        assert del_res.status_code == 200
+        assert del_res.json() == {"ok": True}
+        assert client.get(f"/api/sessions/{uuid_sid}").status_code == 404
+    finally:
+        watch_manager.shutdown()

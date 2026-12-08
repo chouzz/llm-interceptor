@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -12,7 +13,6 @@ from lli.cli import _parse_session_header_option, main
 from lli.config import FilterConfig, LLIConfig, MaskingConfig, SessionConfig
 from lli.filters import URLFilter
 from lli.proxy import WatchAddon
-from lli.storage import read_jsonl
 from lli.watch import AutoSessionManager
 
 
@@ -94,28 +94,27 @@ class TestAutoSessionManager:
             addon.response(flow_a1)
             mgr.flush()
 
-            session_dirs = sorted(p for p in tmp_path.iterdir() if p.is_dir())
-            assert len(session_dirs) == 2
+            sessions = mgr.store.list_sessions()
+            assert len(sessions) == 2
 
-            by_ext_id: dict[str, Path] = {}
-            for sdir in session_dirs:
-                meta = json.loads((sdir / "session_meta.json").read_text(encoding="utf-8"))
-                by_ext_id[meta["external_session_id"]] = sdir
-                assert meta["agent"] == "claude-code"
-                assert meta["capture_mode"] == "auto"
+            by_ext_id: dict[str, dict[str, object]] = {}
+            for s in sessions:
+                by_ext_id[str(s["external_session_id"])] = s
+                assert s["agent"] == "claude-code"
+                assert s["capture_mode"] == "auto"
 
-            dir_a = by_ext_id["session-aaa-111"]
-            dir_b = by_ext_id["session-bbb-222"]
-            assert len(list(dir_a.glob("*_request_*.json"))) == 2
-            assert len(list(dir_a.glob("*_response_*.json"))) == 2
-            assert len(list(dir_b.glob("*_request_*.json"))) == 1
-            assert len(list(dir_b.glob("*_response_*.json"))) == 1
+            sess_a = by_ext_id["session-aaa-111"]
+            sess_b = by_ext_id["session-bbb-222"]
+            ex_a = mgr.store.get_session_exchanges(str(sess_a["id"]))
+            ex_b = mgr.store.get_session_exchanges(str(sess_b["id"]))
+            assert len(ex_a) == 2
+            assert all(e["has_response"] for e in ex_a)
+            assert len(ex_b) == 1
+            assert all(e["has_response"] for e in ex_b)
         finally:
             mgr.shutdown()
 
-    def test_out_of_order_responses_within_same_session_stay_paired(
-        self, tmp_path: Path
-    ) -> None:
+    def test_out_of_order_responses_within_same_session_stay_paired(self, tmp_path: Path) -> None:
         mgr = AutoSessionManager(output_dir=tmp_path, reaper_interval=60.0)
         mgr.initialize()
         try:
@@ -145,14 +144,17 @@ class TestAutoSessionManager:
             addon.response(flow1)
             mgr.flush()
 
-            session_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
-            assert len(session_dirs) == 1
-            sdir = session_dirs[0]
+            sessions = mgr.store.list_sessions()
+            assert len(sessions) == 1
+            sid = str(sessions[0]["id"])
 
-            req1 = json.loads(next(sdir.glob("001_request_*.json")).read_text(encoding="utf-8"))
-            resp1 = json.loads(next(sdir.glob("001_response_*.json")).read_text(encoding="utf-8"))
-            req2 = json.loads(next(sdir.glob("002_request_*.json")).read_text(encoding="utf-8"))
-            resp2 = json.loads(next(sdir.glob("002_response_*.json")).read_text(encoding="utf-8"))
+            pair1 = mgr.store.get_exchange_payload(sid, "001")
+            pair2 = mgr.store.get_exchange_payload(sid, "002")
+            assert pair1 is not None and pair2 is not None
+            _, req1, resp1 = pair1
+            _, req2, resp2 = pair2
+            assert req1 is not None and resp1 is not None
+            assert req2 is not None and resp2 is not None
 
             assert req1["body"]["messages"][0]["content"] == "first"
             assert resp1["request_id"] == req1["id"]
@@ -164,39 +166,40 @@ class TestAutoSessionManager:
         finally:
             mgr.shutdown()
 
-    def test_streaming_sse_materialized_immediately_and_logged_globally(
+    def test_streaming_sse_materialized_immediately_and_raw_chunks_opt_in(
         self, tmp_path: Path
     ) -> None:
-        mgr = AutoSessionManager(output_dir=tmp_path, reaper_interval=60.0)
+        anthropic_sse = (
+            b"event: message_start\n"
+            b'data: {"type":"message_start","message":{"id":"msg_1",'
+            b'"model":"claude-sonnet-4-5","role":"assistant","usage":{"input_tokens":10}}}\n\n'
+            b"event: content_block_start\n"
+            b'data: {"type":"content_block_start","index":0,'
+            b'"content_block":{"type":"text","text":""}}\n\n'
+            b"event: content_block_delta\n"
+            b'data: {"type":"content_block_delta","index":0,'
+            b'"delta":{"type":"text_delta","text":"Hello "}}\n\n'
+            b"event: content_block_delta\n"
+            b'data: {"type":"content_block_delta","index":0,'
+            b'"delta":{"type":"text_delta","text":"world"}}\n\n'
+            b"event: message_delta\n"
+            b'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},'
+            b'"usage":{"output_tokens":5}}\n\n'
+        )
+        openai_sse = (
+            b'data: {"id":"chatcmpl-1","model":"gpt-4o","choices":[{"index":0,'
+            b'"delta":{"role":"assistant","content":"Hi "}}]}\n\n'
+            b'data: {"id":"chatcmpl-1","model":"gpt-4o","choices":[{"index":0,'
+            b'"delta":{"content":"there"},"finish_reason":"stop"}]}\n\n'
+            b"data: [DONE]\n\n"
+        )
+
+        # Default: save_raw_chunks=False
+        mgr = AutoSessionManager(output_dir=tmp_path / "default", reaper_interval=60.0)
         mgr.initialize()
         try:
             config = LLIConfig()
             addon = WatchAddon(config, mgr, URLFilter(config.filter))
-
-            anthropic_sse = (
-                b"event: message_start\n"
-                b'data: {"type":"message_start","message":{"id":"msg_1",'
-                b'"model":"claude-sonnet-4-5","role":"assistant","usage":{"input_tokens":10}}}\n\n'
-                b"event: content_block_start\n"
-                b'data: {"type":"content_block_start","index":0,'
-                b'"content_block":{"type":"text","text":""}}\n\n'
-                b"event: content_block_delta\n"
-                b'data: {"type":"content_block_delta","index":0,'
-                b'"delta":{"type":"text_delta","text":"Hello "}}\n\n'
-                b"event: content_block_delta\n"
-                b'data: {"type":"content_block_delta","index":0,'
-                b'"delta":{"type":"text_delta","text":"world"}}\n\n'
-                b"event: message_delta\n"
-                b'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},'
-                b'"usage":{"output_tokens":5}}\n\n'
-            )
-            openai_sse = (
-                b'data: {"id":"chatcmpl-1","model":"gpt-4o","choices":[{"index":0,'
-                b'"delta":{"role":"assistant","content":"Hi "}}]}\n\n'
-                b'data: {"id":"chatcmpl-1","model":"gpt-4o","choices":[{"index":0,'
-                b'"delta":{"content":"there"},"finish_reason":"stop"}]}\n\n'
-                b"data: [DONE]\n\n"
-            )
 
             f_ant = _make_flow(
                 "https://api.anthropic.com/v1/messages",
@@ -219,19 +222,44 @@ class TestAutoSessionManager:
             addon.response(f_oai)
             mgr.flush()
 
-            sdir = next(p for p in tmp_path.iterdir() if p.is_dir())
-            r1 = json.loads(next(sdir.glob("001_response_*.json")).read_text(encoding="utf-8"))
-            r2 = json.loads(next(sdir.glob("002_response_*.json")).read_text(encoding="utf-8"))
-            assert r1["body"]["content"][0]["text"] == "Hello world"
-            assert r2["body"]["choices"][0]["message"]["content"] == "Hi there"
-
-            global_records = read_jsonl(mgr.global_log_path)
-            types = {rec["type"] for rec in global_records}
-            assert {"request", "response_chunk", "response_meta"} <= types
+            sessions = mgr.store.list_sessions()
+            assert len(sessions) == 1
+            sid = str(sessions[0]["id"])
+            p1 = mgr.store.get_exchange_payload(sid, "001")
+            p2 = mgr.store.get_exchange_payload(sid, "002")
+            assert p1 is not None and p1[2] is not None
+            assert p2 is not None and p2[2] is not None
+            assert p1[2]["body"]["content"][0]["text"] == "Hello world"
+            assert p2[2]["body"]["choices"][0]["message"]["content"] == "Hi there"
+            assert mgr.store.get_stats()["raw_chunks_total"] == 0
         finally:
             mgr.shutdown()
 
-    def test_restart_resumes_explicit_session_directory(self, tmp_path: Path) -> None:
+        # Opt-in: save_raw_chunks=True
+        mgr_raw = AutoSessionManager(
+            output_dir=tmp_path / "raw",
+            save_raw_chunks=True,
+            reaper_interval=60.0,
+        )
+        mgr_raw.initialize()
+        try:
+            config = LLIConfig()
+            addon = WatchAddon(config, mgr_raw, URLFilter(config.filter))
+            f_ant2 = _make_flow(
+                "https://api.anthropic.com/v1/messages",
+                {"X-Claude-Code-Session-Id": "stream-s2"},
+                {"model": "claude-sonnet-4-5", "messages": []},
+                resp_headers={"Content-Type": "text/event-stream"},
+                resp_content=anthropic_sse,
+            )
+            addon.request(f_ant2)
+            addon.response(f_ant2)
+            mgr_raw.flush()
+            assert mgr_raw.store.get_stats()["raw_chunks_total"] == 5
+        finally:
+            mgr_raw.shutdown()
+
+    def test_restart_resumes_explicit_session_from_sqlite(self, tmp_path: Path) -> None:
         clock = FakeClock()
         mgr1 = AutoSessionManager(output_dir=tmp_path, clock=clock, reaper_interval=60.0)
         mgr1.initialize()
@@ -246,7 +274,7 @@ class TestAutoSessionManager:
         addon1.response(f1)
         mgr1.shutdown()
 
-        # New watch process on the same directory
+        # New watch process on the same SQLite DB
         clock.advance(600)
         mgr2 = AutoSessionManager(output_dir=tmp_path, clock=clock, reaper_interval=60.0)
         mgr2.initialize()
@@ -261,21 +289,18 @@ class TestAutoSessionManager:
             addon2.response(f2)
             mgr2.flush()
 
-            session_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
-            assert len(session_dirs) == 1
-            sdir = session_dirs[0]
-            assert len(list(sdir.glob("001_request_*.json"))) == 1
-            assert len(list(sdir.glob("002_request_*.json"))) == 1
-            assert len(list(sdir.glob("002_response_*.json"))) == 1
-            meta = json.loads((sdir / "session_meta.json").read_text(encoding="utf-8"))
-            assert meta["status"] == "active"
-            assert meta["ended_at"] is None
+            sessions = mgr2.store.list_sessions()
+            assert len(sessions) == 1
+            session = sessions[0]
+            assert session["status"] == "active"
+            assert session["ended_at"] is None
+            exchanges = mgr2.store.get_session_exchanges(str(session["id"]))
+            assert [e["sequence_id"] for e in exchanges] == ["001", "002"]
+            assert all(e["has_response"] for e in exchanges)
         finally:
             mgr2.shutdown()
 
-    def test_idle_reaper_soft_closes_explicit_and_rolls_over_fallback(
-        self, tmp_path: Path
-    ) -> None:
+    def test_idle_reaper_soft_closes_explicit_and_rolls_over_fallback(self, tmp_path: Path) -> None:
         clock = FakeClock()
         cfg = SessionConfig(idle_timeout_seconds=100, fallback_idle_seconds=50)
         mgr = AutoSessionManager(
@@ -315,7 +340,7 @@ class TestAutoSessionManager:
             assert len(closed_1) == 1
             assert len(mgr.active_session_ids) == 1
 
-            # New fallback request must open a brand new directory
+            # New fallback request must open a brand new session row
             f_fb2 = _make_flow(
                 "https://api.openai.com/v1/chat/completions",
                 {"X-snap-traceid": "trace-2", "User-Agent": "gw/JS 6.34.0"},
@@ -324,7 +349,7 @@ class TestAutoSessionManager:
             addon.request(f_fb2)
             addon.response(f_fb2)
             mgr.flush()
-            assert len([p for p in tmp_path.iterdir() if p.is_dir()]) == 3
+            assert len(mgr.store.list_sessions()) == 3
 
             # Advance past idle_timeout_seconds (100s) to close explicit session
             clock.advance(120)
@@ -333,7 +358,7 @@ class TestAutoSessionManager:
             assert len(closed_2) == 2
             assert mgr.active_session_ids == []
 
-            # Explicit session reactivates in the same directory when resumed later
+            # Explicit session reactivates in the same SQLite session when resumed later
             f_exp2 = _make_flow(
                 "https://api.anthropic.com/v1/messages",
                 {"X-Claude-Code-Session-Id": "exp-1"},
@@ -342,7 +367,7 @@ class TestAutoSessionManager:
             addon.request(f_exp2)
             addon.response(f_exp2)
             mgr.flush()
-            assert len([p for p in tmp_path.iterdir() if p.is_dir()]) == 3
+            assert len(mgr.store.list_sessions()) == 3
             assert len(mgr.active_session_ids) == 1
         finally:
             mgr.shutdown()
@@ -380,6 +405,8 @@ class TestAutoSessionManager:
     def test_magic_mock_watch_manager_stays_on_legacy_path(self) -> None:
         mock_mgr = MagicMock()
         mock_mgr.current_session_id = "manual-sess"
+        mock_mgr.is_auto_mode = False
+        mock_mgr.uses_sqlite = False
         config = LLIConfig()
         addon = WatchAddon(config, mock_mgr, URLFilter(config.filter))
         assert addon._is_auto_mode() is False
@@ -394,9 +421,7 @@ class TestAutoSessionManager:
         assert not mock_mgr.on_request.called
         assert mock_mgr.write_record.call_count == 2
 
-    def test_concurrent_watch_managers_do_not_overwrite_same_session(
-        self, tmp_path: Path
-    ) -> None:
+    def test_concurrent_watch_managers_do_not_overwrite_same_session(self, tmp_path: Path) -> None:
         mgr1 = AutoSessionManager(output_dir=tmp_path, port=9090, reaper_interval=60.0)
         mgr2 = AutoSessionManager(output_dir=tmp_path, port=9091, reaper_interval=60.0)
         mgr1.initialize()
@@ -421,6 +446,7 @@ class TestAutoSessionManager:
             addon1.response(f1)
             mgr1.flush()
 
+            # Re-initializing a third manager while mgr1 is active must NOT overwrite
             mgr3 = AutoSessionManager(output_dir=tmp_path, port=9092, reaper_interval=60.0)
             mgr3.initialize()
             try:
@@ -439,17 +465,17 @@ class TestAutoSessionManager:
             finally:
                 mgr3.shutdown()
 
-            session_dirs = sorted(p for p in tmp_path.iterdir() if p.is_dir())
-            assert len(session_dirs) == 3
-            for sdir in session_dirs:
-                assert len(list(sdir.glob("001_request_*.json"))) == 1
+            sessions = mgr1.store.list_sessions()
+            assert len(sessions) == 3
+            for s in sessions:
+                exchanges = mgr1.store.get_session_exchanges(str(s["id"]))
+                assert len(exchanges) == 1
+                assert exchanges[0]["sequence_id"] == "001"
         finally:
             mgr2.shutdown()
             mgr1.shutdown()
 
-    def test_unassigned_fallback_stays_in_single_directory_across_idle(
-        self, tmp_path: Path
-    ) -> None:
+    def test_unassigned_fallback_stays_in_single_session_across_idle(self, tmp_path: Path) -> None:
         clock = FakeClock()
         cfg = SessionConfig(
             fallback="unassigned",
@@ -489,15 +515,13 @@ class TestAutoSessionManager:
             addon.response(f2)
             mgr.flush()
 
-            session_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
-            assert len(session_dirs) == 1
-            assert len(list(session_dirs[0].glob("*_request_*.json"))) == 2
+            sessions = mgr.store.list_sessions()
+            assert len(sessions) == 1
+            assert len(mgr.store.get_session_exchanges(str(sessions[0]["id"]))) == 2
         finally:
             mgr.shutdown()
 
-    def test_sensitive_session_source_is_masked_in_saved_session_meta(
-        self, tmp_path: Path
-    ) -> None:
+    def test_sensitive_session_source_is_masked_in_sqlite_session(self, tmp_path: Path) -> None:
         masking = MaskingConfig(sensitive_body_fields=["metadata.user_id"])
         mgr = AutoSessionManager(
             output_dir=tmp_path,
@@ -518,11 +542,21 @@ class TestAutoSessionManager:
             addon.response(flow)
             mgr.flush()
 
-            sdir = next(p for p in tmp_path.iterdir() if p.is_dir())
-            meta_text = (sdir / "session_meta.json").read_text(encoding="utf-8")
-            assert secret not in meta_text
-            meta = json.loads(meta_text)
-            assert meta["external_session_id"].startswith("***MASKED***:")
+            sessions = mgr.store.list_sessions()
+            assert len(sessions) == 1
+            assert str(sessions[0]["external_session_id"]).startswith("***MASKED***:")
+
+            conn = sqlite3.connect(str(mgr.db_path))
+            try:
+                raw_row = conn.execute(
+                    "SELECT canonical_key, external_session_id FROM sessions WHERE id = ?",
+                    (sessions[0]["id"],),
+                ).fetchone()
+            finally:
+                conn.close()
+            assert raw_row is not None
+            assert secret not in str(raw_row[0])
+            assert secret not in str(raw_row[1])
         finally:
             mgr.shutdown()
 
@@ -542,6 +576,7 @@ class TestWatchCLISessionOptions:
         assert result.exit_code == 0
         assert "Session Detection:" in result.output
         assert "Mode: auto" in result.output
+        assert "Database path:" in result.output
 
     def test_parse_session_header_option(self) -> None:
         rule_plain = _parse_session_header_option("X-Custom-Session-Id")
