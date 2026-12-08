@@ -9,7 +9,7 @@ from click.testing import CliRunner
 from mitmproxy import http
 
 from lli.cli import _parse_session_header_option, main
-from lli.config import FilterConfig, LLIConfig, SessionConfig
+from lli.config import FilterConfig, LLIConfig, MaskingConfig, SessionConfig
 from lli.filters import URLFilter
 from lli.proxy import WatchAddon
 from lli.storage import read_jsonl
@@ -393,6 +393,138 @@ class TestAutoSessionManager:
         addon.response(flow)
         assert not mock_mgr.on_request.called
         assert mock_mgr.write_record.call_count == 2
+
+    def test_concurrent_watch_managers_do_not_overwrite_same_session(
+        self, tmp_path: Path
+    ) -> None:
+        mgr1 = AutoSessionManager(output_dir=tmp_path, port=9090, reaper_interval=60.0)
+        mgr2 = AutoSessionManager(output_dir=tmp_path, port=9091, reaper_interval=60.0)
+        mgr1.initialize()
+        mgr2.initialize()
+        try:
+            config = LLIConfig()
+            addon1 = WatchAddon(config, mgr1, URLFilter(config.filter))
+            addon2 = WatchAddon(config, mgr2, URLFilter(config.filter))
+
+            f1 = _make_flow(
+                "https://api.anthropic.com/v1/messages",
+                {"X-Claude-Code-Session-Id": "shared-concurrent-uuid"},
+                {"messages": [{"role": "user", "content": "from-mgr1"}]},
+            )
+            f2 = _make_flow(
+                "https://api.anthropic.com/v1/messages",
+                {"X-Claude-Code-Session-Id": "shared-concurrent-uuid"},
+                {"messages": [{"role": "user", "content": "from-mgr2"}]},
+            )
+
+            addon1.request(f1)
+            addon1.response(f1)
+            mgr1.flush()
+
+            mgr3 = AutoSessionManager(output_dir=tmp_path, port=9092, reaper_interval=60.0)
+            mgr3.initialize()
+            try:
+                addon3 = WatchAddon(config, mgr3, URLFilter(config.filter))
+                addon2.request(f2)
+                addon2.response(f2)
+                addon3.request(
+                    _make_flow(
+                        "https://api.anthropic.com/v1/messages",
+                        {"X-Claude-Code-Session-Id": "shared-concurrent-uuid"},
+                        {"messages": [{"role": "user", "content": "from-mgr3"}]},
+                    )
+                )
+                mgr2.flush()
+                mgr3.flush()
+            finally:
+                mgr3.shutdown()
+
+            session_dirs = sorted(p for p in tmp_path.iterdir() if p.is_dir())
+            assert len(session_dirs) == 3
+            for sdir in session_dirs:
+                assert len(list(sdir.glob("001_request_*.json"))) == 1
+        finally:
+            mgr2.shutdown()
+            mgr1.shutdown()
+
+    def test_unassigned_fallback_stays_in_single_directory_across_idle(
+        self, tmp_path: Path
+    ) -> None:
+        clock = FakeClock()
+        cfg = SessionConfig(
+            fallback="unassigned",
+            fallback_idle_seconds=30,
+            idle_timeout_seconds=60,
+        )
+        mgr = AutoSessionManager(
+            output_dir=tmp_path,
+            session_config=cfg,
+            clock=clock,
+            reaper_interval=60.0,
+        )
+        mgr.initialize()
+        try:
+            config = LLIConfig(session=cfg)
+            addon = WatchAddon(config, mgr, URLFilter(config.filter))
+
+            f1 = _make_flow(
+                "https://api.openai.com/v1/chat/completions",
+                {"X-snap-traceid": "trace-a"},
+                {"messages": [{"role": "user", "content": "u1"}]},
+            )
+            addon.request(f1)
+            addon.response(f1)
+            mgr.flush()
+
+            clock.advance(120)
+            mgr.reap_idle_sessions()
+            mgr.flush()
+
+            f2 = _make_flow(
+                "https://api.openai.com/v1/chat/completions",
+                {"X-snap-traceid": "trace-b"},
+                {"messages": [{"role": "user", "content": "u2"}]},
+            )
+            addon.request(f2)
+            addon.response(f2)
+            mgr.flush()
+
+            session_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
+            assert len(session_dirs) == 1
+            assert len(list(session_dirs[0].glob("*_request_*.json"))) == 2
+        finally:
+            mgr.shutdown()
+
+    def test_sensitive_session_source_is_masked_in_saved_session_meta(
+        self, tmp_path: Path
+    ) -> None:
+        masking = MaskingConfig(sensitive_body_fields=["metadata.user_id"])
+        mgr = AutoSessionManager(
+            output_dir=tmp_path,
+            masking_config=masking,
+            reaper_interval=60.0,
+        )
+        mgr.initialize()
+        try:
+            config = LLIConfig(masking=masking)
+            addon = WatchAddon(config, mgr, URLFilter(config.filter))
+            secret = "99999999-aaaa-bbbb-cccc-111111111111"
+            flow = _make_flow(
+                "https://api.anthropic.com/v1/messages",
+                {},
+                {"metadata": {"user_id": f"user_1_session_{secret}"}},
+            )
+            addon.request(flow)
+            addon.response(flow)
+            mgr.flush()
+
+            sdir = next(p for p in tmp_path.iterdir() if p.is_dir())
+            meta_text = (sdir / "session_meta.json").read_text(encoding="utf-8")
+            assert secret not in meta_text
+            meta = json.loads(meta_text)
+            assert meta["external_session_id"].startswith("***MASKED***:")
+        finally:
+            mgr.shutdown()
 
 
 class TestWatchCLISessionOptions:

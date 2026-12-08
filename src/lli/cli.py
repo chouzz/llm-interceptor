@@ -633,6 +633,7 @@ def watch(
             output_dir=output_dir,
             port=port,
             session_config=config.session,
+            masking_config=config.masking,
         )
     else:
         watch_manager = WatchManager(output_dir=output_dir, port=port)

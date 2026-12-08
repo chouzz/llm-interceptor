@@ -19,7 +19,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlparse
 
-from lli.config import SessionConfig, SessionRuleConfig
+from lli.config import MaskingConfig, SessionConfig, SessionRuleConfig
 
 # Intentionally matches only explicit session/conversation/thread identifiers and
 # excludes per-request trace/request/span/correlation IDs.
@@ -56,6 +56,7 @@ class ResolvedSession:
     rule: str
     match_source: str
     is_explicit: bool
+    allow_rollover: bool = False
 
 
 def sanitize_slug(raw: str, max_len: int = 20) -> str:
@@ -92,6 +93,40 @@ def _extract_ua_family(norm_headers: Mapping[str, str]) -> str:
     if not ua:
         return ""
     return re.split(r"[\s/]+", ua, maxsplit=1)[0].strip()
+
+
+def _is_sensitive_source(match_source: str, masking: MaskingConfig | None) -> bool:
+    """Return True if match_source reads a header or body field configured for masking."""
+    if masking is None:
+        return False
+    if match_source.startswith("header:"):
+        if not masking.mask_auth_headers:
+            return False
+        header_lower = match_source[len("header:") :].lower()
+        return header_lower in {h.lower() for h in masking.sensitive_headers}
+    if match_source.startswith("body:"):
+        body_path = match_source[len("body:") :]
+        return any(
+            body_path == sensitive
+            or body_path.startswith(f"{sensitive}.")
+            or sensitive.startswith(f"{body_path}.")
+            for sensitive in masking.sensitive_body_fields
+        )
+    return False
+
+
+def _build_session_identity(
+    key_prefix: str,
+    ext_id: str,
+    match_source: str,
+    masking: MaskingConfig | None,
+) -> tuple[str, str]:
+    """Return (canonical_key, display_external_id), hashing/masking sensitive sources."""
+    if _is_sensitive_source(match_source, masking):
+        assert masking is not None
+        digest = hashlib.sha256(ext_id.encode("utf-8")).hexdigest()[:16]
+        return f"{key_prefix}:sha256:{digest}", f"{masking.mask_pattern}:{digest[:8]}"
+    return f"{key_prefix}:{ext_id}", ext_id
 
 
 def _extract_body_path(body: Any, parts: tuple[str, ...]) -> str | None:
@@ -134,8 +169,13 @@ class _CompiledRule:
         match = self.regex.search(val)
         if match is None:
             return None
-        extracted = match.group(1) if self.regex.groups >= 1 else match.group(0)
-        extracted = extracted.strip()
+        if self.regex.groups >= 1:
+            raw_extracted = next((g for g in match.groups() if g is not None), None)
+        else:
+            raw_extracted = match.group(0)
+        if raw_extracted is None:
+            return None
+        extracted = raw_extracted.strip()
         return extracted or None
 
     def match(
@@ -175,8 +215,13 @@ class _CompiledRule:
 class SessionResolver:
     """Resolve HTTP requests into logical session identifiers."""
 
-    def __init__(self, config: SessionConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: SessionConfig | None = None,
+        masking_config: MaskingConfig | None = None,
+    ) -> None:
         self.config = config or SessionConfig()
+        self.masking_config = masking_config
         rules: list[SessionRuleConfig] = list(self.config.rules)
         if self.config.enable_builtin_rules:
             rules.extend(BUILTIN_SESSION_RULES)
@@ -187,10 +232,13 @@ class SessionResolver:
         url: str,
         headers: Mapping[str, str],
         body: Any,
+        *,
+        masking_config: MaskingConfig | None = None,
     ) -> ResolvedSession | None:
         """Resolve a request into a ResolvedSession, or None if configured to ignore."""
         url_lower = url.lower()
         norm_headers = {str(k).lower(): str(v) for k, v in headers.items()}
+        effective_masking = masking_config if masking_config is not None else self.masking_config
 
         # 1. Explicit rules (user rules first, then built-in rules)
         for compiled in self._compiled_rules:
@@ -198,13 +246,17 @@ class SessionResolver:
             if matched is not None:
                 ext_id, match_source = matched
                 rule_name = compiled.config.name
+                canonical_key, display_id = _build_session_identity(
+                    rule_name, ext_id, match_source, effective_masking
+                )
                 return ResolvedSession(
-                    canonical_key=f"{rule_name}:{ext_id}",
-                    external_session_id=ext_id,
+                    canonical_key=canonical_key,
+                    external_session_id=display_id,
                     agent=sanitize_slug(rule_name),
                     rule=rule_name,
                     match_source=match_source,
                     is_explicit=True,
+                    allow_rollover=False,
                 )
 
         # 2. Conservative wildcard session header detection
@@ -218,13 +270,18 @@ class SessionResolver:
                     continue
                 prefix = match.group("prefix")
                 agent_raw = prefix or _extract_ua_family(norm_headers) or "auto"
+                match_source = f"header:{h_name}"
+                canonical_key, display_id = _build_session_identity(
+                    f"wildcard:{h_name}", val, match_source, effective_masking
+                )
                 return ResolvedSession(
-                    canonical_key=f"wildcard:{h_name}:{val}",
-                    external_session_id=val,
+                    canonical_key=canonical_key,
+                    external_session_id=display_id,
                     agent=sanitize_slug(agent_raw),
                     rule="wildcard-header",
-                    match_source=f"header:{h_name}",
+                    match_source=match_source,
                     is_explicit=True,
+                    allow_rollover=False,
                 )
 
         # 3. Fallback handling
@@ -239,6 +296,7 @@ class SessionResolver:
                 rule="fallback:unassigned",
                 match_source="fallback:unassigned",
                 is_explicit=False,
+                allow_rollover=False,
             )
 
         host = _extract_host(url)
@@ -251,4 +309,5 @@ class SessionResolver:
             rule="fallback:idle_window",
             match_source=f"fallback:idle_window:{host}",
             is_explicit=False,
+            allow_rollover=True,
         )

@@ -122,7 +122,13 @@ class WatchAddon:
 
         if self._is_auto_mode():
             auto_mgr: AutoSessionManager = self.watch_manager  # type: ignore[assignment]
-            session_id, seq = auto_mgr.on_request(url, raw_headers, raw_body, record)
+            session_id, seq = auto_mgr.on_request(
+                url,
+                raw_headers,
+                raw_body,
+                record,
+                masking_config=self.masking_config,
+            )
             self._request_sessions[flow_id] = session_id
             self._request_seqs[flow_id] = seq
         else:

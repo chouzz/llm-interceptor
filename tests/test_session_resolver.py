@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from lli.config import SessionConfig, SessionRuleConfig
+from lli.config import MaskingConfig, SessionConfig, SessionRuleConfig
 from lli.session_resolver import SessionResolver, make_session_dir_name, sanitize_slug
 
 
@@ -205,3 +205,70 @@ class TestSessionResolver:
         assert ".." not in dir_a
         assert dir_a.startswith("session_20261208_120000_evil-agent-name_")
         assert sanitize_slug("...") == "unknown"
+
+    def test_unmatched_optional_capture_group_falls_through_safely(self) -> None:
+        cfg = SessionConfig(
+            rules=[
+                SessionRuleConfig(
+                    name="opt-group",
+                    header="X-Custom-Tag",
+                    regex=r"^(?:id:([a-z0-9-]+)|none)$",
+                ),
+            ],
+            enable_builtin_rules=True,
+        )
+        resolver = SessionResolver(cfg)
+        resolved = resolver.resolve(
+            "https://api.anthropic.com/v1/messages",
+            {
+                "X-Custom-Tag": "none",
+                "X-Claude-Code-Session-Id": "fallback-claude-uuid",
+            },
+            {},
+        )
+        assert resolved is not None
+        assert resolved.rule == "claude-code"
+        assert resolved.external_session_id == "fallback-claude-uuid"
+
+    def test_sensitive_header_and_body_sources_are_hashed_and_masked(self) -> None:
+        masking = MaskingConfig(
+            mask_auth_headers=True,
+            sensitive_headers=["authorization", "x-api-key"],
+            sensitive_body_fields=["metadata.user_id"],
+            mask_pattern="***MASKED***",
+        )
+        cfg = SessionConfig(
+            rules=[SessionRuleConfig(name="auth-sess", header="Authorization")],
+        )
+        resolver = SessionResolver(cfg, masking_config=masking)
+
+        secret_token = "Bearer super-secret-session-token-999"
+        r_hdr_1 = resolver.resolve(
+            "https://api.openai.com/v1/chat/completions",
+            {"Authorization": secret_token},
+            {},
+        )
+        r_hdr_2 = resolver.resolve(
+            "https://api.openai.com/v1/chat/completions",
+            {"Authorization": secret_token},
+            {},
+        )
+        assert r_hdr_1 is not None and r_hdr_2 is not None
+        assert r_hdr_1.canonical_key == r_hdr_2.canonical_key
+        assert "super-secret-session-token-999" not in r_hdr_1.canonical_key
+        assert r_hdr_1.external_session_id is not None
+        assert "super-secret-session-token-999" not in r_hdr_1.external_session_id
+        assert r_hdr_1.external_session_id.startswith("***MASKED***:")
+
+        body_resolver = SessionResolver(SessionConfig(), masking_config=masking)
+        secret_sess = "126a9410-d031-4d97-bb40-d3cccef40ceb"
+        r_body = body_resolver.resolve(
+            "https://api.anthropic.com/v1/messages",
+            {},
+            {"metadata": {"user_id": f"user_x_session_{secret_sess}"}},
+        )
+        assert r_body is not None
+        assert secret_sess not in r_body.canonical_key
+        assert r_body.external_session_id is not None
+        assert secret_sess not in r_body.external_session_id
+        assert r_body.external_session_id.startswith("***MASKED***:")

@@ -8,7 +8,6 @@ import hashlib
 import json
 import logging
 import mimetypes
-import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -166,7 +165,7 @@ class SessionPairCache:
 class SessionCacheEntry:
     """Cached data derived from a session directory."""
 
-    cache_key: tuple[int, int, int]
+    cache_key: tuple[int, int, int, int, int]
     summary: SessionSummary
     overview: SessionOverview
     pairs: dict[str, SessionPairCache]
@@ -233,20 +232,16 @@ def _read_session_metadata(session_dir: Path) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
-def _compute_session_cache_key(session_dir: Path) -> tuple[int, int, int]:
-    """Build a cache invalidation key covering dir mtime, JSON file count, and meta mtime."""
+def _compute_session_cache_key(session_dir: Path) -> tuple[int, int, int, int, int]:
+    """Build an O(1) cache invalidation key from directory and metadata stats."""
     dir_stat = session_dir.stat()
-    json_count = 0
-    with os.scandir(session_dir) as entries:
-        for entry in entries:
-            if entry.name.endswith(".json") and entry.is_file():
-                json_count += 1
     meta_path = session_dir / SESSION_METADATA_FILE
     try:
-        meta_mtime_ns = meta_path.stat().st_mtime_ns
+        meta_stat = meta_path.stat()
+        meta_key = (meta_stat.st_mtime_ns, meta_stat.st_ino, meta_stat.st_size)
     except OSError:
-        meta_mtime_ns = 0
-    return (dir_stat.st_mtime_ns, json_count, meta_mtime_ns)
+        meta_key = (0, 0, 0)
+    return (dir_stat.st_mtime_ns, dir_stat.st_ctime_ns, *meta_key)
 
 
 def _is_openai_format(body: object) -> bool:
@@ -985,7 +980,7 @@ def _build_session_cache_entry(session_dir: Path) -> SessionCacheEntry:
     try:
         cache_key = _compute_session_cache_key(session_dir)
     except OSError:
-        cache_key = (0, 0, 0)
+        cache_key = (0, 0, 0, 0, 0)
 
     logger.debug(
         "Built session cache for %s in %.1fms (%d exchanges)",

@@ -7,11 +7,14 @@ Provides continuous capture with session management:
 - PROCESSING: Extract, merge, and split session data
 """
 
+from __future__ import annotations
+
 import functools
 import json
 import os
 import queue
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -23,7 +26,7 @@ from pathlib import Path
 from typing import Any, Literal, TextIO
 from uuid import uuid4
 
-from lli.config import SessionConfig, get_default_trace_dir
+from lli.config import MaskingConfig, SessionConfig, get_default_trace_dir
 from lli.logger import get_logger
 from lli.session_resolver import SessionResolver, make_session_dir_name
 
@@ -100,7 +103,7 @@ class GlobalLogger:
             self._file = None
             self._logger.debug("Closed global log: %s", self.filepath)
 
-    def __enter__(self) -> "GlobalLogger":
+    def __enter__(self) -> GlobalLogger:
         """Context manager entry."""
         self.open()
         return self
@@ -577,6 +580,82 @@ class WatchManager:
 _SPLIT_SEQ_RE = re.compile(r"^(\d+)_(request|response)_")
 
 
+class _SessionDirLock:
+    """Cross-process non-blocking advisory file lock for a session directory."""
+
+    def __init__(self, file_obj: Any) -> None:
+        self._file: Any = file_obj
+
+    @classmethod
+    def try_acquire(cls, lock_path: Path) -> _SessionDirLock | None:
+        """Attempt to acquire an exclusive non-blocking lock on lock_path."""
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(lock_path, "a+b")
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                fh.seek(0, os.SEEK_END)
+                if fh.tell() == 0:
+                    fh.write(b"0")
+                    fh.flush()
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return cls(fh)
+        except OSError:
+            fh.close()
+            return None
+
+    def release(self) -> None:
+        """Release the advisory lock and close the underlying handle."""
+        if self._file is None:
+            return
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                try:
+                    self._file.seek(0)
+                    msvcrt.locking(self._file.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            else:
+                import fcntl
+
+                try:
+                    fcntl.flock(self._file.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        finally:
+            try:
+                self._file.close()
+            except OSError:
+                pass
+            self._file = None
+
+
+def _scan_session_dir_counters(session_dir: Path) -> tuple[int, int]:
+    """Return (max_seq, request_count) from split JSON files inside session_dir."""
+    max_seq = 0
+    req_count = 0
+    if not session_dir.exists():
+        return 0, 0
+    for json_file in session_dir.glob("*.json"):
+        match = _SPLIT_SEQ_RE.match(json_file.name)
+        if not match:
+            continue
+        seq_num = int(match.group(1))
+        if seq_num > max_seq:
+            max_seq = seq_num
+        if match.group(2) == "request":
+            req_count += 1
+    return max_seq, req_count
+
+
 def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     """Atomically write JSON to disk, retrying transient Windows file-lock errors."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -654,6 +733,7 @@ class AutoSessionState:
     session_dir: Path
     started_at: datetime
     last_activity_at: datetime
+    allow_rollover: bool = False
     ended_at: datetime | None = None
     status: Literal["active", "closed"] = "active"
     next_seq: int = 1
@@ -692,6 +772,7 @@ class AutoSessionManager:
         output_dir: str | Path | None = None,
         port: int = 9090,
         session_config: SessionConfig | None = None,
+        masking_config: MaskingConfig | None = None,
         *,
         clock: Callable[[], datetime] | None = None,
         reaper_interval: float | None = None,
@@ -699,14 +780,16 @@ class AutoSessionManager:
         self.output_dir = Path(output_dir) if output_dir else get_default_trace_dir()
         self.port = port
         self.session_config = session_config or SessionConfig()
+        self.masking_config = masking_config
         self.is_auto_mode = True
-        self.resolver = SessionResolver(self.session_config)
+        self.resolver = SessionResolver(self.session_config, masking_config=self.masking_config)
         self._now = clock or (lambda: datetime.now(timezone.utc))
         self._logger = get_logger()
 
         self._lock = threading.Lock()
         self._sessions_by_key: dict[str, AutoSessionState] = {}
         self._sessions_by_id: dict[str, AutoSessionState] = {}
+        self._session_locks: dict[str, _SessionDirLock] = {}
 
         self._global_log_name = f"all_captured_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.jsonl"
         self._global_log_path = self.output_dir / self._global_log_name
@@ -806,23 +889,14 @@ class AutoSessionManager:
 
             ext_id = meta.get("external_session_id")
             canonical_key = meta.get("canonical_key")
-            if not isinstance(ext_id, str) or not ext_id:
-                continue
             if not isinstance(canonical_key, str) or not canonical_key:
+                continue
+            has_ext_id = isinstance(ext_id, str) and bool(ext_id)
+            if not has_ext_id and canonical_key != "fallback:unassigned":
                 continue
 
             session_id = str(meta.get("session_id") or entry_dir.name)
-            max_seq = 0
-            req_count = 0
-            for json_file in entry_dir.glob("*.json"):
-                match = _SPLIT_SEQ_RE.match(json_file.name)
-                if not match:
-                    continue
-                seq_num = int(match.group(1))
-                if seq_num > max_seq:
-                    max_seq = seq_num
-                if match.group(2) == "request":
-                    req_count += 1
+            max_seq, req_count = _scan_session_dir_counters(entry_dir)
 
             started_at = _parse_meta_datetime(meta.get("started_at")) or now
             last_activity = _parse_meta_datetime(meta.get("last_activity_at")) or started_at
@@ -831,11 +905,12 @@ class AutoSessionManager:
             state = AutoSessionState(
                 session_id=session_id,
                 canonical_key=canonical_key,
-                external_session_id=ext_id,
+                external_session_id=ext_id if has_ext_id else None,
                 agent=str(meta.get("agent") or "auto"),
                 rule=str(meta.get("rule") or "unknown"),
                 match_source=str(meta.get("match_source") or "unknown"),
-                is_explicit=True,
+                is_explicit=has_ext_id,
+                allow_rollover=False,
                 session_dir=entry_dir,
                 started_at=started_at,
                 last_activity_at=last_activity,
@@ -873,15 +948,27 @@ class AutoSessionManager:
             except Exception as exc:
                 self._logger.error("Idle session reaper error: %s", exc)
 
-    def _allocate_session_id_locked(self, now: datetime, agent: str, canonical_key: str) -> str:
-        """Generate a unique session directory ID (must be called under self._lock)."""
+    def _allocate_and_lock_session_locked(
+        self, now: datetime, agent: str, canonical_key: str
+    ) -> tuple[str, Path]:
+        """Atomically create and lock a unique session directory under self._lock."""
         base_id = make_session_dir_name(now, agent, canonical_key)
         candidate = base_id
         suffix = 2
-        while candidate in self._sessions_by_id or (self.output_dir / candidate).exists():
+        while True:
+            if candidate not in self._sessions_by_id:
+                session_dir = self.output_dir / candidate
+                try:
+                    session_dir.mkdir(parents=True, exist_ok=False)
+                except FileExistsError:
+                    pass
+                else:
+                    lock = _SessionDirLock.try_acquire(session_dir / ".writer.lock")
+                    if lock is not None:
+                        self._session_locks[candidate] = lock
+                        return candidate, session_dir
             candidate = f"{base_id}_{suffix}"
             suffix += 1
-        return candidate
 
     def on_request(
         self,
@@ -889,12 +976,16 @@ class AutoSessionManager:
         raw_headers: Mapping[str, str],
         body: Any,
         request_record: dict[str, Any],
+        *,
+        masking_config: MaskingConfig | None = None,
     ) -> tuple[str | None, int | None]:
         """Resolve a request's session, assign sequence ID, log globally, and enqueue write."""
         if not self._global_logger:
             raise RuntimeError("AutoSessionManager not initialized. Call initialize() first.")
 
-        resolved = self.resolver.resolve(url, raw_headers, body)
+        resolved = self.resolver.resolve(
+            url, raw_headers, body, masking_config=masking_config
+        )
         if resolved is None:
             self._global_logger.write_record({"_session_id": None, **request_record})
             return None, None
@@ -904,7 +995,7 @@ class AutoSessionManager:
             state = self._sessions_by_key.get(resolved.canonical_key)
             if (
                 state is not None
-                and not resolved.is_explicit
+                and resolved.allow_rollover
                 and state.in_flight == 0
                 and _elapsed_seconds(now, state.last_activity_at)
                 >= self.session_config.fallback_idle_seconds
@@ -917,11 +1008,26 @@ class AutoSessionManager:
                 self._sessions_by_key.pop(resolved.canonical_key, None)
                 state = None
 
+            if state is not None and state.session_id not in self._session_locks:
+                lock = _SessionDirLock.try_acquire(state.session_dir / ".writer.lock")
+                if lock is None:
+                    self._logger.warning(
+                        "Session %s is locked by another watch process; "
+                        "allocating separate session directory",
+                        state.session_id,
+                    )
+                    self._sessions_by_key.pop(resolved.canonical_key, None)
+                    state = None
+                else:
+                    self._session_locks[state.session_id] = lock
+                    max_seq, req_count = _scan_session_dir_counters(state.session_dir)
+                    state.next_seq = max(state.next_seq, max_seq + 1)
+                    state.request_count = max(state.request_count, req_count)
+
             if state is None:
-                session_id = self._allocate_session_id_locked(
+                session_id, session_dir = self._allocate_and_lock_session_locked(
                     now, resolved.agent, resolved.canonical_key
                 )
-                session_dir = self.output_dir / session_id
                 state = AutoSessionState(
                     session_id=session_id,
                     canonical_key=resolved.canonical_key,
@@ -930,6 +1036,7 @@ class AutoSessionManager:
                     rule=resolved.rule,
                     match_source=resolved.match_source,
                     is_explicit=resolved.is_explicit,
+                    allow_rollover=resolved.allow_rollover,
                     session_dir=session_dir,
                     started_at=now,
                     last_activity_at=now,
@@ -1016,12 +1123,12 @@ class AutoSessionManager:
             for state in list(self._sessions_by_id.values()):
                 if state.status != "active" or state.in_flight > 0:
                     continue
-                if state.is_explicit:
+                if state.allow_rollover:
+                    timeout = self.session_config.fallback_idle_seconds
+                else:
                     timeout = self.session_config.idle_timeout_seconds
                     if timeout <= 0:
                         continue
-                else:
-                    timeout = self.session_config.fallback_idle_seconds
 
                 if _elapsed_seconds(now, state.last_activity_at) < timeout:
                     continue
@@ -1029,7 +1136,7 @@ class AutoSessionManager:
                 state.status = "closed"
                 state.ended_at = now
                 if (
-                    not state.is_explicit
+                    state.allow_rollover
                     and self._sessions_by_key.get(state.canonical_key) is state
                 ):
                     self._sessions_by_key.pop(state.canonical_key, None)
@@ -1091,6 +1198,12 @@ class AutoSessionManager:
             self._write_queue.put(None)
             self._writer_thread.join(timeout=10.0)
             self._writer_thread = None
+
+        with self._lock:
+            locks = list(self._session_locks.values())
+            self._session_locks.clear()
+        for lock in locks:
+            lock.release()
 
         if self._global_logger:
             self._global_logger.close()

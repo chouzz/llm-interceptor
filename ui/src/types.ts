@@ -9,6 +9,10 @@ export interface SessionSummary {
   total_tokens: number;
   duration_ms: number;
   failed_count: number;
+  agent?: string | null;
+  external_session_id?: string | null;
+  status?: 'active' | 'closed' | string | null;
+  capture_mode?: 'auto' | 'manual' | string | null;
 }
 
 export interface AnnotationData {
@@ -21,6 +25,8 @@ export interface WatchStatus {
   has_sessions: boolean;
   active: boolean;
   session_id: string | null;
+  mode?: 'auto' | 'manual' | string;
+  active_sessions?: string[];
 }
 
 export interface LogRecord {
