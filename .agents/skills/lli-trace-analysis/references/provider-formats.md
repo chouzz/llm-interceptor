@@ -1,13 +1,14 @@
 # LLI Capture Formats Reference
 
-Field-path reference for the three LLM API formats LLI captures, plus the raw
+Field-path reference for the four LLM API formats LLI captures, plus the raw
 JSONL record formats. Read the section for the format you identified — not the
 whole file.
 
 **Terminology**: "format" = the wire API dialect of a captured exchange
-(Anthropic Messages, OpenAI Chat Completions, OpenAI Responses). LLI preserves
-each request/response `body` verbatim (non-streaming) or rebuilds it from SSE
-chunks (streaming), so field paths match each provider's official API schema.
+(Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, Google Gemini).
+LLI preserves each request/response `body` verbatim (non-streaming) or rebuilds
+it from SSE / JSON-array chunks (streaming), so field paths match each provider's
+official API schema.
 
 ## Table of contents
 
@@ -15,6 +16,7 @@ chunks (streaming), so field paths match each provider's official API schema.
 - [Anthropic Messages format](#anthropic-messages-format)
 - [OpenAI Chat Completions format](#openai-chat-completions-format)
 - [OpenAI Responses format](#openai-responses-format)
+- [Gemini API format](#gemini-api-format)
 - [Raw JSONL record formats](#raw-jsonl-record-formats)
 - [Gotchas checklist](#gotchas-checklist)
 
@@ -27,7 +29,9 @@ The request URL is the strongest signal; fall back to body shape.
 | Signal | Format |
 |---|---|
 | URL path contains `/responses` | OpenAI Responses |
+| URL matches `:generateContent` or `:streamGenerateContent` (not `/openai/`) | Gemini API |
 | Request body: top-level `input`, `instructions`, and/or `max_output_tokens`, no `messages` | OpenAI Responses |
+| Request body: `contents` / `systemInstruction` / `tools[].functionDeclarations` (or `request.contents` envelope) | Gemini API |
 | Request body: `messages` + top-level `system` (string or blocks) | Anthropic Messages |
 | Request body: `messages` with `{"role": "system"\|"developer"}` entries inside the array | OpenAI Chat Completions |
 | Request `tools[]` shaped `{name, description, input_schema}` | Anthropic Messages |
@@ -35,7 +39,7 @@ The request URL is the strongest signal; fall back to body shape.
 | Response body has `choices` | OpenAI Chat Completions |
 | Response body has `output` array + `status` | OpenAI Responses |
 | Response body has `content` array + `stop_reason` | Anthropic Messages |
-| Response body has `candidates` / `usageMetadata` | **Gemini — not rebuilt by LLI's merger;** non-streaming bodies are verbatim, streaming rebuilds are lossy. Use the raw JSONL chunks (see below). |
+| Response body has `candidates` / `usageMetadata` (or `response.candidates` envelope) | Gemini API |
 
 Note: Anthropic-compatible proxy endpoints (e.g. `open.bigmodel.cn/api/anthropic/...`)
 speak the Anthropic Messages format regardless of the host.
@@ -187,6 +191,55 @@ jq -c '.body.output[]? | select(.type=="function_call") |
 
 ---
 
+## Gemini API format
+
+Covers three wire variants (note: `/v1beta/openai/...` on `generativelanguage.googleapis.com` is OpenAI Chat format, not native Gemini):
+- **Google AI Studio**: `https://generativelanguage.googleapis.com/v1(beta)/models/{model}:(stream)?generateContent`
+- **Vertex AI**: `https://{region}-aiplatform.googleapis.com/v1/projects/.../publishers/google/models/{model}:(stream)?generateContent`
+- **Gemini CLI / Cloud Code Assist**: `https://cloudcode-pa.googleapis.com/v1internal:(stream)?generateContent` — wraps request in `{"model", "project", "request": {...}}` and response in `{"response": {...}, "traceId": "..."}` (preserved on rebuild).
+
+### Request `body`
+
+| What | Path (direct / Cloud Code Assist) | Notes |
+|---|---|---|
+| Model | URL `/models/{model}:...` or `body.model` | Direct REST requests omit `body.model`; Code Assist puts it at top level |
+| Conversation | `body.contents[]` / `body.request.contents[]` | `role`: `"user"` or `"model"` |
+| Parts | `contents[].parts[]` | `{text}`, `{thought: true, text, thoughtSignature}`, `{functionCall: {id?, name, args}}`, `{functionResponse: {id?, name, response}}`, `{inlineData}` |
+| System prompt | `body.systemInstruction.parts[].text` | Or `body.request.systemInstruction` |
+| Tools offered | `body.tools[].functionDeclarations[].name` | Also built-in keys like `googleSearch`, `codeExecution`, `urlContext` |
+
+```bash
+# system prompt text (direct or Cloud Code Assist envelope)
+jq -r '[(.body.request // .body).systemInstruction.parts[]?.text] | join("\n")' NNN_request_*.json
+
+# tool names offered
+jq -c '[(.body.request // .body).tools[]?.functionDeclarations[]?.name]' NNN_request_*.json
+```
+
+### Response `body`
+
+| What | Path (direct / Cloud Code Assist) | Notes |
+|---|---|---|
+| Assistant text | `candidates[].content.parts[] \| select(.text and (.thought\|not)) \| .text` | Prefix with `.response.` for Cloud Code Assist |
+| Thinking | `candidates[].content.parts[] \| select(.thought==true) \| .text` | Kept separate from answer text; preserves `thoughtSignature` |
+| Tool calls | `candidates[].content.parts[] \| select(.functionCall) \| .functionCall` | `{id?, name, args}` — **`args` is already a parsed object** |
+| Finish reason | `candidates[0].finishReason` | `STOP`, `MAX_TOKENS`, `SAFETY`, `RECITATION`, ... |
+| Model version | `modelVersion` | Authoritative server-reported model revision |
+| Input tokens | `usageMetadata.promptTokenCount` | Includes `cachedContentTokenCount` |
+| Output tokens | `usageMetadata.candidatesTokenCount` | **Excludes** `thoughtsTokenCount` |
+| Thinking tokens | `usageMetadata.thoughtsTokenCount` | Reasoning tokens; LLI sums `candidatesTokenCount + thoughtsTokenCount` into `output_tokens` |
+| Cached subset | `usageMetadata.cachedContentTokenCount` | Subset **of** `promptTokenCount` (do not add) |
+| Total tokens | `usageMetadata.totalTokenCount` | |
+
+```bash
+jq -c '(.body.response // .body) | {model: .modelVersion, finish: .candidates[0].finishReason, usage: .usageMetadata}' NNN_response_*.json
+jq -c '(.body.response // .body).candidates[0].content.parts[]? | select(.functionCall) | .functionCall' NNN_response_*.json
+```
+
+Token math: `promptTokenCount` already includes `cachedContentTokenCount`. `candidatesTokenCount` excludes `thoughtsTokenCount`; `totalTokenCount` covers `promptTokenCount + candidatesTokenCount + thoughtsTokenCount`.
+
+---
+
 ## Raw JSONL record formats
 
 `all_captured_*.jsonl` (traces root) and per-session `raw.jsonl` (older LLI
@@ -217,25 +270,30 @@ Chunk `content.type` values: Anthropic `message_start` / `content_block_start` /
 `stop_reason` + cumulative `usage`) / `message_stop` / `ping`; OpenAI Chat raw
 chunks carry top-level `choices[].delta`; Responses events are named
 `response.*` (e.g. `response.output_text.delta`,
-`response.function_call_arguments.delta`, `response.completed`).
+`response.function_call_arguments.delta`, `response.completed`); Gemini raw SSE
+chunks carry `candidates[].content.parts[]` and `usageMetadata` (or
+`response.candidates` in Cloud Code Assist envelopes).
 
 ---
 
 ## Gotchas checklist
 
-- [ ] **`_event_type` in raw chunks is off-by-one** (LLI attaches the next SSE
-      `event:` line to the previous payload). Always branch on `content.type`.
 - [ ] **Streaming response files are reconstructions**: no `headers`, no
       `_session_id`; truncated streams end mid-text with partial tool args.
-      Non-streaming response files are verbatim.
+      Non-streaming response files are verbatim (except non-SSE Gemini JSON
+      array streams, which `StreamMerger` merges into a single response object).
 - [ ] **Orphan requests** (request file, no response file) mean the capture
       stopped mid-flight or the request failed at the transport layer — check
       `response_meta.error` in the raw log.
-- [ ] **Masking is partial**: masked auth headers can retain fragments after
-      punctuation (`Bearer ***MASKED***.EWWCfjloPL1Xv...`). Treat as sensitive.
+- [ ] **Masking is partial**: masked auth headers (`Authorization`, `x-api-key`,
+      `x-goog-api-key`) can retain fragments after punctuation
+      (`Bearer ***MASKED***.EWWCfjloPL1Xv...`). URL `?key=` query parameters are
+      replaced with `***MASKED***`. Treat as sensitive.
 - [ ] **Don't sum tokens across formats** without normalization:
       Anthropic `input_tokens` excludes cache; OpenAI `prompt_tokens` /
-      `input_tokens` include it. Use `scripts/lli_report.py` for aggregation.
+      `input_tokens` and Gemini `promptTokenCount` include it; Gemini
+      `candidatesTokenCount` excludes `thoughtsTokenCount`. Use
+      `scripts/lli_report.py` for aggregation.
 - [ ] **Response `body.model` may differ from request** — report the request's.
 - [ ] Non-JSON request bodies degrade to strings / `"<binary content: N bytes>"`
       / `"<parse error: ...>"` in `body`.

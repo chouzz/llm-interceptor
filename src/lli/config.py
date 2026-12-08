@@ -27,6 +27,8 @@ class FilterConfig(BaseModel):
             r".*api\.anthropic\.com.*",
             r".*api\.openai\.com.*",
             r".*generativelanguage\.googleapis\.com.*",
+            r".*aiplatform\.googleapis\.com.*",
+            r".*cloudcode-pa\.googleapis\.com/.*:(?:stream)?generateContent.*",
             r".*api\.together\.xyz.*",
             r".*api\.groq\.com.*",
             r".*api\.mistral\.ai.*",
@@ -49,7 +51,7 @@ class MaskingConfig(BaseModel):
     mask_auth_headers: bool = True
     # Header names to mask
     sensitive_headers: list[str] = Field(
-        default_factory=lambda: ["authorization", "x-api-key", "api-key"]
+        default_factory=lambda: ["authorization", "x-api-key", "api-key", "x-goog-api-key"]
     )
     # Body fields to mask (dot notation for nested)
     sensitive_body_fields: list[str] = Field(default_factory=list)

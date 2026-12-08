@@ -1,6 +1,6 @@
 ---
 name: lli-trace-analysis
-description: Analyze LLM traffic captures and agent traces produced by LLM Interceptor (lli). Use this skill whenever the user mentions lli, LLI traces, traces/ directories with session_* subdirectories, all_captured_*.jsonl, run_meta.json, captured LLM API traffic, or wants token usage / latency / tool-call statistics for AI agent runs, wants to compare how different coding agents (Claude Code, Codex, OpenCode, Cursor) behaved on the same task, wants to extract prompts/responses/tool calls from captured sessions, or wants to record an agent run with `lli run` to inspect what the agent actually sent to its LLM. Covers Anthropic Messages, OpenAI Chat Completions, and OpenAI Responses API capture formats, plus lli installation and capture setup when lli is not yet installed.
+description: Analyze LLM traffic captures and agent traces produced by LLM Interceptor (lli). Use this skill whenever the user mentions lli, LLI traces, traces/ directories with session_* subdirectories, all_captured_*.jsonl, run_meta.json, captured LLM API traffic, or wants token usage / latency / tool-call statistics for AI agent runs, wants to compare how different coding agents (Claude Code, Codex, OpenCode, Cursor, Gemini CLI) behaved on the same task, wants to extract prompts/responses/tool calls from captured sessions, or wants to record an agent run with `lli run` to inspect what the agent actually sent to its LLM. Covers Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, and Google Gemini (AI Studio, Vertex AI, Cloud Code Assist) capture formats, plus lli installation and capture setup when lli is not yet installed.
 license: MIT
 compatibility: opencode
 ---
@@ -54,16 +54,17 @@ python3 <skill-dir>/scripts/lli_report.py traces/session_X/  # per-exchange deta
 python3 <skill-dir>/scripts/lli_report.py traces/ --format json   # machine-readable
 ```
 
-It normalizes across all three API formats and reports: model (from the request), input/output/cache tokens, latency, tool-call names, stop reason, and failed/orphan requests. Prefer this over hand-written jq for anything aggregate — it encodes the canonical usage normalization from lli's own UI backend.
+It normalizes across all four API formats (Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, and Google Gemini) and reports: model (from the request or Gemini URL/response), input/output/cache tokens, latency, tool-call names, stop reason, and failed/orphan requests. Prefer this over hand-written jq for anything aggregate — it encodes the canonical usage normalization from lli's own UI backend.
 
 ### Step 2 — Identify the API format before digging by hand
 
 Same concepts, different JSON shapes per provider. Quick decision tree (request URL is the strongest signal):
 
 - URL contains `/responses` **or** body has top-level `input` + `instructions`/`max_output_tokens` → **OpenAI Responses API**
+- URL matches `:generateContent` / `:streamGenerateContent` (not `/openai/`) **or** body has `contents` / `systemInstruction` (or `request.contents` envelope) → **Google Gemini API**
 - Body has `messages` AND a top-level `system` field → **Anthropic Messages**
 - Body has `messages` with `role: "system"`/`"developer"` inside the array, or `tools[].function` wrappers → **OpenAI Chat Completions**
-- Response body has `choices` → OpenAI Chat; `output` array + `status` → Responses; `content` array + `stop_reason` → Anthropic
+- Response body has `choices` → OpenAI Chat; `output` array + `status` → Responses; `content` array + `stop_reason` → Anthropic; `candidates` / `usageMetadata` (or `response.candidates` envelope) → Gemini
 
 ### Step 3 — Extract precise fields
 
@@ -87,11 +88,11 @@ lli run --label codex-a -- codex exec "review src/"
 
 ## Pitfalls (bit regularly — read once)
 
-1. **Tool-call arguments type differs**: Anthropic `tool_use.input` is an already-parsed object; OpenAI formats' `function.arguments` is a **JSON string** needing a second `json.loads`.
-2. **Response model can differ from request model** (e.g. provider upgrade mid-request). Report the request's `body.model` as authoritative; note discrepancies.
-3. **Streaming responses are reconstructions**: rebuilt bodies drop headers and `_session_id`; a truncated stream yields partial text. For per-chunk truth use `response_chunk` records in the raw JSONL — and ignore their `_event_type` field, it is off-by-one relative to the wire; use `content.type` instead.
-4. **Masked ≠ safe**: `Authorization` / `x-api-key` headers are partially masked and may contain key fragments after punctuation. Never republish them.
-5. **Usage fields differ per format** (`input_tokens` vs `prompt_tokens` vs nested `*_details`); never sum raw fields across formats — that's what `lli_report.py` normalizes.
+1. **Tool-call arguments type differs**: Anthropic `tool_use.input` and Gemini `functionCall.args` are already-parsed objects; OpenAI formats' `function.arguments` is a **JSON string** needing a second `json.loads`.
+2. **Model location differs**: Standard Gemini REST requests omit `body.model` and encode the model in the request URL (`/models/{model}:generateContent`), whereas `cloudcode-pa.googleapis.com` envelopes put `model` at the top level and responses report `modelVersion`. Also, response model can differ from request model (e.g. provider upgrade mid-request).
+3. **Streaming responses are reconstructions**: rebuilt bodies drop headers and `_session_id`; a truncated stream yields partial text. For per-chunk truth use `response_chunk` records in the raw JSONL — prefer `content.type` (Anthropic/Responses) or `candidates`/`usageMetadata` (Gemini) over `_event_type`.
+4. **Masked ≠ safe**: `Authorization` / `x-api-key` / `x-goog-api-key` headers and `?key=` query params are masked, though header masking can retain key fragments after punctuation. Never republish them.
+5. **Usage fields differ per format** (`input_tokens` vs `prompt_tokens` vs `promptTokenCount`, plus Gemini `thoughtsTokenCount` alongside `candidatesTokenCount`); never sum raw fields across formats — that's what `lli_report.py` normalizes.
 6. **Non-LLI JSON**: the tool only captures known LLM API endpoints (Anthropic/OpenAI/Google/etc. + `--include` patterns). Other traffic is absent by design.
 
 ## Web UI alternative

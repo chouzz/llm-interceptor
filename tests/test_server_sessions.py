@@ -5,7 +5,12 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from lli.server import StaticTracesProvider, _is_openai_responses_request, create_app
+from lli.server import (
+    StaticTracesProvider,
+    _is_gemini_request,
+    _is_openai_responses_request,
+    create_app,
+)
 from lli.watch import WatchManager
 
 
@@ -48,6 +53,37 @@ def test_is_openai_responses_request_body_fallback_requires_signals() -> None:
     # Chat completions style bodies are never Responses requests
     assert not _is_openai_responses_request(
         {"model": "gpt-4", "messages": [{"role": "user", "content": "hi"}]}
+    )
+
+
+def test_is_gemini_request_url_and_body_detection() -> None:
+    """Detect Gemini AI Studio, Vertex AI, and Cloud Code Assist without false positives."""
+    ai_studio_url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+    vertex_url = "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent"
+    cca_url = "https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse"
+
+    gemini_body = {"contents": [{"role": "user", "parts": [{"text": "hello"}]}]}
+    cca_body = {"model": "gemini-2.5-pro", "project": "p", "request": gemini_body}
+
+    assert _is_gemini_request(gemini_body, ai_studio_url)
+    assert _is_gemini_request(gemini_body, vertex_url)
+    assert _is_gemini_request(cca_body, cca_url)
+    assert _is_gemini_request(gemini_body)
+    assert _is_gemini_request(cca_body)
+    assert _is_gemini_request({"systemInstruction": {"parts": [{"text": "sys"}]}})
+
+    # OpenAI compatibility endpoint on generativelanguage.googleapis.com must NOT match
+    assert not _is_gemini_request(
+        {"model": "gemini-2.5-flash", "messages": [{"role": "user", "content": "hi"}]},
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    )
+    assert not _is_gemini_request(
+        {"model": "claude-sonnet-4-5", "system": "sys", "messages": []},
+        "https://api.anthropic.com/v1/messages",
+    )
+    assert not _is_gemini_request(
+        {"model": "gpt-5-mini", "input": "hi"},
+        "https://api.openai.com/v1/responses",
     )
 
 
@@ -403,3 +439,245 @@ def test_static_traces_provider_serves_sessions(tmp_path: Path) -> None:
     detail = client.get("/api/sessions/session_20260101_120000_123456/exchanges/001")
     assert detail.status_code == 200
     assert detail.json()["pair"]["request"]["body"]["model"] == "claude-sonnet-4-5"
+
+
+def test_api_sessions_support_gemini_ai_studio_payloads(tmp_path: Path) -> None:
+    """AI Studio Gemini exchanges expose URL model, system key, tools, and usage+thoughts."""
+    session_dir = tmp_path / "session_20260101_120000_000001"
+    session_dir.mkdir(parents=True, exist_ok=True)
+
+    _write_json(
+        session_dir / "001_request_test.json",
+        {
+            "type": "request",
+            "id": "req-gem-1",
+            "timestamp": "2026-01-01T12:00:00Z",
+            "method": "POST",
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse&key=***MASKED***",
+            "body": {
+                "systemInstruction": {"parts": [{"text": "You are a helpful coding assistant."}]},
+                "contents": [{"role": "user", "parts": [{"text": "Read foo.py"}]}],
+                "tools": [
+                    {
+                        "functionDeclarations": [
+                            {
+                                "name": "read_file",
+                                "description": "Read a file",
+                                "parameters": {"type": "object"},
+                            }
+                        ]
+                    }
+                ],
+            },
+        },
+    )
+    _write_json(
+        session_dir / "001_response_test.json",
+        {
+            "type": "response",
+            "request_id": "req-gem-1",
+            "timestamp": "2026-01-01T12:00:02Z",
+            "status_code": 200,
+            "latency_ms": 800,
+            "body": {
+                "candidates": [
+                    {
+                        "index": 0,
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {"thought": True, "text": "Checking foo.py"},
+                                {"functionCall": {"name": "read_file", "args": {"path": "foo.py"}}},
+                                {"functionCall": {"name": "grep", "args": {"q": "main"}}},
+                            ],
+                        },
+                        "finishReason": "STOP",
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 100,
+                    "candidatesTokenCount": 40,
+                    "thoughtsTokenCount": 60,
+                    "cachedContentTokenCount": 25,
+                    "totalTokenCount": 200,
+                },
+                "modelVersion": "gemini-2.5-pro",
+            },
+        },
+    )
+
+    app = create_app(StaticTracesProvider(output_dir=tmp_path))
+    client = TestClient(app)
+
+    overview = client.get("/api/sessions/session_20260101_120000_000001")
+    assert overview.status_code == 200
+    exchange = overview.json()["exchanges"][0]
+    assert exchange["model"] == "gemini-2.5-pro"
+    assert exchange["system_prompt_key"]
+    assert exchange["tool_names"] == ["read_file", "grep"]
+    assert exchange["usage"] == {
+        "input_tokens": 100,
+        "output_tokens": 100,
+        "total_tokens": 200,
+    }
+
+
+def test_api_sessions_support_vertex_cloudcode_and_openai_compat(tmp_path: Path) -> None:
+    """Vertex AI, Cloud Code Assist envelopes, modelVersion fallback, and OpenAI compat."""
+    session_dir = tmp_path / "session_20260101_120000_000002"
+    session_dir.mkdir(parents=True, exist_ok=True)
+
+    # 001: Vertex AI URL model extraction
+    _write_json(
+        session_dir / "001_request_test.json",
+        {
+            "type": "request",
+            "id": "req-vtx",
+            "timestamp": "2026-01-01T12:00:00Z",
+            "method": "POST",
+            "url": "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent",
+            "body": {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]},
+        },
+    )
+    _write_json(
+        session_dir / "001_response_test.json",
+        {
+            "type": "response",
+            "request_id": "req-vtx",
+            "timestamp": "2026-01-01T12:00:01Z",
+            "status_code": 200,
+            "latency_ms": 200,
+            "body": {
+                "candidates": [{"content": {"parts": [{"text": "hello"}]}}],
+                "usageMetadata": {
+                    "promptTokenCount": 5,
+                    "candidatesTokenCount": 2,
+                    "totalTokenCount": 7,
+                },
+            },
+        },
+    )
+
+    # 002: Cloud Code Assist envelope with models/ prefix and nested request/response
+    _write_json(
+        session_dir / "002_request_test.json",
+        {
+            "type": "request",
+            "id": "req-cca",
+            "timestamp": "2026-01-01T12:00:02Z",
+            "method": "POST",
+            "url": "https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse",
+            "body": {
+                "model": "models/gemini-2.5-pro",
+                "project": "my-project",
+                "request": {
+                    "systemInstruction": {"parts": [{"text": "Code Assist prompt"}]},
+                    "contents": [{"role": "user", "parts": [{"text": "run"}]}],
+                    "tools": [{"functionDeclarations": [{"name": "shell"}]}],
+                },
+            },
+        },
+    )
+    _write_json(
+        session_dir / "002_response_test.json",
+        {
+            "type": "response",
+            "request_id": "req-cca",
+            "timestamp": "2026-01-01T12:00:03Z",
+            "status_code": 200,
+            "latency_ms": 300,
+            "body": {
+                "response": {
+                    "candidates": [{"content": {"parts": [{"text": "ok"}]}}],
+                    "usageMetadata": {
+                        "promptTokenCount": 10,
+                        "candidatesTokenCount": 4,
+                        "totalTokenCount": 14,
+                    },
+                },
+                "traceId": "trace-123",
+            },
+        },
+    )
+
+    # 003: Fallback to response modelVersion when request has no model and no /models/ URL
+    _write_json(
+        session_dir / "003_request_test.json",
+        {
+            "type": "request",
+            "id": "req-fb",
+            "timestamp": "2026-01-01T12:00:04Z",
+            "method": "POST",
+            "url": "https://cloudcode-pa.googleapis.com/v1internal:generateContent",
+            "body": {"request": {"contents": [{"role": "user", "parts": [{"text": "ping"}]}]}},
+        },
+    )
+    _write_json(
+        session_dir / "003_response_test.json",
+        {
+            "type": "response",
+            "request_id": "req-fb",
+            "timestamp": "2026-01-01T12:00:05Z",
+            "status_code": 200,
+            "latency_ms": 100,
+            "body": {
+                "response": {
+                    "modelVersion": "gemini-2.5-flash-001",
+                    "candidates": [{"content": {"parts": [{"text": "pong"}]}}],
+                }
+            },
+        },
+    )
+
+    # 004: OpenAI-compat endpoint on generativelanguage.googleapis.com
+    _write_json(
+        session_dir / "004_request_test.json",
+        {
+            "type": "request",
+            "id": "req-oai-compat",
+            "timestamp": "2026-01-01T12:00:06Z",
+            "method": "POST",
+            "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "body": {
+                "model": "gemini-2.5-flash",
+                "messages": [
+                    {"role": "system", "content": "Be brief"},
+                    {"role": "user", "content": "Hi"},
+                ],
+            },
+        },
+    )
+    _write_json(
+        session_dir / "004_response_test.json",
+        {
+            "type": "response",
+            "request_id": "req-oai-compat",
+            "timestamp": "2026-01-01T12:00:07Z",
+            "status_code": 200,
+            "latency_ms": 120,
+            "body": {
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hi!"}}],
+                "usage": {"prompt_tokens": 8, "completion_tokens": 2, "total_tokens": 10},
+            },
+        },
+    )
+
+    app = create_app(StaticTracesProvider(output_dir=tmp_path))
+    client = TestClient(app)
+    res = client.get("/api/sessions/session_20260101_120000_000002")
+    assert res.status_code == 200
+    exchanges = res.json()["exchanges"]
+
+    assert exchanges[0]["model"] == "gemini-2.5-flash"
+    assert exchanges[0]["usage"]["total_tokens"] == 7
+
+    assert exchanges[1]["model"] == "gemini-2.5-pro"
+    assert exchanges[1]["system_prompt_key"]
+    assert exchanges[1]["tool_names"] == ["shell"]
+    assert exchanges[1]["usage"] == {"input_tokens": 10, "output_tokens": 4, "total_tokens": 14}
+
+    assert exchanges[2]["model"] == "gemini-2.5-flash-001"
+
+    assert exchanges[3]["model"] == "gemini-2.5-flash"
+    assert exchanges[3]["system_prompt_key"]
+    assert exchanges[3]["usage"] == {"input_tokens": 8, "output_tokens": 2, "total_tokens": 10}

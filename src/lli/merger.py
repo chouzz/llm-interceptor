@@ -15,6 +15,150 @@ from lli.logger import get_logger
 from lli.models import ToolCall
 from lli.storage import JSONLWriter, read_jsonl
 
+_ANTHROPIC_EVENT_TYPES = (
+    "message_start",
+    "content_block_start",
+    "content_block_delta",
+    "content_block_stop",
+    "message_delta",
+    "message_stop",
+    "ping",
+)
+_GEMINI_RESPONSE_KEYS = (
+    "candidates",
+    "usageMetadata",
+    "usage_metadata",
+    "promptFeedback",
+    "prompt_feedback",
+)
+_NON_TEXT_PART_KEYS = (
+    "functionCall",
+    "function_call",
+    "functionResponse",
+    "function_response",
+    "inlineData",
+    "inline_data",
+    "fileData",
+    "file_data",
+    "executableCode",
+    "executable_code",
+    "codeExecutionResult",
+    "code_execution_result",
+)
+
+
+def _is_gemini_chunk_payload(content: Any) -> bool:
+    """Return True if a response or SSE chunk payload looks like Gemini API JSON."""
+    if not isinstance(content, dict):
+        return False
+
+    content_type = content.get("type", "")
+    if content_type in _ANTHROPIC_EVENT_TYPES:
+        return False
+    if isinstance(content_type, str) and content_type.startswith("response."):
+        return False
+    if "choices" in content:
+        return False
+
+    if any(key in content for key in _GEMINI_RESPONSE_KEYS):
+        return True
+
+    inner = content.get("response")
+    if isinstance(inner, dict) and any(key in inner for key in _GEMINI_RESPONSE_KEYS):
+        return True
+
+    return False
+
+
+def _unwrap_gemini_inner(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return the inner Gemini response dict, unwrapping Cloud Code Assist envelopes."""
+    inner = payload.get("response")
+    if isinstance(inner, dict) and any(key in inner for key in _GEMINI_RESPONSE_KEYS):
+        return inner
+    return payload
+
+
+def _merge_gemini_part(parts: list[dict[str, Any]], part: dict[str, Any]) -> None:
+    """Merge a Gemini content part into an accumulated parts list."""
+    has_text = isinstance(part.get("text"), str)
+    has_non_text = any(key in part for key in _NON_TEXT_PART_KEYS)
+    is_thought = bool(part.get("thought"))
+    sig_key = (
+        "thoughtSignature"
+        if "thoughtSignature" in part
+        else ("thought_signature" if "thought_signature" in part else None)
+    )
+
+    if has_text and not has_non_text and parts:
+        prev = parts[-1]
+        prev_has_text = isinstance(prev.get("text"), str)
+        prev_has_non_text = any(key in prev for key in _NON_TEXT_PART_KEYS)
+        prev_is_thought = bool(prev.get("thought"))
+        prev_has_sig = "thoughtSignature" in prev or "thought_signature" in prev
+        if (
+            prev_has_text
+            and not prev_has_non_text
+            and prev_is_thought == is_thought
+            and not (prev_has_sig and part["text"])
+        ):
+            prev["text"] += part["text"]
+            if sig_key and part.get(sig_key):
+                prev[sig_key] = part[sig_key]
+            return
+
+    parts.append(copy.deepcopy(part))
+
+
+def _extract_gemini_text_from_payload(payload: dict[str, Any]) -> list[str]:
+    """Extract non-thought text parts from a Gemini response or chunk payload."""
+    inner = _unwrap_gemini_inner(payload)
+    texts: list[str] = []
+    candidates = inner.get("candidates")
+    if not isinstance(candidates, list):
+        return texts
+    for cand in candidates:
+        if not isinstance(cand, dict):
+            continue
+        cand_content = cand.get("content")
+        if not isinstance(cand_content, dict):
+            continue
+        for part in cand_content.get("parts") or []:
+            if (
+                isinstance(part, dict)
+                and isinstance(part.get("text"), str)
+                and not part.get("thought")
+            ):
+                texts.append(part["text"])
+    return texts
+
+
+def _extract_gemini_tool_calls_from_payload(payload: dict[str, Any]) -> list[ToolCall]:
+    """Extract functionCall tool calls from a Gemini response or chunk payload."""
+    inner = _unwrap_gemini_inner(payload)
+    calls: list[ToolCall] = []
+    candidates = inner.get("candidates")
+    if not isinstance(candidates, list):
+        return calls
+    for cand in candidates:
+        if not isinstance(cand, dict):
+            continue
+        cand_content = cand.get("content")
+        if not isinstance(cand_content, dict):
+            continue
+        for part in cand_content.get("parts") or []:
+            if not isinstance(part, dict):
+                continue
+            fc = part.get("functionCall") or part.get("function_call")
+            if isinstance(fc, dict):
+                calls.append(
+                    ToolCall(
+                        id=str(fc.get("id") or ""),
+                        name=str(fc.get("name") or ""),
+                        input=fc.get("args"),
+                    )
+                )
+    return calls
+
 
 class StreamMerger:
     """
@@ -140,6 +284,8 @@ class StreamMerger:
                         response = self._rebuild_openai_responses_response(
                             request_id, request_chunks, meta
                         )
+                    elif api_format == "gemini":
+                        response = self._rebuild_gemini_response(request_id, request_chunks, meta)
                     else:
                         response = self._rebuild_openai_response(request_id, request_chunks, meta)
 
@@ -149,8 +295,19 @@ class StreamMerger:
 
                 elif request_id in non_streaming:
                     # Non-streaming request - write request then response as-is
+                    # (unless the body is a Gemini JSON-array streaming response)
                     writer.write_record(request)
-                    writer.write_record(non_streaming[request_id])
+                    resp_record = non_streaming[request_id]
+                    resp_body = resp_record.get("body")
+                    if (
+                        isinstance(resp_body, list)
+                        and resp_body
+                        and all(isinstance(item, dict) for item in resp_body)
+                        and any(_is_gemini_chunk_payload(item) for item in resp_body)
+                    ):
+                        merged_body = self._rebuild_gemini_body(resp_body)
+                        resp_record = {**resp_record, "body": merged_body}
+                    writer.write_record(resp_record)
                     stats["non_streaming_requests"] += 1
 
                 else:
@@ -169,13 +326,13 @@ class StreamMerger:
 
     def _detect_api_format(self, chunks: list[dict[str, Any]]) -> str:
         """
-        Detect whether chunks are from Anthropic or OpenAI API.
+        Detect which LLM API format produced the streaming chunks.
 
         Args:
             chunks: List of response chunk records
 
         Returns:
-            "anthropic", "openai" (chat completions) or "openai_responses"
+            "anthropic", "openai" (chat completions), "openai_responses", or "gemini"
         """
         for chunk in chunks:
             content = chunk.get("content", {})
@@ -184,15 +341,7 @@ class StreamMerger:
 
             # Anthropic format indicators
             content_type = content.get("type", "")
-            if content_type in (
-                "message_start",
-                "content_block_start",
-                "content_block_delta",
-                "content_block_stop",
-                "message_delta",
-                "message_stop",
-                "ping",
-            ):
+            if content_type in _ANTHROPIC_EVENT_TYPES:
                 return "anthropic"
 
             # OpenAI Responses API format indicators
@@ -204,6 +353,10 @@ class StreamMerger:
             # OpenAI chat completions format indicators
             if "choices" in content:
                 return "openai"
+
+            # Gemini format indicators (direct or Cloud Code Assist envelope)
+            if _is_gemini_chunk_payload(content):
+                return "gemini"
 
         # Default to anthropic
         return "anthropic"
@@ -747,6 +900,155 @@ class StreamMerger:
 
         return response
 
+    def _rebuild_gemini_body(self, payloads: list[dict[str, Any]]) -> dict[str, Any]:
+        """Rebuild a complete Gemini GenerateContentResponse from chunk payloads.
+
+        Supports both direct Gemini payloads (AI Studio / Vertex AI) and
+        Cloud Code Assist envelope payloads (`{"response": {...}, ...}`).
+        """
+        wrapped = any(
+            isinstance(p.get("response"), dict)
+            and any(key in p["response"] for key in _GEMINI_RESPONSE_KEYS)
+            for p in payloads
+        )
+
+        envelope_extras: dict[str, Any] = {}
+        candidates_by_index: dict[int, dict[str, Any]] = {}
+        parts_by_index: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        usage_metadata: dict[str, Any] = {}
+        usage_key = "usageMetadata"
+        top_level_meta: dict[str, Any] = {}
+
+        top_level_keys = (
+            "modelVersion",
+            "model_version",
+            "responseId",
+            "response_id",
+            "createTime",
+            "create_time",
+            "promptFeedback",
+            "prompt_feedback",
+            "error",
+        )
+
+        for payload in payloads:
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("done") is True and len(payload) == 1:
+                continue
+
+            if wrapped:
+                for key, val in payload.items():
+                    if key not in ("response", "_event_type") and val is not None:
+                        envelope_extras[key] = copy.deepcopy(val)
+                inner_raw = payload.get("response")
+                if not isinstance(inner_raw, dict):
+                    continue
+                inner = inner_raw
+            else:
+                inner = payload
+
+            for key in top_level_keys:
+                val = inner.get(key)
+                if val is not None and val not in ("", {}, []):
+                    top_level_meta[key] = copy.deepcopy(val)
+
+            for ukey in ("usageMetadata", "usage_metadata"):
+                chunk_usage = inner.get(ukey)
+                if isinstance(chunk_usage, dict) and chunk_usage:
+                    usage_key = ukey
+                    usage_metadata.update(copy.deepcopy(chunk_usage))
+
+            candidates = inner.get("candidates")
+            if not isinstance(candidates, list):
+                continue
+
+            for cand in candidates:
+                if not isinstance(cand, dict):
+                    continue
+                raw_idx = cand.get("index", 0)
+                idx = (
+                    raw_idx
+                    if isinstance(raw_idx, int) and not isinstance(raw_idx, bool)
+                    else (int(raw_idx) if isinstance(raw_idx, str) and raw_idx.isdigit() else 0)
+                )
+                entry = candidates_by_index.setdefault(
+                    idx,
+                    {"index": idx, "content": {"role": "model", "parts": []}},
+                )
+
+                cand_content = cand.get("content")
+                if isinstance(cand_content, dict):
+                    role = cand_content.get("role")
+                    if isinstance(role, str) and role:
+                        entry["content"]["role"] = role
+                    parts = cand_content.get("parts")
+                    if isinstance(parts, list):
+                        for part in parts:
+                            if isinstance(part, dict):
+                                _merge_gemini_part(parts_by_index[idx], part)
+
+                for key, val in cand.items():
+                    if key in ("index", "content") or val is None:
+                        continue
+                    if isinstance(val, dict | list) and not val and key in entry:
+                        continue
+                    entry[key] = copy.deepcopy(val)
+
+        rebuilt_candidates: list[dict[str, Any]] = []
+        for idx in sorted(candidates_by_index.keys()):
+            cand_copy = copy.deepcopy(candidates_by_index[idx])
+            cand_copy["content"]["parts"] = parts_by_index[idx]
+            rebuilt_candidates.append(cand_copy)
+
+        inner_body: dict[str, Any] = {"candidates": rebuilt_candidates}
+        if usage_metadata:
+            inner_body[usage_key] = usage_metadata
+        for key, val in top_level_meta.items():
+            inner_body[key] = val
+
+        if wrapped:
+            return {**envelope_extras, "response": inner_body}
+        return inner_body
+
+    def _rebuild_gemini_response(
+        self,
+        request_id: str,
+        chunks: list[dict[str, Any]],
+        meta: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Rebuild a complete Gemini API response from streaming chunks."""
+        status_code = meta.get("status_code", 200)
+        timestamp = None
+        headers: dict[str, str] = {}
+        payloads: list[dict[str, Any]] = []
+
+        for chunk in chunks:
+            if timestamp is None:
+                timestamp = chunk.get("timestamp")
+                status_code = chunk.get("status_code", status_code)
+                headers = chunk.get("headers", {})
+            content = chunk.get("content")
+            if isinstance(content, dict):
+                payloads.append(content)
+
+        body = self._rebuild_gemini_body(payloads)
+
+        response: dict[str, Any] = {
+            "type": "response",
+            "request_id": request_id,
+            "status_code": status_code,
+            "body": body,
+            "latency_ms": meta.get("total_latency_ms", 0),
+        }
+
+        if timestamp:
+            response["timestamp"] = timestamp
+        if headers:
+            response["headers"] = headers
+
+        return response
+
     def _extract_text_from_chunks(self, chunks: list[dict[str, Any]]) -> str:
         """Extract the complete response text from streaming chunks."""
         text_parts: list[str] = []
@@ -765,6 +1067,11 @@ class StreamMerger:
                         delta_text = content.get("delta", "")
                         if isinstance(delta_text, str) and delta_text:
                             text_parts.append(delta_text)
+                    continue
+
+                # Gemini format (direct or Cloud Code Assist envelope)
+                if _is_gemini_chunk_payload(content):
+                    text_parts.extend(_extract_gemini_text_from_payload(content))
                     continue
 
                 # Anthropic format
@@ -810,10 +1117,14 @@ class StreamMerger:
         2. response.function_call_arguments.delta: partial JSON fragments
         3. response.output_item.done / response.function_call_arguments.done:
            the complete item/arguments
+
+        Tool calls in Gemini streaming format arrive as complete functionCall parts
+        inside candidates[].content.parts[].
         """
         # Track tool calls by their content block index
         tool_call_data: dict[int, dict[str, Any]] = {}
         tool_input_parts: dict[int, list[str]] = defaultdict(list)
+        gemini_tool_calls: list[ToolCall] = []
 
         for chunk in chunks:
             content = chunk.get("content", {})
@@ -847,6 +1158,11 @@ class StreamMerger:
                     arguments = content.get("arguments", "")
                     if arguments:
                         tool_input_parts[output_index] = [arguments]
+                continue
+
+            # Gemini format
+            if _is_gemini_chunk_payload(content):
+                gemini_tool_calls.extend(_extract_gemini_tool_calls_from_payload(content))
                 continue
 
             index = content.get("index")
@@ -894,10 +1210,26 @@ class StreamMerger:
                 )
             )
 
+        tool_calls.extend(gemini_tool_calls)
         return tool_calls
 
-    def _extract_text_from_body(self, body: dict[str, Any]) -> str:
+    def _extract_text_from_body(self, body: dict[str, Any] | list[Any]) -> str:
         """Extract text from a non-streaming response body."""
+        # Gemini JSON-array streaming response
+        if isinstance(body, list):
+            if any(_is_gemini_chunk_payload(item) for item in body):
+                return "".join(
+                    text
+                    for item in body
+                    if isinstance(item, dict)
+                    for text in _extract_gemini_text_from_payload(item)
+                )
+            return json.dumps(body)
+
+        # Gemini format (direct or Cloud Code Assist envelope)
+        if _is_gemini_chunk_payload(body):
+            return "".join(_extract_gemini_text_from_payload(body))
+
         # Anthropic format
         if "content" in body:
             content = body["content"]
@@ -938,13 +1270,25 @@ class StreamMerger:
         # Fallback: JSON dump
         return json.dumps(body)
 
-    def _extract_tool_calls_from_body(self, body: dict[str, Any]) -> list[ToolCall]:
+    def _extract_tool_calls_from_body(self, body: dict[str, Any] | list[Any]) -> list[ToolCall]:
         """Extract tool calls from a non-streaming response body.
 
         In Anthropic's non-streaming format, tool calls appear as content blocks
         with type="tool_use" in the content array.
         """
         tool_calls: list[ToolCall] = []
+
+        # Gemini JSON-array streaming response
+        if isinstance(body, list):
+            if any(_is_gemini_chunk_payload(item) for item in body):
+                for item in body:
+                    if isinstance(item, dict):
+                        tool_calls.extend(_extract_gemini_tool_calls_from_payload(item))
+            return tool_calls
+
+        # Gemini format (direct or Cloud Code Assist envelope)
+        if _is_gemini_chunk_payload(body):
+            return _extract_gemini_tool_calls_from_payload(body)
 
         # Anthropic format
         if "content" in body:

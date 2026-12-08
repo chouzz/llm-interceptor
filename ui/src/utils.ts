@@ -11,7 +11,7 @@ import type {
 } from './types';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null;
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const asString = (value: unknown, fallback = ''): string =>
   typeof value === 'string' ? value : fallback;
@@ -77,6 +77,145 @@ const isOpenAIResponsesFormat = (body: unknown, url?: string): boolean => {
   );
 };
 
+const GEMINI_OPENAI_COMPAT_RE = /\/openai(?:\/|\?|#|$)/i;
+const GEMINI_URL_ACTION_RE = /:(?:streamGenerateContent|generateContent|countTokens)(?:\?|#|$)/i;
+const GEMINI_MODEL_PATH_RE = /\/models\/([^/:?#]+)/;
+
+const GEMINI_REQUEST_KEYS = [
+  'contents',
+  'systemInstruction',
+  'system_instruction',
+  'tools',
+  'generationConfig',
+  'generation_config',
+] as const;
+
+const GEMINI_RESPONSE_KEYS = [
+  'candidates',
+  'usageMetadata',
+  'usage_metadata',
+  'promptFeedback',
+  'prompt_feedback',
+  'modelVersion',
+  'model_version',
+] as const;
+
+const GEMINI_BUILTIN_TOOL_KEYS = [
+  'googleSearch',
+  'google_search',
+  'googleSearchRetrieval',
+  'google_search_retrieval',
+  'codeExecution',
+  'code_execution',
+  'urlContext',
+  'url_context',
+  'googleMaps',
+  'google_maps',
+  'computerUse',
+  'computer_use',
+  'fileSearch',
+  'file_search',
+] as const;
+
+const unwrapGeminiRequest = (body: unknown): Record<string, unknown> | null => {
+  if (!isRecord(body)) return null;
+  if (
+    isRecord(body.request) &&
+    GEMINI_REQUEST_KEYS.some((key) => key in (body.request as Record<string, unknown>))
+  ) {
+    return body.request;
+  }
+  return body;
+};
+
+const unwrapGeminiResponse = (body: unknown): Record<string, unknown> | null => {
+  if (!isRecord(body)) return null;
+  if (
+    isRecord(body.response) &&
+    GEMINI_RESPONSE_KEYS.some((key) => key in (body.response as Record<string, unknown>))
+  ) {
+    return body.response;
+  }
+  return body;
+};
+
+const isGeminiFormat = (body: unknown, url?: string): boolean => {
+  if (!isRecord(body)) return false;
+  if (typeof url === 'string' && url && GEMINI_OPENAI_COMPAT_RE.test(url)) {
+    return false;
+  }
+  if ('messages' in body) return false;
+  if (typeof url === 'string' && url && GEMINI_URL_ACTION_RE.test(url)) {
+    return true;
+  }
+  const inner = unwrapGeminiRequest(body);
+  if (!inner) return false;
+  if ('contents' in inner || 'systemInstruction' in inner || 'system_instruction' in inner) {
+    return true;
+  }
+  const tools = inner.tools;
+  if (
+    Array.isArray(tools) &&
+    tools.some((t) => isRecord(t) && ('functionDeclarations' in t || 'function_declarations' in t))
+  ) {
+    return true;
+  }
+  return false;
+};
+
+const cleanModelName = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed.startsWith('models/') ? trimmed.slice('models/'.length) : trimmed;
+};
+
+const extractGeminiModel = (reqBody: unknown, url?: string, respBody?: unknown): string => {
+  if (isRecord(reqBody)) {
+    const reqModel = cleanModelName(reqBody.model);
+    if (reqModel) return reqModel;
+  }
+  if (typeof url === 'string' && url) {
+    const match = url.match(GEMINI_MODEL_PATH_RE);
+    if (match?.[1]) return match[1];
+  }
+  const checkResp = (candidate: unknown): string | undefined => {
+    const inner = unwrapGeminiResponse(candidate);
+    if (!inner) return undefined;
+    return (
+      cleanModelName(inner.modelVersion) ??
+      cleanModelName(inner.model_version) ??
+      cleanModelName(inner.model)
+    );
+  };
+  if (Array.isArray(respBody)) {
+    for (let i = respBody.length - 1; i >= 0; i -= 1) {
+      const m = checkResp(respBody[i]);
+      if (m) return m;
+    }
+  } else {
+    const m = checkResp(respBody);
+    if (m) return m;
+  }
+  return 'unknown-model';
+};
+
+const extractUsagePayload = (respBody: unknown): unknown => {
+  if (Array.isArray(respBody)) {
+    for (let i = respBody.length - 1; i >= 0; i -= 1) {
+      const found = extractUsagePayload(respBody[i]);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+  const inner = unwrapGeminiResponse(respBody);
+  if (!inner) return undefined;
+  if ('usage' in inner && inner.usage !== undefined) return inner.usage;
+  if ('usageMetadata' in inner && inner.usageMetadata !== undefined) return inner.usageMetadata;
+  if ('usage_metadata' in inner && inner.usage_metadata !== undefined) return inner.usage_metadata;
+  return undefined;
+};
+
 /**
  * Normalizes provider-specific token usage stats into {input_tokens, output_tokens}.
  */
@@ -86,9 +225,21 @@ const normalizeUsageMetrics = (rawUsage: unknown) => {
   const safeNumber = (value: unknown): number | undefined =>
     typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
-  const inputRaw = isRecord(rawUsage) ? rawUsage.input_tokens ?? rawUsage.prompt_tokens : undefined;
-  const outputRaw = isRecord(rawUsage) ? rawUsage.output_tokens ?? rawUsage.completion_tokens : undefined;
-  const totalRaw = isRecord(rawUsage) ? rawUsage.total_tokens : undefined;
+  const inputRaw =
+    rawUsage.input_tokens ??
+    rawUsage.prompt_tokens ??
+    rawUsage.promptTokenCount ??
+    rawUsage.prompt_token_count;
+  let outputRaw = rawUsage.output_tokens ?? rawUsage.completion_tokens;
+  if (outputRaw === undefined) {
+    const cand = safeNumber(rawUsage.candidatesTokenCount ?? rawUsage.candidates_token_count);
+    const thoughts = safeNumber(rawUsage.thoughtsTokenCount ?? rawUsage.thoughts_token_count);
+    if (cand !== undefined || thoughts !== undefined) {
+      outputRaw = (cand ?? 0) + (thoughts ?? 0);
+    }
+  }
+  const totalRaw =
+    rawUsage.total_tokens ?? rawUsage.totalTokenCount ?? rawUsage.total_token_count;
 
   let input = safeNumber(inputRaw);
   let output = safeNumber(outputRaw);
@@ -369,6 +520,239 @@ const normalizeOpenAIResponsesRequest = (
   return { system, messages, tools, model };
 };
 
+const formatInlineDataSize = (base64Data: unknown): string => {
+  if (typeof base64Data !== 'string' || !base64Data) return 'empty';
+  const approxBytes = Math.floor((base64Data.length * 3) / 4);
+  if (approxBytes >= 1024) {
+    return `${(approxBytes / 1024).toFixed(1)} KB base64`;
+  }
+  return `${approxBytes} B base64`;
+};
+
+const normalizeGeminiParts = (parts: unknown): Record<string, unknown>[] => {
+  if (!Array.isArray(parts)) return [];
+  const blocks: Record<string, unknown>[] = [];
+
+  parts.forEach((part) => {
+    if (!isRecord(part)) {
+      if (typeof part === 'string' && part) {
+        blocks.push({ type: 'text', text: part });
+      }
+      return;
+    }
+
+    if (part.thought === true && typeof part.text === 'string') {
+      if (part.text) {
+        blocks.push({ type: 'thinking', thinking: part.text });
+      }
+      return;
+    }
+
+    const fc = isRecord(part.functionCall)
+      ? part.functionCall
+      : isRecord(part.function_call)
+        ? part.function_call
+        : null;
+    if (fc) {
+      let input: unknown = {};
+      if (typeof fc.args === 'string') {
+        try {
+          input = JSON.parse(fc.args);
+        } catch {
+          input = { error: 'Failed to parse arguments', raw: fc.args };
+        }
+      } else if (fc.args !== undefined) {
+        input = fc.args;
+      }
+      const name = asString(fc.name, 'unknown');
+      blocks.push({
+        type: 'tool_use',
+        id: fc.id ?? name,
+        name,
+        input,
+      });
+      return;
+    }
+
+    const fr = isRecord(part.functionResponse)
+      ? part.functionResponse
+      : isRecord(part.function_response)
+        ? part.function_response
+        : null;
+    if (fr) {
+      const toolUseId = asString(fr.id) || asString(fr.name) || 'unknown';
+      blocks.push({
+        type: 'tool_result',
+        tool_use_id: toolUseId,
+        content: fr.response !== undefined ? fr.response : fr,
+      });
+      return;
+    }
+
+    const execCode = isRecord(part.executableCode)
+      ? part.executableCode
+      : isRecord(part.executable_code)
+        ? part.executable_code
+        : null;
+    if (execCode) {
+      const lang = asString(execCode.language, '').toLowerCase();
+      const code = asString(execCode.code, '');
+      blocks.push({ type: 'text', text: `\`\`\`${lang}\n${code}\n\`\`\`` });
+      return;
+    }
+
+    const execResult = isRecord(part.codeExecutionResult)
+      ? part.codeExecutionResult
+      : isRecord(part.code_execution_result)
+        ? part.code_execution_result
+        : null;
+    if (execResult) {
+      const outcome = asString(execResult.outcome, 'RESULT');
+      const output = asString(execResult.output, '');
+      blocks.push({ type: 'text', text: `[Code Execution (${outcome})]\n${output}` });
+      return;
+    }
+
+    const inlineData = isRecord(part.inlineData)
+      ? part.inlineData
+      : isRecord(part.inline_data)
+        ? part.inline_data
+        : null;
+    if (inlineData) {
+      const mimeType = asString(
+        inlineData.mimeType ?? inlineData.mime_type,
+        'application/octet-stream'
+      );
+      const sizeInfo = formatInlineDataSize(inlineData.data);
+      blocks.push({ type: 'text', text: `[inlineData: ${mimeType} (${sizeInfo})]` });
+      return;
+    }
+
+    const fileData = isRecord(part.fileData)
+      ? part.fileData
+      : isRecord(part.file_data)
+        ? part.file_data
+        : null;
+    if (fileData) {
+      const mimeType = asString(fileData.mimeType ?? fileData.mime_type, 'unknown');
+      const fileUri = asString(fileData.fileUri ?? fileData.file_uri, '');
+      blocks.push({ type: 'text', text: `[fileData: ${mimeType} — ${fileUri}]` });
+      return;
+    }
+
+    if (typeof part.text === 'string') {
+      if (part.text) {
+        blocks.push({ type: 'text', text: part.text });
+      }
+      return;
+    }
+
+    if ('thoughtSignature' in part || 'thought_signature' in part) {
+      return;
+    }
+
+    blocks.push({ type: 'text', text: JSON.stringify(part, null, 2) });
+  });
+
+  return blocks;
+};
+
+const extractGeminiResponseBlocks = (respBody: unknown): Record<string, unknown>[] => {
+  if (Array.isArray(respBody)) {
+    const allBlocks: Record<string, unknown>[] = [];
+    respBody.forEach((chunk) => {
+      allBlocks.push(...extractGeminiResponseBlocks(chunk));
+    });
+    return allBlocks;
+  }
+  const inner = unwrapGeminiResponse(respBody);
+  if (!inner || !Array.isArray(inner.candidates)) return [];
+  const blocks: Record<string, unknown>[] = [];
+  inner.candidates.forEach((cand) => {
+    if (!isRecord(cand) || !isRecord(cand.content)) return;
+    blocks.push(...normalizeGeminiParts(cand.content.parts));
+  });
+  return blocks;
+};
+
+/**
+ * Normalizes a Google Gemini API request body (direct or Cloud Code Assist envelope).
+ */
+const normalizeGeminiRequest = (
+  body: unknown,
+  url?: string,
+  respBody?: unknown
+): { system: string | undefined; messages: NormalizedMessage[]; tools: NormalizedTool[]; model: string } => {
+  const model = extractGeminiModel(body, url, respBody);
+  const inner = unwrapGeminiRequest(body);
+  if (!inner) {
+    return { system: undefined, messages: [], tools: [], model };
+  }
+
+  const si = inner.systemInstruction ?? inner.system_instruction;
+  let system: string | undefined;
+  if (typeof si === 'string') {
+    system = si.trim() ? si : undefined;
+  } else if (isRecord(si)) {
+    const siText = Array.isArray(si.parts)
+      ? si.parts
+          .map((p) => (isRecord(p) && typeof p.text === 'string' ? p.text : ''))
+          .filter(Boolean)
+          .join('\n')
+      : extractProviderTextContent(si);
+    system = siText.trim() ? siText : undefined;
+  }
+
+  const toolsSrc = Array.isArray(inner.tools) ? inner.tools : [];
+  const tools: NormalizedTool[] = [];
+  toolsSrc.forEach((t) => {
+    if (!isRecord(t)) return;
+    const decls = Array.isArray(t.functionDeclarations)
+      ? t.functionDeclarations
+      : Array.isArray(t.function_declarations)
+        ? t.function_declarations
+        : null;
+    if (decls) {
+      decls.forEach((fn) => {
+        if (!isRecord(fn)) return;
+        const tool: NormalizedTool = {
+          name: asString(fn.name, 'unknown'),
+          input_schema: fn.parameters ?? fn.parametersJsonSchema ?? fn.parameters_json_schema,
+        };
+        if (typeof fn.description === 'string') {
+          tool.description = fn.description;
+        }
+        tools.push(tool);
+      });
+    }
+    GEMINI_BUILTIN_TOOL_KEYS.forEach((key) => {
+      if (key in t) {
+        tools.push({
+          name: key,
+          description: 'Built-in Gemini tool',
+          input_schema: t[key],
+        });
+      }
+    });
+  });
+
+  const contentsSrc = Array.isArray(inner.contents) ? inner.contents : [];
+  const messages: NormalizedMessage[] = contentsSrc
+    .filter((item): item is Record<string, unknown> => isRecord(item))
+    .map((item) => {
+      const rawRole = asString(item.role, 'user');
+      const role: NormalizedMessage['role'] =
+        rawRole === 'model' ? 'assistant' : rawRole === 'system' ? 'system' : 'user';
+      return {
+        role,
+        content: normalizeGeminiParts(item.parts),
+      };
+    })
+    .filter((msg) => !Array.isArray(msg.content) || msg.content.length > 0);
+
+  return { system, messages, tools, model };
+};
+
 /**
  * Normalizes an Anthropic-style request body into our standard format.
  */
@@ -441,17 +825,19 @@ const normalizeExchangePair = (
     : null;
 
   let responseContent: unknown = rawResponse?.body;
-  const usageData: unknown =
-    isRecord(rawResponse?.body) && 'usage' in rawResponse.body ? rawResponse.body.usage : undefined;
+  const usageData: unknown = extractUsagePayload(rawResponse?.body);
 
   try {
     const responsesFormat = isOpenAIResponsesFormat(rawRequest.body, rawRequest.url);
-    const openAIFormat = !responsesFormat && isOpenAIFormat(rawRequest.body);
+    const geminiFormat = !responsesFormat && isGeminiFormat(rawRequest.body, rawRequest.url);
+    const openAIFormat = !responsesFormat && !geminiFormat && isOpenAIFormat(rawRequest.body);
     const normalized = responsesFormat
       ? normalizeOpenAIResponsesRequest(rawRequest.body)
-      : openAIFormat
-        ? normalizeOpenAIRequest(rawRequest.body)
-        : normalizeAnthropicRequest(rawRequest.body);
+      : geminiFormat
+        ? normalizeGeminiRequest(rawRequest.body, rawRequest.url, rawResponse?.body)
+        : openAIFormat
+          ? normalizeOpenAIRequest(rawRequest.body)
+          : normalizeAnthropicRequest(rawRequest.body);
 
     if (responsesFormat) {
       // Responses API: extract blocks from the output items array
@@ -486,6 +872,11 @@ const normalizeExchangePair = (
         if (blocks.length > 0) {
           responseContent = blocks;
         }
+      }
+    } else if (geminiFormat) {
+      const blocks = extractGeminiResponseBlocks(rawResponse?.body);
+      if (blocks.length > 0) {
+        responseContent = blocks;
       }
     } else if (openAIFormat) {
       if (isRecord(rawResponse?.body) && Array.isArray(rawResponse.body.choices)) {
