@@ -19,7 +19,7 @@
 - **Hermes Agent Plugin (`integrations/hermes/`)** - Native zero-proxy observer plugin for [Hermes Agent](https://github.com/NousResearch/hermes-agent) to inspect its full system prompts, tool schemas, multi-turn calls, and token usage directly in Hermes Desktop
 - **Transparent Inspection** - See exactly what prompts are sent and what responses are received
 - **Streaming Support** - Captures both streaming (SSE) and non-streaming API responses
-- **Multi-Provider** - Works with Anthropic, OpenAI (Chat Completions and Responses API), Google, Groq, Together, Mistral, and more
+- **Multi-Provider** - Works with Anthropic, OpenAI (Chat Completions and Responses API), Google Gemini (AI Studio, Vertex AI, and Gemini CLI / Cloud Code Assist), Groq, Together, Mistral, and more
 - **Automatic Masking** - Protects API keys and sensitive data in logs
 - **Auto Processing** - Automatically merges and splits session data
 - **Cross-Platform** - Works on Windows, macOS, and Linux
@@ -263,7 +263,7 @@ that teaches coding agents (OpenCode, and any tool that reads the
 `.agents/skills` convention) to work with LLI captures:
 
 - summarize sessions (models, normalized token usage incl. cache, latency, tool calls, failed/orphan requests) via the bundled zero-dependency `lli_report.py`
-- look up exact JSON field paths per capture format (Anthropic Messages, OpenAI Chat Completions, OpenAI Responses) with ready-made jq snippets
+- - look up exact JSON field paths per capture format (Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, Google Gemini) with ready-made jq snippets
 - set up lli and run capture experiments (`lli run`) even when lli is not installed yet
 
 OpenCode discovers it automatically when you work inside this repository. To
@@ -510,7 +510,9 @@ LLI is pre-configured to capture traffic from:
 |----------|------------|
 | Anthropic | `api.anthropic.com` |
 | OpenAI (Chat Completions & Responses API) | `api.openai.com` |
-| Google | `generativelanguage.googleapis.com` |
+| Google Gemini (AI Studio) | `generativelanguage.googleapis.com` |
+| Google Gemini (Vertex AI) | `aiplatform.googleapis.com` |
+| Google Gemini CLI (Cloud Code Assist) | `cloudcode-pa.googleapis.com` (`:(stream)?generateContent`) |
 | Together | `api.together.xyz` |
 | Groq | `api.groq.com` |
 | Mistral | `api.mistral.ai` |

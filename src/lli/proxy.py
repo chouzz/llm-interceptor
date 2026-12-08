@@ -71,15 +71,16 @@ class WatchAddon:
     def request(self, flow: http.HTTPFlow) -> None:
         """Handle an outgoing request."""
         url = flow.request.pretty_url
+        masked_url = self._mask_url(url)
         method = flow.request.method
 
-        self._logger.debug("Intercepted request: %s %s", method, url)
+        self._logger.debug("Intercepted request: %s %s", method, masked_url)
 
         # Determine if we should capture this request
         should_capture = self.url_filter.should_capture(url)
 
         # Log summary for all requests
-        log_request_summary(method, url, captured=should_capture)
+        log_request_summary(method, masked_url, captured=should_capture)
 
         # Generate unique request ID and track timing for all requests
         request_id = str(uuid4())
@@ -88,7 +89,7 @@ class WatchAddon:
         self._request_times[flow_id] = time.time()
 
         if not should_capture:
-            self._logger.debug("URL not matched, skipping: %s", url)
+            self._logger.debug("URL not matched, skipping: %s", masked_url)
             return
 
         # Capture current session ID for this request
@@ -111,17 +112,18 @@ class WatchAddon:
             "id": request_id,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "method": method,
-            "url": url,
+            "url": masked_url,
             "headers": headers,
             "body": body,
         }
 
         self.watch_manager.write_record(record, session_id=session_id)
-        self._logger.debug("Captured request %s to %s", request_id[:8], url)
+        self._logger.debug("Captured request %s to %s", request_id[:8], masked_url)
 
     def response(self, flow: http.HTTPFlow) -> None:
         """Handle a response."""
         url = flow.request.pretty_url
+        masked_url = self._mask_url(url)
         method = flow.request.method
         status_code = flow.response.status_code
 
@@ -136,7 +138,7 @@ class WatchAddon:
         # Log summary for all responses
         log_request_summary(
             method,
-            url,
+            masked_url,
             status_code,
             latency_ms,
             captured=should_capture,
@@ -157,7 +159,7 @@ class WatchAddon:
         self._logger.debug(
             "Response received: %s %s (streaming=%s, content-type=%s)",
             status_code,
-            url,
+            masked_url,
             is_streaming,
             content_type,
         )
@@ -217,7 +219,7 @@ class WatchAddon:
 
         content_type = flow.response.headers.get("content-type", "")
         if "text/event-stream" in content_type:
-            self._logger.debug("Detected streaming response for %s", url)
+            self._logger.debug("Detected streaming response for %s", self._mask_url(url))
 
     def in_flight_count(self) -> int:
         """Return the number of in-flight flows (request seen, response pending).
@@ -246,9 +248,9 @@ class WatchAddon:
         if not content:
             return []
 
-        events = []
+        events: list[Any] = []
         try:
-            text = content.decode("utf-8")
+            text = content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
             raw_events = text.split("\n\n")
 
             for raw_event in raw_events:
@@ -256,20 +258,34 @@ class WatchAddon:
                 if not raw_event:
                     continue
 
+                event_type: str | None = None
+                data_lines: list[str] = []
+
                 for line in raw_event.split("\n"):
                     if line.startswith("data:"):
-                        data = line[5:].strip()
-                        if data == "[DONE]":
-                            events.append({"done": True})
-                        else:
-                            try:
-                                events.append(json.loads(data))
-                            except json.JSONDecodeError:
-                                events.append({"raw": data})
+                        payload = line[5:]
+                        if payload.startswith(" "):
+                            payload = payload[1:]
+                        data_lines.append(payload)
                     elif line.startswith("event:"):
                         event_type = line[6:].strip()
-                        if events and isinstance(events[-1], dict):
-                            events[-1]["_event_type"] = event_type
+
+                if not data_lines:
+                    continue
+
+                data = "\n".join(data_lines).strip()
+                if data == "[DONE]":
+                    event_obj: Any = {"done": True}
+                else:
+                    try:
+                        event_obj = json.loads(data)
+                    except json.JSONDecodeError:
+                        event_obj = {"raw": data}
+
+                if event_type and isinstance(event_obj, dict):
+                    event_obj["_event_type"] = event_type
+
+                events.append(event_obj)
 
             return events
 
@@ -314,12 +330,23 @@ class WatchAddon:
 
         return masked
 
-    # Pre-compiled regex patterns for API key masking
+    # Pre-compiled regex patterns for API key and URL query masking
+    _SENSITIVE_QUERY_RE = re.compile(r"([?&](?:key|api_key|apikey)=)[^&#]*", re.IGNORECASE)
     _MASK_PATTERNS = [
         (re.compile(r"(sk-[a-zA-Z0-9]{4})[a-zA-Z0-9]+"), r"\1***"),
+        (re.compile(r"(AIza[0-9A-Za-z_-]{4})[0-9A-Za-z_-]+"), r"\1***"),
         (re.compile(r"(Bearer\s+).*", re.IGNORECASE), r"\1***MASKED***"),
         (re.compile(r"([a-zA-Z0-9]{8})[a-zA-Z0-9]{24,}"), r"\1***"),
     ]
+
+    def _mask_url(self, url: str) -> str:
+        """Mask sensitive API key query parameters in URLs."""
+        if not self.masking_config.mask_auth_headers:
+            return url
+        return self._SENSITIVE_QUERY_RE.sub(
+            lambda match: f"{match.group(1)}{self.masking_config.mask_pattern}",
+            url,
+        )
 
     def _mask_api_key(self, value: str) -> str:
         """Mask an API key value."""

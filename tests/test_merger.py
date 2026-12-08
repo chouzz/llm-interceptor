@@ -201,6 +201,44 @@ class TestExtractTextFromChunks:
         result = merger._extract_text_from_chunks(chunks)
         assert result == "I cannot comply."
 
+    def test_gemini_text_excludes_thoughts(self, tmp_path: Path) -> None:
+        """Test extracting Gemini text from direct and wrapped chunks without thoughts."""
+        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+
+        chunks = [
+            {
+                "content": {
+                    "candidates": [
+                        {
+                            "content": {
+                                "role": "model",
+                                "parts": [
+                                    {"thought": True, "text": "Thinking..."},
+                                    {"text": "Hello "},
+                                ],
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "content": {
+                    "response": {
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": "Gemini!"}],
+                                }
+                            }
+                        ]
+                    }
+                }
+            },
+        ]
+
+        assert merger._extract_text_from_chunks(chunks) == "Hello Gemini!"
+
 
 class TestExtractToolCallsFromChunks:
     """Test tool call extraction from streaming chunks."""
@@ -575,6 +613,37 @@ class TestExtractTextFromBody:
         assert "unknown_field" in result
         assert "value" in result
 
+    def test_gemini_direct_and_wrapped_body(self, tmp_path: Path) -> None:
+        """Test extracting text from Gemini non-streaming and wrapped bodies."""
+        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+
+        direct_body = {
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {"thought": True, "text": "Internal note"},
+                            {"text": "Final answer"},
+                        ],
+                    }
+                }
+            ]
+        }
+        assert merger._extract_text_from_body(direct_body) == "Final answer"
+
+        wrapped_body = {
+            "response": direct_body,
+            "traceId": "trace-1",
+        }
+        assert merger._extract_text_from_body(wrapped_body) == "Final answer"
+
+        chunk_list_body = [
+            {"candidates": [{"content": {"parts": [{"text": "Part 1 "}]}}]},
+            {"candidates": [{"content": {"parts": [{"text": "Part 2"}]}}]},
+        ]
+        assert merger._extract_text_from_body(chunk_list_body) == "Part 1 Part 2"
+
 
 class TestExtractToolCallsFromBody:
     """Test tool call extraction from non-streaming response bodies."""
@@ -841,6 +910,37 @@ class TestDetectApiFormat:
 
         result = merger._detect_api_format(chunks)
         assert result == "anthropic"
+
+    def test_detect_gemini_direct_format(self, tmp_path: Path) -> None:
+        """Test detecting direct Gemini format from candidates/usageMetadata."""
+        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+
+        assert (
+            merger._detect_api_format(
+                [{"content": {"candidates": [{"content": {"parts": [{"text": "hi"}]}}]}}]
+            )
+            == "gemini"
+        )
+        assert (
+            merger._detect_api_format([{"content": {"usageMetadata": {"promptTokenCount": 5}}}])
+            == "gemini"
+        )
+
+    def test_detect_gemini_cloudcode_pa_envelope(self, tmp_path: Path) -> None:
+        """Test detecting Cloud Code Assist wrapped Gemini streaming chunks."""
+        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+
+        chunks = [
+            {
+                "content": {
+                    "response": {
+                        "candidates": [{"content": {"parts": [{"text": "hi"}]}}],
+                    },
+                    "traceId": "trace-abc",
+                }
+            }
+        ]
+        assert merger._detect_api_format(chunks) == "gemini"
 
 
 class TestRebuildAnthropicResponse:
@@ -2019,6 +2119,241 @@ class TestStreamMergerIntegration:
         assert response_line["body"]["output"][0]["content"][0]["text"] == "Hello from Responses!"
         assert response_line["body"]["usage"]["total_tokens"] == 18
 
+    def test_merge_gemini_sse_streaming_outputs_request_response_lines(
+        self, tmp_path: Path
+    ) -> None:
+        """Test merging Gemini SSE streaming chunks including thoughts and tool calls."""
+        input_file = tmp_path / "input.jsonl"
+        output_file = tmp_path / "output.jsonl"
+        request_id = "req_gemini_sse"
+
+        records = [
+            {
+                "type": "request",
+                "id": request_id,
+                "timestamp": "2026-01-01T12:00:00Z",
+                "method": "POST",
+                "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+                "body": {
+                    "contents": [{"role": "user", "parts": [{"text": "Check README"}]}],
+                },
+            },
+            {
+                "type": "response_chunk",
+                "request_id": request_id,
+                "status_code": 200,
+                "chunk_index": 0,
+                "content": {
+                    "candidates": [
+                        {
+                            "index": 0,
+                            "content": {
+                                "role": "model",
+                                "parts": [{"thought": True, "text": "Need to "}],
+                            },
+                        }
+                    ],
+                    "modelVersion": "gemini-2.5-pro",
+                },
+            },
+            {
+                "type": "response_chunk",
+                "request_id": request_id,
+                "status_code": 200,
+                "chunk_index": 1,
+                "content": {
+                    "candidates": [
+                        {
+                            "index": 0,
+                            "content": {
+                                "role": "model",
+                                "parts": [
+                                    {"thought": True, "text": "read file."},
+                                    {"thought": True, "text": "", "thoughtSignature": "sig-t1"},
+                                    {"text": "Let me "},
+                                ],
+                            },
+                        }
+                    ],
+                },
+            },
+            {
+                "type": "response_chunk",
+                "request_id": request_id,
+                "status_code": 200,
+                "chunk_index": 2,
+                "content": {
+                    "candidates": [
+                        {
+                            "index": 0,
+                            "content": {
+                                "role": "model",
+                                "parts": [
+                                    {"text": "check that."},
+                                    {
+                                        "functionCall": {
+                                            "id": "call_1",
+                                            "name": "read_file",
+                                            "args": {"path": "README.md"},
+                                        },
+                                        "thoughtSignature": "sig-fc1",
+                                    },
+                                ],
+                            },
+                            "finishReason": "STOP",
+                        }
+                    ],
+                    "usageMetadata": {
+                        "promptTokenCount": 50,
+                        "candidatesTokenCount": 20,
+                        "thoughtsTokenCount": 15,
+                        "totalTokenCount": 85,
+                    },
+                    "modelVersion": "gemini-2.5-pro",
+                },
+            },
+            {
+                "type": "response_meta",
+                "request_id": request_id,
+                "status_code": 200,
+                "total_latency_ms": 640,
+            },
+        ]
+
+        with open(input_file, "w", encoding="utf-8") as f:
+            for record in records:
+                f.write(json.dumps(record) + "\n")
+
+        merger = StreamMerger(input_file, output_file)
+        stats = merger.merge()
+
+        assert stats["streaming_requests"] == 1
+        assert stats["total_chunks_processed"] == 3
+
+        with open(output_file, encoding="utf-8") as f:
+            lines = [json.loads(line) for line in f]
+
+        assert len(lines) == 2
+        resp_body = lines[1]["body"]
+        assert resp_body["modelVersion"] == "gemini-2.5-pro"
+        assert resp_body["usageMetadata"]["totalTokenCount"] == 85
+        assert resp_body["candidates"][0]["finishReason"] == "STOP"
+        parts = resp_body["candidates"][0]["content"]["parts"]
+        assert parts == [
+            {"thought": True, "text": "Need to read file.", "thoughtSignature": "sig-t1"},
+            {"text": "Let me check that."},
+            {
+                "functionCall": {
+                    "id": "call_1",
+                    "name": "read_file",
+                    "args": {"path": "README.md"},
+                },
+                "thoughtSignature": "sig-fc1",
+            },
+        ]
+
+    def test_merge_gemini_json_array_streaming(self, tmp_path: Path) -> None:
+        """Test merging non-SSE Gemini JSON-array streaming response into a single dict."""
+        input_file = tmp_path / "input.jsonl"
+        output_file = tmp_path / "output.jsonl"
+        request_id = "req_gemini_array"
+
+        records = [
+            {
+                "type": "request",
+                "id": request_id,
+                "timestamp": "2026-01-01T12:00:00Z",
+                "method": "POST",
+                "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent",
+                "body": {"contents": [{"role": "user", "parts": [{"text": "Hi"}]}]},
+            },
+            {
+                "type": "response",
+                "request_id": request_id,
+                "status_code": 200,
+                "latency_ms": 210,
+                "body": [
+                    {
+                        "candidates": [
+                            {
+                                "index": 0,
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": "Hello "}],
+                                },
+                            }
+                        ]
+                    },
+                    {
+                        "candidates": [
+                            {
+                                "index": 0,
+                                "content": {"role": "model", "parts": [{"text": "there!"}]},
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 4,
+                            "candidatesTokenCount": 2,
+                            "totalTokenCount": 6,
+                        },
+                        "modelVersion": "gemini-2.5-flash",
+                    },
+                ],
+            },
+        ]
+
+        with open(input_file, "w", encoding="utf-8") as f:
+            for record in records:
+                f.write(json.dumps(record) + "\n")
+
+        merger = StreamMerger(input_file, output_file)
+        stats = merger.merge()
+        assert stats["non_streaming_requests"] == 1
+
+        with open(output_file, encoding="utf-8") as f:
+            lines = [json.loads(line) for line in f]
+
+        body = lines[1]["body"]
+        assert isinstance(body, dict)
+        assert body["candidates"][0]["content"]["parts"] == [{"text": "Hello there!"}]
+        assert body["candidates"][0]["finishReason"] == "STOP"
+        assert body["usageMetadata"]["totalTokenCount"] == 6
+
+    def test_merge_gemini_error_array_preserved_verbatim(self, tmp_path: Path) -> None:
+        """Test that Gemini error arrays are not collapsed by the Gemini array merger."""
+        input_file = tmp_path / "input.jsonl"
+        output_file = tmp_path / "output.jsonl"
+        request_id = "req_gemini_err"
+        err_body = [{"error": {"code": 400, "message": "Invalid argument"}}]
+
+        records = [
+            {
+                "type": "request",
+                "id": request_id,
+                "timestamp": "2026-01-01T12:00:00Z",
+                "method": "POST",
+                "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent",
+                "body": {"contents": []},
+            },
+            {
+                "type": "response",
+                "request_id": request_id,
+                "status_code": 400,
+                "latency_ms": 50,
+                "body": err_body,
+            },
+        ]
+
+        with open(input_file, "w", encoding="utf-8") as f:
+            for record in records:
+                f.write(json.dumps(record) + "\n")
+
+        StreamMerger(input_file, output_file).merge()
+        with open(output_file, encoding="utf-8") as f:
+            lines = [json.loads(line) for line in f]
+        assert lines[1]["body"] == err_body
+
     def test_merge_non_streaming_preserves_original_response(self, tmp_path: Path) -> None:
         """Test that non-streaming responses are preserved as-is."""
         input_file = tmp_path / "input.jsonl"
@@ -2243,3 +2578,136 @@ class TestParseTimestamp:
         result = merger._parse_timestamp("invalid")
         # Should return current time (approximately)
         assert isinstance(result, datetime)
+
+
+class TestRebuildGeminiResponse:
+    """Test rebuilding Gemini API responses and extracting Gemini fields."""
+
+    def test_rebuild_multiple_candidates_and_truncated_stream(self, tmp_path: Path) -> None:
+        """Test multi-candidate sorting and truncated stream reconstruction."""
+        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        chunks = [
+            {
+                "status_code": 200,
+                "timestamp": "2026-01-01T12:00:00Z",
+                "content": {
+                    "candidates": [
+                        {"index": 1, "content": {"role": "model", "parts": [{"text": "Cand1-A"}]}},
+                        {"index": 0, "content": {"role": "model", "parts": [{"text": "Cand0-A"}]}},
+                    ]
+                },
+            },
+            {
+                "status_code": 200,
+                "content": {
+                    "candidates": [
+                        {"index": 1, "content": {"role": "model", "parts": [{"text": "B"}]}},
+                        {"index": 0, "content": {"role": "model", "parts": [{"text": "B"}]}},
+                    ]
+                },
+            },
+        ]
+        result = merger._rebuild_gemini_response("req_multi", chunks, {"total_latency_ms": 120})
+        candidates = result["body"]["candidates"]
+        assert [c["index"] for c in candidates] == [0, 1]
+        assert candidates[0]["content"]["parts"] == [{"text": "Cand0-AB"}]
+        assert candidates[1]["content"]["parts"] == [{"text": "Cand1-AB"}]
+
+    def test_rebuild_cloudcode_pa_envelope_preserves_wrapper(self, tmp_path: Path) -> None:
+        """Test Cloud Code Assist envelope reconstruction keeps outer response wrapper."""
+        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        chunks = [
+            {
+                "status_code": 200,
+                "timestamp": "2026-01-01T12:00:00Z",
+                "content": {
+                    "response": {
+                        "candidates": [
+                            {"index": 0, "content": {"role": "model", "parts": [{"text": "Hi "}]}}
+                        ],
+                        "modelVersion": "gemini-2.5-pro",
+                    },
+                    "traceId": "trace-xyz",
+                },
+            },
+            {
+                "status_code": 200,
+                "content": {
+                    "response": {
+                        "candidates": [
+                            {
+                                "index": 0,
+                                "content": {
+                                    "role": "model",
+                                    "parts": [
+                                        {"text": "user"},
+                                        {"functionCall": {"name": "bash", "args": {"cmd": "ls"}}},
+                                    ],
+                                },
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 10,
+                            "candidatesTokenCount": 5,
+                            "totalTokenCount": 15,
+                        },
+                    },
+                    "traceId": "trace-xyz",
+                },
+            },
+        ]
+
+        result = merger._rebuild_gemini_response("req_cca", chunks, {"total_latency_ms": 300})
+        body = result["body"]
+        assert body["traceId"] == "trace-xyz"
+        assert body["response"]["modelVersion"] == "gemini-2.5-pro"
+        assert body["response"]["candidates"][0]["content"]["parts"] == [
+            {"text": "Hi user"},
+            {"functionCall": {"name": "bash", "args": {"cmd": "ls"}}},
+        ]
+        assert body["response"]["usageMetadata"]["totalTokenCount"] == 15
+
+    def test_extract_gemini_tool_calls_from_chunks_and_body(self, tmp_path: Path) -> None:
+        """Test Gemini tool call extraction for chunks, bodies, and chunk lists."""
+        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        chunks = [
+            {
+                "content": {
+                    "response": {
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [
+                                        {
+                                            "functionCall": {
+                                                "id": "fc_1",
+                                                "name": "read",
+                                                "args": {"file": "a.py"},
+                                            }
+                                        },
+                                        {
+                                            "functionCall": {
+                                                "name": "write",
+                                                "args": {"file": "b.py"},
+                                            }
+                                        },
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        ]
+        calls = merger._extract_tool_calls_from_chunks(chunks)
+        assert [(c.id, c.name, c.input) for c in calls] == [
+            ("fc_1", "read", {"file": "a.py"}),
+            ("", "write", {"file": "b.py"}),
+        ]
+
+        body_calls = merger._extract_tool_calls_from_body(chunks[0]["content"])
+        assert [(c.id, c.name, c.input) for c in body_calls] == [
+            ("fc_1", "read", {"file": "a.py"}),
+            ("", "write", {"file": "b.py"}),
+        ]

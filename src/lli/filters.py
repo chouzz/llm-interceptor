@@ -135,6 +135,8 @@ KNOWN_LLM_ENDPOINTS = {
     "google": [
         r".*generativelanguage\.googleapis\.com/v1.*",
         r".*generativelanguage\.googleapis\.com/v1beta.*",
+        r".*aiplatform\.googleapis\.com/v1.*/publishers/google/models/.*",
+        r".*cloudcode-pa\.googleapis\.com/.*:(?:stream)?generateContent.*",
     ],
     "together": [
         r".*api\.together\.xyz/v1/.*",

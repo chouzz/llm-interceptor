@@ -7,8 +7,8 @@ Usage:
   python3 lli_report.py PATH --format json    machine-readable output
 
 Works on plain trace files only (standard library, no lli import needed).
-Supports Anthropic Messages, OpenAI Chat Completions, and OpenAI Responses
-capture formats.
+Supports Anthropic Messages, OpenAI Chat Completions, OpenAI Responses,
+and Google Gemini (AI Studio, Vertex AI, Cloud Code Assist) capture formats.
 """
 
 from __future__ import annotations
@@ -22,6 +22,80 @@ from typing import Any
 
 REQ_RE = re.compile(r"^(\d{3})_request_.+\.json$")
 RESP_RE = re.compile(r"^(\d{3})_response_.+\.json$")
+_GEMINI_OPENAI_COMPAT_RE = re.compile(r"/openai(?:/|\?|#|$)", re.IGNORECASE)
+_GEMINI_URL_ACTION_RE = re.compile(
+    r":(?:streamGenerateContent|generateContent|countTokens)(?:\?|#|$)", re.IGNORECASE
+)
+_GEMINI_MODEL_PATH_RE = re.compile(r"/models/([^/:?#]+)")
+_GEMINI_REQUEST_KEYS = (
+    "contents",
+    "systemInstruction",
+    "system_instruction",
+    "tools",
+    "generationConfig",
+    "generation_config",
+)
+_GEMINI_RESPONSE_KEYS = (
+    "candidates",
+    "usageMetadata",
+    "usage_metadata",
+    "promptFeedback",
+    "prompt_feedback",
+    "modelVersion",
+    "model_version",
+)
+
+
+def unwrap_gemini_request(body: dict[str, Any]) -> dict[str, Any]:
+    inner = body.get("request")
+    if isinstance(inner, dict) and any(k in inner for k in _GEMINI_REQUEST_KEYS):
+        return inner
+    return body
+
+
+def unwrap_gemini_response(body: dict[str, Any]) -> dict[str, Any]:
+    inner = body.get("response")
+    if isinstance(inner, dict) and any(k in inner for k in _GEMINI_RESPONSE_KEYS):
+        return inner
+    return body
+
+
+def clean_model_name(model: Any) -> str | None:
+    if not isinstance(model, str):
+        return None
+    cleaned = model.strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("models/"):
+        cleaned = cleaned[len("models/") :]
+    return cleaned or None
+
+
+def extract_response_model(resp_body: Any) -> str | None:
+    if isinstance(resp_body, list):
+        for item in reversed(resp_body):
+            model = extract_response_model(item)
+            if model:
+                return model
+        return None
+    if not isinstance(resp_body, dict):
+        return None
+    inner = unwrap_gemini_response(resp_body)
+    for key in ("modelVersion", "model_version", "model"):
+        model = clean_model_name(inner.get(key))
+        if model:
+            return model
+    return None
+
+
+def extract_model(url: str, req_body: dict[str, Any], resp_body: Any) -> str | None:
+    req_model = clean_model_name(req_body.get("model"))
+    if req_model:
+        return req_model
+    match = _GEMINI_MODEL_PATH_RE.search(url)
+    if match:
+        return match.group(1)
+    return extract_response_model(resp_body)
 
 
 def load_json(path: Path) -> dict[str, Any] | None:
@@ -39,8 +113,27 @@ def detect_format(url: str, body: dict[str, Any]) -> str:
             return "openai_responses"
         if "input" in body and "messages" not in body:
             return "openai_responses"
-        if "candidates" in body or "usageMetadata" in body or "contents" in body:
-            return "gemini"
+        if not _GEMINI_OPENAI_COMPAT_RE.search(url) and "messages" not in body:
+            if _GEMINI_URL_ACTION_RE.search(url):
+                return "gemini"
+            inner_req = unwrap_gemini_request(body)
+            inner_resp = unwrap_gemini_response(body)
+            if (
+                "candidates" in inner_resp
+                or "usageMetadata" in inner_resp
+                or "usage_metadata" in inner_resp
+                or "contents" in inner_req
+                or "systemInstruction" in inner_req
+                or "system_instruction" in inner_req
+            ):
+                return "gemini"
+            req_tools = inner_req.get("tools") or []
+            if isinstance(req_tools, list) and any(
+                isinstance(t, dict)
+                and ("functionDeclarations" in t or "function_declarations" in t)
+                for t in req_tools
+            ):
+                return "gemini"
         tools = body.get("tools") or []
         if tools and isinstance(tools[0], dict):
             if "function" in tools[0]:
@@ -61,25 +154,47 @@ def detect_format(url: str, body: dict[str, Any]) -> str:
     return "anthropic"
 
 
-def normalize_usage(body: dict[str, Any], fmt: str) -> dict[str, int]:
-    u = body.get("usage") or body.get("usageMetadata") or {}
-    if not isinstance(u, dict):
-        u = {}
+def _extract_usage_dict(body: Any) -> dict[str, Any]:
+    if isinstance(body, list):
+        for item in reversed(body):
+            found = _extract_usage_dict(item)
+            if found:
+                return found
+        return {}
+    if not isinstance(body, dict):
+        return {}
+    inner = unwrap_gemini_response(body)
+    u = inner.get("usage") or inner.get("usageMetadata") or inner.get("usage_metadata") or {}
+    return u if isinstance(u, dict) else {}
+
+
+def normalize_usage(body: Any, fmt: str) -> dict[str, Any]:
+    u = _extract_usage_dict(body)
 
     def pick(*keys: str) -> int | None:
         for key in keys:
             value = u.get(key)
-            if isinstance(value, int):
+            if isinstance(value, int) and not isinstance(value, bool):
                 return value
         return None
 
-    inp = pick("input_tokens", "prompt_tokens", "promptTokenCount")
-    out = pick("output_tokens", "completion_tokens", "candidatesTokenCount")
-    cache_read = pick("cache_read_input_tokens", "cachedContentTokenCount")
+    inp = pick("input_tokens", "prompt_tokens", "promptTokenCount", "prompt_token_count")
+    out = pick("output_tokens", "completion_tokens")
+    if out is None:
+        cand_out = pick("candidatesTokenCount", "candidates_token_count")
+        thoughts_out = pick("thoughtsTokenCount", "thoughts_token_count")
+        if cand_out is not None or thoughts_out is not None:
+            out = (cand_out or 0) + (thoughts_out or 0)
+    total_tok = pick("total_tokens", "totalTokenCount", "total_token_count")
+    cache_read = pick(
+        "cache_read_input_tokens",
+        "cachedContentTokenCount",
+        "cached_content_token_count",
+    )
     details = u.get("prompt_tokens_details") or u.get("input_tokens_details") or {}
     if cache_read is None and isinstance(details, dict):
         cached = details.get("cached_tokens")
-        if isinstance(cached, int):
+        if isinstance(cached, int) and not isinstance(cached, bool):
             cache_read = cached
     cache_create = pick("cache_creation_input_tokens")
     cache_read = cache_read or 0
@@ -90,7 +205,7 @@ def normalize_usage(body: dict[str, Any], fmt: str) -> dict[str, int]:
         total = inp + out + cache_read + cache_create
         cache_subset = False
     else:
-        total = inp + out
+        total = total_tok if total_tok is not None else inp + out
         cache_subset = True
     return {
         "input": inp,
@@ -102,8 +217,27 @@ def normalize_usage(body: dict[str, Any], fmt: str) -> dict[str, int]:
     }
 
 
-def extract_tool_calls(body: dict[str, Any], fmt: str) -> list[str]:
+def extract_tool_calls(body: Any, fmt: str) -> list[str]:
     calls: list[str] = []
+    if fmt == "gemini":
+        items = body if isinstance(body, list) else [body]
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            inner = unwrap_gemini_response(item)
+            for cand in inner.get("candidates") or []:
+                if not isinstance(cand, dict):
+                    continue
+                content = cand.get("content")
+                if not isinstance(content, dict):
+                    continue
+                for part in content.get("parts") or []:
+                    if not isinstance(part, dict):
+                        continue
+                    fc = part.get("functionCall") or part.get("function_call")
+                    if isinstance(fc, dict) and fc.get("name"):
+                        calls.append(str(fc["name"]))
+        return calls
     if not isinstance(body, dict):
         return calls
     if fmt == "anthropic":
@@ -125,7 +259,19 @@ def extract_tool_calls(body: dict[str, Any], fmt: str) -> list[str]:
     return calls
 
 
-def terminal_reason(body: dict[str, Any], fmt: str) -> str | None:
+def terminal_reason(body: Any, fmt: str) -> str | None:
+    if fmt == "gemini":
+        items = body if isinstance(body, list) else [body]
+        for item in reversed(items):
+            if not isinstance(item, dict):
+                continue
+            inner = unwrap_gemini_response(item)
+            for cand in inner.get("candidates") or []:
+                if isinstance(cand, dict):
+                    reason = cand.get("finishReason") or cand.get("finish_reason")
+                    if reason:
+                        return str(reason)
+        return None
     if not isinstance(body, dict):
         return None
     if fmt == "anthropic":
@@ -180,10 +326,10 @@ def parse_session(session_dir: Path) -> dict[str, Any]:
         url = str(req.get("url") or "")
         body = req.get("body") if isinstance(req.get("body"), dict) else {}
         fmt = detect_format(url, body)
-        model = body.get("model") or (resp or {}).get("body", {}).get("model")
+        resp_body = resp.get("body") if resp else None
+        model = extract_model(url, body, resp_body)
         status = resp.get("status_code") if resp else None
         latency = resp.get("latency_ms") if resp else None
-        resp_body = resp.get("body") if resp and isinstance(resp.get("body"), dict) else {}
         if not resp:
             orphan += 1
         elif isinstance(status, int) and status >= 400:
@@ -191,7 +337,7 @@ def parse_session(session_dir: Path) -> dict[str, Any]:
         usage = normalize_usage(resp_body, fmt) if resp else None
         tools = extract_tool_calls(resp_body, fmt) if resp else []
         reason = terminal_reason(resp_body, fmt) if resp else None
-        resp_model = resp_body.get("model")
+        resp_model = extract_response_model(resp_body) if resp else None
         model_note = ""
         if resp_model and model and resp_model != model:
             model_note = f"response reports {resp_model}"
@@ -289,7 +435,7 @@ def render_markdown(sessions: list[dict[str, Any]], detailed: bool) -> str:
     lines.append("")
     lines.append(
         "Cache R = cache-read tokens, Cache W = cache-creation tokens. "
-        "For Anthropic they are *added* into Total; for OpenAI formats "
+        "For Anthropic they are *added* into Total; for OpenAI and Gemini formats "
         "cache-read is a subset of In (already included)."
     )
     run_lines = [
@@ -333,14 +479,6 @@ def render_markdown(sessions: list[dict[str, Any]], detailed: bool) -> str:
                         note=note,
                     )
                 )
-    gemini = [s for s in sessions if "gemini" in s["formats"]]
-    if gemini:
-        lines.append("")
-        lines.append(
-            "WARNING: Gemini-format captures found. LLI does not rebuild Gemini "
-            "streaming bodies; totals above may be incomplete — consult the raw "
-            "all_captured_*.jsonl response_chunk records."
-        )
     return "\n".join(lines) + "\n"
 
 

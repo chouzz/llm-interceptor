@@ -51,10 +51,7 @@ class TestConfig:
         """Test loading no_proxy from config file."""
         config_file = tmp_path / "lli.toml"
         config_file.write_text(
-            "[proxy]\n"
-            'host = "127.0.0.1"\n'
-            "port = 9090\n"
-            'no_proxy = ["localhost", "127.0.0.1"]\n',
+            '[proxy]\nhost = "127.0.0.1"\nport = 9090\nno_proxy = ["localhost", "127.0.0.1"]\n',
             encoding="utf-8",
         )
         config = load_config(config_file)
@@ -153,6 +150,49 @@ class TestURLFilter:
         """Test that the Responses endpoint is a known OpenAI provider pattern."""
         patterns = get_provider_patterns(["openai"])
         assert any("responses" in p for p in patterns)
+
+    def test_gemini_ai_studio_url_matches(self) -> None:
+        """Test that Google AI Studio Gemini endpoints are matched."""
+        url_filter = URLFilter(FilterConfig())
+        assert url_filter.should_capture(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent"
+        )
+        assert url_filter.should_capture(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+        )
+
+    def test_gemini_vertex_ai_url_matches(self) -> None:
+        """Test that Vertex AI Gemini endpoints are matched."""
+        url_filter = URLFilter(FilterConfig())
+        assert url_filter.should_capture(
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/my-proj/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent"
+        )
+        assert url_filter.should_capture(
+            "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+        )
+
+    def test_gemini_cloudcode_pa_url_matches_only_generation(self) -> None:
+        """Test that Cloud Code Assist matches generateContent endpoints, not telemetry."""
+        url_filter = URLFilter(FilterConfig())
+        assert url_filter.should_capture(
+            "https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse"
+        )
+        assert url_filter.should_capture(
+            "https://cloudcode-pa.googleapis.com/v1internal:generateContent"
+        )
+        assert not url_filter.should_capture(
+            "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
+        )
+        assert not url_filter.should_capture(
+            "https://cloudcode-pa.googleapis.com/v1internal:recordCodeAssistMetrics"
+        )
+
+    def test_google_provider_patterns_registered(self) -> None:
+        """Test that Google provider patterns cover AI Studio, Vertex AI, and Code Assist."""
+        patterns = get_provider_patterns(["google"])
+        assert any("generativelanguage" in p for p in patterns)
+        assert any("aiplatform" in p for p in patterns)
+        assert any("cloudcode-pa" in p for p in patterns)
 
     def test_random_url_not_matched(self) -> None:
         """Test that random URLs are not matched."""
@@ -299,6 +339,65 @@ class TestMasking:
         assert "EWWCfjloPL1XvBwz" not in masked["Authorization"]
         assert "abcdef1234567890" not in masked["X-Api-Key"]
         assert masked["Content-Type"] == "application/json"
+
+    def test_x_goog_api_key_masked(self, addon: WatchAddon) -> None:
+        """Test that Google API keys with hyphens/underscores are fully masked."""
+        key = "AIzaSyD-1234_5678_AbCdEfGhIjKlMnOpQrStUv"
+        masked = addon._mask_headers({"x-goog-api-key": key})
+        assert masked["x-goog-api-key"] == "AIzaSyD-***"
+        assert "AbCdEfGhIjKlMnOpQrStUv" not in masked["x-goog-api-key"]
+
+    def test_mask_url_masks_query_keys_only(self, addon: WatchAddon) -> None:
+        """Test that URL query API keys are masked without corrupting other params."""
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            "gemini-2.5-pro:streamGenerateContent?alt=sse&key=AIzaSySecret123&monkey=123"
+        )
+        masked = addon._mask_url(url)
+        assert "AIzaSySecret123" not in masked
+        assert "alt=sse" in masked
+        assert "key=***MASKED***" in masked
+        assert "monkey=123" in masked
+
+        first_param = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            "gemini-2.5-pro:generateContent?key=AIzaSyFirst&api_key=second"
+        )
+        masked_first = addon._mask_url(first_param)
+        assert masked_first.endswith("?key=***MASKED***&api_key=***MASKED***")
+
+
+class TestSSEParsing:
+    """Test SSE response parsing edge cases."""
+
+    @pytest.fixture
+    def addon(self) -> WatchAddon:
+        return WatchAddon(LLIConfig(), MagicMock(), URLFilter(FilterConfig()))
+
+    def test_parse_sse_crlf_gemini_events(self, addon: WatchAddon) -> None:
+        """Test parsing CRLF-delimited Gemini SSE chunks."""
+        raw = (
+            b'data: {"candidates":[{"content":{"parts":[{"text":"Hello"}]}}]}\r\n\r\n'
+            b'data: {"candidates":[{"content":{"parts":[{"text":" world"}]},'
+            b'"finishReason":"STOP"}]}\r\n\r\n'
+        )
+        events = addon._parse_sse_body(raw)
+        assert len(events) == 2
+        assert events[0]["candidates"][0]["content"]["parts"][0]["text"] == "Hello"
+        assert events[1]["candidates"][0]["finishReason"] == "STOP"
+
+    def test_parse_sse_multiline_data(self, addon: WatchAddon) -> None:
+        """Test parsing multi-line data blocks in an SSE event."""
+        raw = b'data: {"candidates":[\ndata: {"index":0}\ndata: ]}\n\n'
+        events = addon._parse_sse_body(raw)
+        assert events == [{"candidates": [{"index": 0}]}]
+
+    def test_parse_sse_event_type_attaches_to_own_event(self, addon: WatchAddon) -> None:
+        """Test that event: lines attach to the event they belong to, not the previous one."""
+        raw = b'event: first\ndata: {"n": 1}\n\nevent: second\ndata: {"n": 2}\n\n'
+        events = addon._parse_sse_body(raw)
+        assert events[0]["_event_type"] == "first"
+        assert events[1]["_event_type"] == "second"
 
 
 class TestModels:

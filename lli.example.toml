@@ -23,6 +23,8 @@ include_patterns = [
     ".*api\\.anthropic\\.com.*",
     ".*api\\.openai\\.com.*",
     ".*generativelanguage\\.googleapis\\.com.*",
+    ".*aiplatform\\.googleapis\\.com.*",
+    ".*cloudcode-pa\\.googleapis\\.com/.*:(?:stream)?generateContent.*",
     ".*api\\.together\\.xyz.*",
     ".*api\\.groq\\.com.*",
     ".*api\\.mistral\\.ai.*",
@@ -45,6 +47,7 @@ sensitive_headers = [
     "authorization",
     "x-api-key",
     "api-key",
+    "x-goog-api-key",
 ]
 
 # List of body fields to mask (dot notation for nested fields)
