@@ -9,8 +9,12 @@ Provides continuous capture with SQLite storage:
 from __future__ import annotations
 
 import functools
+import hashlib
+import os
 import queue
 import sqlite3
+import sys
+import tempfile
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -315,6 +319,93 @@ class WatchManager:
         return self.db_path
 
 
+_IN_PROCESS_LOCK_GUARD = threading.Lock()
+_IN_PROCESS_SESSION_LOCKS: set[tuple[str, str]] = set()
+
+
+class _SessionOwnershipLock:
+    """In-process and cross-process exclusive ownership lock for an auto session."""
+
+    def __init__(self, file_obj: Any, lock_key: tuple[str, str]) -> None:
+        self._file: Any = file_obj
+        self._lock_key: tuple[str, str] | None = lock_key
+
+    @classmethod
+    def try_acquire(cls, db_path: Path, session_id: str) -> _SessionOwnershipLock | None:
+        """Attempt to acquire exclusive non-blocking ownership of (db_path, session_id)."""
+        db_resolved = str(db_path.resolve())
+        lock_key = (db_resolved, session_id)
+        with _IN_PROCESS_LOCK_GUARD:
+            if lock_key in _IN_PROCESS_SESSION_LOCKS:
+                return None
+            _IN_PROCESS_SESSION_LOCKS.add(lock_key)
+
+        db_digest = hashlib.sha256(db_resolved.encode("utf-8")).hexdigest()[:16]
+        sid_digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:24]
+        lock_path = (
+            Path(tempfile.gettempdir()) / "lli-session-locks" / db_digest / f"{sid_digest}.lock"
+        )
+        fh: Any = None
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(lock_path, "a+b")
+            if sys.platform == "win32":
+                import msvcrt
+
+                fh.seek(0, os.SEEK_END)
+                if fh.tell() == 0:
+                    fh.write(b"0")
+                    fh.flush()
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return cls(fh, lock_key)
+        except OSError:
+            if fh is not None:
+                try:
+                    fh.close()
+                except OSError:
+                    pass
+            with _IN_PROCESS_LOCK_GUARD:
+                _IN_PROCESS_SESSION_LOCKS.discard(lock_key)
+            return None
+
+    def release(self) -> None:
+        """Release both OS and in-process ownership locks."""
+        fh = self._file
+        lock_key = self._lock_key
+        self._file = None
+        self._lock_key = None
+        if fh is not None:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+
+                    try:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+                else:
+                    import fcntl
+
+                    try:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+            finally:
+                try:
+                    fh.close()
+                except OSError:
+                    pass
+        if lock_key is not None:
+            with _IN_PROCESS_LOCK_GUARD:
+                _IN_PROCESS_SESSION_LOCKS.discard(lock_key)
+
+
 @dataclass
 class AutoSessionState:
     """In-memory state for an automatically tracked capture session."""
@@ -391,6 +482,7 @@ class AutoSessionManager:
         self._lock = threading.Lock()
         self._sessions_by_key: dict[str, AutoSessionState] = {}
         self._sessions_by_id: dict[str, AutoSessionState] = {}
+        self._session_locks: dict[str, _SessionOwnershipLock] = {}
 
         self._store_lock = threading.Lock()
         self._store: TraceStore | None = None
@@ -471,7 +563,7 @@ class AutoSessionManager:
         self._logger.info("Initialized auto watch mode, database at %s", self.db_path)
 
     def _load_existing_explicit_sessions(self) -> None:
-        """Load prior explicit auto sessions from SQLite so restarts resume cleanly."""
+        """Load prior resumable auto sessions from SQLite so restarts resume cleanly."""
         if self._store is None:
             return
 
@@ -479,7 +571,9 @@ class AutoSessionManager:
         for row in self._store.load_resumable_auto_sessions():
             session_id = str(row["id"])
             canonical_key = str(row["canonical_key"])
-            ext_id = str(row["external_session_id"])
+            raw_ext_id = row.get("external_session_id")
+            has_ext_id = isinstance(raw_ext_id, str) and bool(raw_ext_id)
+            ext_id = raw_ext_id if has_ext_id else None
             started_at = _parse_meta_datetime(row.get("started_at")) or now
             last_activity = _parse_meta_datetime(row.get("last_activity_at")) or started_at
             ended_at = _parse_meta_datetime(row.get("ended_at"))
@@ -493,7 +587,7 @@ class AutoSessionManager:
                 agent=str(row.get("agent") or "auto"),
                 rule=str(row.get("rule") or "unknown"),
                 match_source=str(row.get("match_source") or "unknown"),
-                is_explicit=True,
+                is_explicit=has_ext_id,
                 allow_rollover=False,
                 started_at=started_at,
                 last_activity_at=last_activity,
@@ -547,18 +641,24 @@ class AutoSessionManager:
         suffix = 2
         now_iso = now.isoformat()
         while True:
-            if candidate not in self._sessions_by_id and self._store.try_claim_auto_session(
-                candidate,
-                canonical_key=canonical_key,
-                external_session_id=external_session_id,
-                agent=agent,
-                rule=rule,
-                match_source=match_source,
-                status="active",
-                started_at=now_iso,
-                last_activity_at=now_iso,
-            ):
-                return candidate
+            if candidate not in self._sessions_by_id:
+                lock = _SessionOwnershipLock.try_acquire(self.db_path, candidate)
+                if lock is not None:
+                    claimed = self._store.try_claim_auto_session(
+                        candidate,
+                        canonical_key=canonical_key,
+                        external_session_id=external_session_id,
+                        agent=agent,
+                        rule=rule,
+                        match_source=match_source,
+                        status="active",
+                        started_at=now_iso,
+                        last_activity_at=now_iso,
+                    )
+                    if claimed:
+                        self._session_locks[candidate] = lock
+                        return candidate
+                    lock.release()
             candidate = f"{base_id}_{suffix}"
             suffix += 1
 
@@ -591,7 +691,7 @@ class AutoSessionManager:
             state = self._sessions_by_key.get(resolved.canonical_key)
             if (
                 state is not None
-                and state.allow_rollover
+                and (resolved.allow_rollover or state.allow_rollover)
                 and state.in_flight == 0
                 and _elapsed_seconds(now, state.last_activity_at)
                 >= self.session_config.fallback_idle_seconds
@@ -606,6 +706,22 @@ class AutoSessionManager:
                 )
                 self._sessions_by_key.pop(resolved.canonical_key, None)
                 state = None
+
+            if state is not None and state.session_id not in self._session_locks:
+                lock = _SessionOwnershipLock.try_acquire(self.db_path, state.session_id)
+                if lock is None:
+                    self._logger.warning(
+                        "Session %s is owned by another active watch manager; "
+                        "allocating a separate session",
+                        state.session_id,
+                    )
+                    self._sessions_by_key.pop(resolved.canonical_key, None)
+                    state = None
+                else:
+                    self._session_locks[state.session_id] = lock
+                    max_seq, req_count = store.get_session_sequence_counters(state.session_id)
+                    state.next_seq = max(state.next_seq, max_seq + 1)
+                    state.request_count = max(state.request_count, req_count)
 
             if state is None:
                 session_id = self._claim_new_session_id_locked(
@@ -811,6 +927,12 @@ class AutoSessionManager:
             self._write_queue.put(None)
             self._writer_thread.join(timeout=10.0)
             self._writer_thread = None
+
+        with self._lock:
+            locks = list(self._session_locks.values())
+            self._session_locks.clear()
+        for lock in locks:
+            lock.release()
 
         with self._store_lock:
             if self._store is not None:

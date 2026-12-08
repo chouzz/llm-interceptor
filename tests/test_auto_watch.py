@@ -11,6 +11,7 @@ from mitmproxy import http
 
 from lli.cli import _parse_session_header_option, main
 from lli.config import FilterConfig, LLIConfig, MaskingConfig, SessionConfig
+from lli.db import TraceStore
 from lli.filters import URLFilter
 from lli.proxy import WatchAddon
 from lli.watch import AutoSessionManager
@@ -559,6 +560,160 @@ class TestAutoSessionManager:
             assert secret not in str(raw_row[1])
         finally:
             mgr.shutdown()
+
+    def test_concurrent_resume_acquires_exclusive_ownership_without_mixing_pairs(
+        self, tmp_path: Path
+    ) -> None:
+        config = LLIConfig()
+        mgr1 = AutoSessionManager(output_dir=tmp_path, port=9090, reaper_interval=60.0)
+        mgr1.initialize()
+        addon1 = WatchAddon(config, mgr1, URLFilter(config.filter))
+        f1 = _make_flow(
+            "https://api.anthropic.com/v1/messages",
+            {"X-Claude-Code-Session-Id": "shared-resume-uuid"},
+            {"messages": [{"role": "user", "content": "turn-1"}]},
+            resp_content=b'{"id":"m1","content":[{"type":"text","text":"ans-1"}]}',
+        )
+        addon1.request(f1)
+        addon1.response(f1)
+        mgr1.shutdown()
+
+        # Two new managers initialize concurrently and both see the closed session.
+        mgr_a = AutoSessionManager(output_dir=tmp_path, port=9091, reaper_interval=60.0)
+        mgr_b = AutoSessionManager(output_dir=tmp_path, port=9092, reaper_interval=60.0)
+        mgr_a.initialize()
+        mgr_b.initialize()
+        try:
+            addon_a = WatchAddon(config, mgr_a, URLFilter(config.filter))
+            addon_b = WatchAddon(config, mgr_b, URLFilter(config.filter))
+
+            f_a = _make_flow(
+                "https://api.anthropic.com/v1/messages",
+                {"X-Claude-Code-Session-Id": "shared-resume-uuid"},
+                {"messages": [{"role": "user", "content": "from-mgr-a"}]},
+                resp_content=b'{"id":"m2","content":[{"type":"text","text":"ans-a"}]}',
+            )
+            f_b = _make_flow(
+                "https://api.anthropic.com/v1/messages",
+                {"X-Claude-Code-Session-Id": "shared-resume-uuid"},
+                {"messages": [{"role": "user", "content": "from-mgr-b"}]},
+                resp_content=b'{"id":"m3","content":[{"type":"text","text":"ans-b"}]}',
+            )
+
+            addon_a.request(f_a)
+            addon_b.request(f_b)
+            addon_b.response(f_b)
+            addon_a.response(f_a)
+            mgr_a.flush()
+            mgr_b.flush()
+
+            sessions = mgr_a.store.list_sessions()
+            assert len(sessions) == 2
+            resumed, branched = sorted(
+                sessions,
+                key=lambda item: int(item["request_count"]),
+                reverse=True,
+            )
+            assert int(resumed["request_count"]) == 2
+            assert int(branched["request_count"]) == 1
+
+            p_a = mgr_a.store.get_exchange_payload(str(resumed["id"]), "002")
+            p_b = mgr_a.store.get_exchange_payload(str(branched["id"]), "001")
+            assert p_a is not None and p_a[1] is not None and p_a[2] is not None
+            assert p_b is not None and p_b[1] is not None and p_b[2] is not None
+            assert p_a[1]["body"]["messages"][0]["content"] == "from-mgr-a"
+            assert p_a[2]["body"]["content"][0]["text"] == "ans-a"
+            assert p_b[1]["body"]["messages"][0]["content"] == "from-mgr-b"
+            assert p_b[2]["body"]["content"][0]["text"] == "ans-b"
+        finally:
+            mgr_b.shutdown()
+            mgr_a.shutdown()
+
+    def test_crash_recovery_resumes_active_session_from_sqlite(self, tmp_path: Path) -> None:
+        store = TraceStore(tmp_path / "lli.db")
+        try:
+            store.record_request(
+                {
+                    "type": "request",
+                    "id": "crash-req-1",
+                    "timestamp": "2026-12-08T12:00:00Z",
+                    "url": "https://api.anthropic.com/v1/messages",
+                    "body": {"model": "claude-sonnet-4-5", "messages": [{"content": "crashed"}]},
+                },
+                session_id="session_20261208_120000_crash",
+                sequence_num=1,
+                auto_session_meta={
+                    "session_id": "session_20261208_120000_crash",
+                    "canonical_key": "claude-code:crash-uuid",
+                    "external_session_id": "crash-uuid",
+                    "agent": "claude-code",
+                    "rule": "claude-code",
+                    "match_source": "header:x-claude-code-session-id",
+                    "status": "active",
+                    "started_at": "2026-12-08T12:00:00Z",
+                    "last_activity_at": "2026-12-08T12:00:00Z",
+                },
+            )
+        finally:
+            store.close()
+
+        mgr = AutoSessionManager(output_dir=tmp_path, reaper_interval=60.0)
+        mgr.initialize()
+        try:
+            config = LLIConfig()
+            addon = WatchAddon(config, mgr, URLFilter(config.filter))
+            f2 = _make_flow(
+                "https://api.anthropic.com/v1/messages",
+                {"X-Claude-Code-Session-Id": "crash-uuid"},
+                {"messages": [{"role": "user", "content": "recovered"}]},
+            )
+            addon.request(f2)
+            addon.response(f2)
+            mgr.flush()
+
+            sessions = mgr.store.list_sessions()
+            assert len(sessions) == 1
+            assert sessions[0]["id"] == "session_20261208_120000_crash"
+            exchanges = mgr.store.get_session_exchanges("session_20261208_120000_crash")
+            assert [e["sequence_id"] for e in exchanges] == ["001", "002"]
+        finally:
+            mgr.shutdown()
+
+    def test_unassigned_fallback_resumes_across_clean_restart(self, tmp_path: Path) -> None:
+        cfg = SessionConfig(fallback="unassigned")
+        config = LLIConfig(session=cfg)
+
+        mgr1 = AutoSessionManager(output_dir=tmp_path, session_config=cfg, reaper_interval=60.0)
+        mgr1.initialize()
+        addon1 = WatchAddon(config, mgr1, URLFilter(config.filter))
+        f1 = _make_flow(
+            "https://api.openai.com/v1/chat/completions",
+            {"X-Trace": "a"},
+            {"messages": [{"role": "user", "content": "u1"}]},
+        )
+        addon1.request(f1)
+        addon1.response(f1)
+        mgr1.shutdown()
+
+        mgr2 = AutoSessionManager(output_dir=tmp_path, session_config=cfg, reaper_interval=60.0)
+        mgr2.initialize()
+        try:
+            addon2 = WatchAddon(config, mgr2, URLFilter(config.filter))
+            f2 = _make_flow(
+                "https://api.openai.com/v1/chat/completions",
+                {"X-Trace": "b"},
+                {"messages": [{"role": "user", "content": "u2"}]},
+            )
+            addon2.request(f2)
+            addon2.response(f2)
+            mgr2.flush()
+
+            sessions = mgr2.store.list_sessions()
+            assert len(sessions) == 1
+            exchanges = mgr2.store.get_session_exchanges(str(sessions[0]["id"]))
+            assert [e["sequence_id"] for e in exchanges] == ["001", "002"]
+        finally:
+            mgr2.shutdown()
 
 
 class TestWatchCLISessionOptions:

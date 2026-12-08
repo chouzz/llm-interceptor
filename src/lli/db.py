@@ -610,8 +610,24 @@ class TraceStore:
             except sqlite3.IntegrityError:
                 return False
 
+    def get_session_sequence_counters(self, session_id: str) -> tuple[int, int]:
+        """Return (max_sequence_num, exchange_count) for session_id."""
+        with self._connection(write=False) as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(MAX(sequence_num), 0) AS max_seq,
+                       COUNT(id) AS exchange_count
+                FROM exchanges
+                WHERE session_id = ?
+                """,
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return 0, 0
+            return int(row["max_seq"] or 0), int(row["exchange_count"] or 0)
+
     def load_resumable_auto_sessions(self) -> list[dict[str, Any]]:
-        """Load closed prior explicit auto-captured sessions for restart resumption."""
+        """Load prior resumable auto sessions (including crash-left active and unassigned)."""
         with self._connection(write=False) as conn:
             rows = conn.execute(
                 """
@@ -631,9 +647,12 @@ class TraceStore:
                 FROM sessions s
                 LEFT JOIN exchanges e ON e.session_id = s.id
                 WHERE s.capture_mode = 'auto'
-                  AND s.external_session_id IS NOT NULL
                   AND s.canonical_key IS NOT NULL
-                  AND s.status = 'closed'
+                  AND (
+                      s.external_session_id IS NOT NULL
+                      OR s.canonical_key = 'fallback:unassigned'
+                  )
+                  AND s.status IN ('closed', 'active')
                 GROUP BY s.id
                 ORDER BY s.started_at ASC, s.id ASC
                 """
@@ -692,7 +711,7 @@ class TraceStore:
     ) -> None:
         """Persist `lli run` execution metadata on the session row."""
         now_ts = time.time()
-        duration_ms = max(int(duration_seconds * 1000), 0)
+        duration_ms = max(int(round(duration_seconds * 1000)), 0)
         with self._connection(write=True) as conn:
             conn.execute(
                 """
@@ -703,10 +722,7 @@ class TraceStore:
                     command_json = ?,
                     started_at = ?,
                     ended_at = ?,
-                    duration_ms = CASE
-                        WHEN duration_ms > 0 THEN duration_ms
-                        ELSE ?
-                    END,
+                    duration_ms = ?,
                     exit_code = ?,
                     interrupted = ?,
                     proxy_port = ?,
@@ -901,7 +917,16 @@ class TraceStore:
             )
 
             if session_id is not None:
-                self._recompute_session_stats(conn, session_id)
+                self._increment_session_stats(
+                    conn,
+                    session_id,
+                    delta_requests=1,
+                    delta_input_tokens=int(fields["input_tokens"] or 0),
+                    delta_output_tokens=int(fields["output_tokens"] or 0),
+                    delta_total_tokens=int(fields["total_tokens"] or 0),
+                    event_timestamp=fields["timestamp"],
+                    now_ts=now_ts,
+                )
 
         return exchange_id, sequence_id
 
@@ -927,29 +952,25 @@ class TraceStore:
         )
         now_ts = time.time()
 
+        delta_requests = 0
+        delta_failed = 0
+        delta_latency_ms = 0.0
+        delta_input_tokens = 0
+        delta_output_tokens = 0
+        delta_total_tokens = 0
+
         with self._connection(write=True) as conn:
             existing = conn.execute(
                 """
                 SELECT id, session_id, model, tool_names_json,
                        input_tokens, output_tokens, total_tokens,
-                       cache_read_tokens, cache_write_tokens
+                       cache_read_tokens, cache_write_tokens,
+                       has_response, status_code, latency_ms
                 FROM exchanges
                 WHERE id = ?
                 """,
                 (request_id,),
             ).fetchone()
-
-            if existing is None and session_id is not None and sequence_num is not None:
-                existing = conn.execute(
-                    """
-                    SELECT id, session_id, model, tool_names_json,
-                           input_tokens, output_tokens, total_tokens,
-                           cache_read_tokens, cache_write_tokens
-                    FROM exchanges
-                    WHERE session_id = ? AND sequence_num = ?
-                    """,
-                    (session_id, sequence_num),
-                ).fetchone()
 
             if existing is not None:
                 exchange_id = str(existing["id"])
@@ -988,6 +1009,23 @@ class TraceStore:
                     if fields["cache_write_tokens"] is not None
                     else existing["cache_write_tokens"]
                 )
+
+                old_failed = (
+                    1
+                    if int(existing["has_response"] or 0) == 1
+                    and (existing["status_code"] is None or int(existing["status_code"]) >= 400)
+                    else 0
+                )
+                new_failed = (
+                    1 if (fields["status_code"] is None or int(fields["status_code"]) >= 400) else 0
+                )
+                delta_failed = new_failed - old_failed
+                delta_latency_ms = float(fields["latency_ms"]) - float(
+                    existing["latency_ms"] or 0.0
+                )
+                delta_input_tokens = int(inp_tok or 0) - int(existing["input_tokens"] or 0)
+                delta_output_tokens = int(out_tok or 0) - int(existing["output_tokens"] or 0)
+                delta_total_tokens = int(tot_tok or 0) - int(existing["total_tokens"] or 0)
 
                 conn.execute(
                     """
@@ -1043,6 +1081,13 @@ class TraceStore:
                     started_at=fields["response_timestamp"],
                     now_ts=now_ts,
                 )
+                if sequence_num is not None:
+                    taken = conn.execute(
+                        "SELECT 1 FROM exchanges WHERE session_id = ? AND sequence_num = ? LIMIT 1",
+                        (session_id, sequence_num),
+                    ).fetchone()
+                    if taken is not None:
+                        sequence_num = None
                 if sequence_num is None:
                     row = conn.execute(
                         "SELECT COALESCE(MAX(sequence_num), 0) + 1 "
@@ -1053,6 +1098,15 @@ class TraceStore:
                 sequence_id = f"{sequence_num:03d}"
                 exchange_id = request_id or str(uuid4())
                 effective_session_id = session_id
+
+                delta_requests = 1
+                delta_failed = (
+                    1 if (fields["status_code"] is None or int(fields["status_code"]) >= 400) else 0
+                )
+                delta_latency_ms = float(fields["latency_ms"])
+                delta_input_tokens = int(fields["input_tokens"] or 0)
+                delta_output_tokens = int(fields["output_tokens"] or 0)
+                delta_total_tokens = int(fields["total_tokens"] or 0)
 
                 conn.execute(
                     """
@@ -1134,7 +1188,75 @@ class TraceStore:
                 )
 
             if effective_session_id is not None:
-                self._recompute_session_stats(conn, effective_session_id)
+                self._increment_session_stats(
+                    conn,
+                    effective_session_id,
+                    delta_requests=delta_requests,
+                    delta_failed=delta_failed,
+                    delta_latency_ms=delta_latency_ms,
+                    delta_input_tokens=delta_input_tokens,
+                    delta_output_tokens=delta_output_tokens,
+                    delta_total_tokens=delta_total_tokens,
+                    event_timestamp=fields["response_timestamp"],
+                    now_ts=now_ts,
+                )
+
+    def _increment_session_stats(
+        self,
+        conn: sqlite3.Connection,
+        session_id: str,
+        *,
+        delta_requests: int = 0,
+        delta_failed: int = 0,
+        delta_latency_ms: float = 0.0,
+        delta_input_tokens: int = 0,
+        delta_output_tokens: int = 0,
+        delta_total_tokens: int = 0,
+        event_timestamp: str | None = None,
+        now_ts: float | None = None,
+    ) -> None:
+        session_row = conn.execute(
+            "SELECT started_at, duration_ms FROM sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+        if session_row is None:
+            return
+
+        new_duration_ms = int(session_row["duration_ms"] or 0)
+        if event_timestamp is not None:
+            started_dt = parse_iso_datetime(session_row["started_at"])
+            event_dt = parse_iso_datetime(event_timestamp)
+            if started_dt is not None and event_dt is not None:
+                new_duration_ms = max(
+                    new_duration_ms,
+                    int((event_dt - started_dt).total_seconds() * 1000),
+                )
+
+        conn.execute(
+            """
+            UPDATE sessions
+            SET request_count = MAX(request_count + ?, 0),
+                failed_count = MAX(failed_count + ?, 0),
+                total_latency_ms = total_latency_ms + ?,
+                total_input_tokens = total_input_tokens + ?,
+                total_output_tokens = total_output_tokens + ?,
+                total_tokens = total_tokens + ?,
+                duration_ms = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                delta_requests,
+                delta_failed,
+                delta_latency_ms,
+                delta_input_tokens,
+                delta_output_tokens,
+                delta_total_tokens,
+                new_duration_ms,
+                now_ts if now_ts is not None else time.time(),
+                session_id,
+            ),
+        )
 
     def _recompute_session_stats(self, conn: sqlite3.Connection, session_id: str) -> None:
         session_row = conn.execute(
@@ -1596,7 +1718,7 @@ class TraceStore:
         if run_meta:
             source = "run"
             capture_mode = "run"
-            status = "completed"
+            status = str(session_meta.get("status") or "completed")
         elif session_meta.get("capture_mode") == "auto":
             source = "auto"
             capture_mode = "auto"
@@ -1806,6 +1928,16 @@ class TraceStore:
                 exchanges_count += 1
 
             self._recompute_session_stats(conn, session_id)
+            raw_run_duration = run_meta.get("duration_seconds")
+            if (
+                isinstance(raw_run_duration, int | float)
+                and not isinstance(raw_run_duration, bool)
+                and raw_run_duration >= 0
+            ):
+                conn.execute(
+                    "UPDATE sessions SET duration_ms = ? WHERE id = ?",
+                    (max(int(round(float(raw_run_duration) * 1000)), 0), session_id),
+                )
             ann_count = (1 if session_note else 0) + len(req_notes)
 
         return {"skipped": False, "exchanges": exchanges_count, "annotations": ann_count}
@@ -1836,7 +1968,10 @@ class TraceStore:
             "session_id": session["id"],
             "started_at": session["started_at"],
             "ended_at": session["ended_at"],
+            "status": session.get("status"),
         }
+        if session.get("capture_mode") is not None:
+            session_meta["capture_mode"] = session.get("capture_mode")
         if session.get("capture_mode") == "auto" or any(
             session.get(k) is not None
             for k in ("canonical_key", "external_session_id", "agent", "rule", "match_source")

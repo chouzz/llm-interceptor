@@ -8,8 +8,9 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+import pytest
 from mitmproxy import http
 
 from lli.config import LLIConfig
@@ -723,3 +724,272 @@ class TestSQLiteCLICommands:
         assert len(report) == 1
         assert report[0]["session"] == sdir.name
         assert report[0]["totals"]["total"] == 18
+
+
+class TestGreptileReviewRegressions:
+    """Regression tests covering PR #117 Greptile review findings."""
+
+    def test_record_response_does_not_pair_by_sequence_on_mismatched_request_id(
+        self, tmp_path: Path
+    ) -> None:
+        store = TraceStore(tmp_path / "lli.db")
+        try:
+            store.create_session("s1", started_at="2026-12-08T12:00:00Z")
+            store.record_request(
+                {
+                    "type": "request",
+                    "id": "req-1",
+                    "timestamp": "2026-12-08T12:00:00Z",
+                    "url": "https://api.anthropic.com/v1/messages",
+                    "body": {"model": "claude-sonnet-4-5", "messages": []},
+                },
+                session_id="s1",
+                sequence_num=1,
+            )
+            store.record_response(
+                {
+                    "type": "response",
+                    "request_id": "req-missing",
+                    "timestamp": "2026-12-08T12:00:01Z",
+                    "status_code": 500,
+                    "latency_ms": 25.0,
+                    "body": {"error": "mismatched"},
+                },
+                request_id="req-missing",
+                session_id="s1",
+                sequence_num=1,
+            )
+
+            p1 = store.get_exchange_payload("s1", "001")
+            assert p1 is not None
+            assert p1[0] == "req-1"
+            assert p1[1] is not None and p1[1]["id"] == "req-1"
+            assert p1[2] is None
+
+            p2 = store.get_exchange_payload("s1", "002")
+            assert p2 is not None
+            assert p2[0] == "req-missing"
+            assert p2[1] is None
+            assert p2[2] is not None and p2[2]["request_id"] == "req-missing"
+        finally:
+            store.close()
+
+    def test_update_run_metadata_and_import_preserve_full_run_duration(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "lli.db"
+        store = TraceStore(db_path)
+        try:
+            store.create_session("run-s1", source="run", started_at="2026-12-08T12:00:00Z")
+            store.record_request(
+                {
+                    "type": "request",
+                    "id": "r1",
+                    "timestamp": "2026-12-08T12:00:00Z",
+                    "url": "https://api.openai.com/v1/chat/completions",
+                    "body": {"model": "gpt-4o", "messages": []},
+                },
+                session_id="run-s1",
+            )
+            store.record_response(
+                {
+                    "type": "response",
+                    "request_id": "r1",
+                    "timestamp": "2026-12-08T12:00:00.500000+00:00",
+                    "status_code": 200,
+                    "latency_ms": 500.0,
+                    "body": {"usage": {"prompt_tokens": 10, "completion_tokens": 5}},
+                },
+                request_id="r1",
+                session_id="run-s1",
+            )
+            store.finish_session("run-s1", ended_at="2026-12-08T12:00:12.345000+00:00")
+            store.update_run_metadata(
+                "run-s1",
+                command=["claude", "-p", "hi"],
+                label="full-dur",
+                started_at="2026-12-08T12:00:00Z",
+                ended_at="2026-12-08T12:00:12.345000+00:00",
+                duration_seconds=12.345,
+                exit_code=0,
+                interrupted=False,
+                proxy_port=9090,
+                lli_version="0.1.0",
+            )
+            sess = store.get_session("run-s1")
+            assert sess is not None
+            assert sess["duration_ms"] == 12345
+
+            export_dir = tmp_path / "exported" / "run-s1"
+            store.export_session_to_dir("run-s1", export_dir)
+        finally:
+            store.close()
+
+        fresh = TraceStore(tmp_path / "fresh.db")
+        try:
+            fresh.import_legacy_path(export_dir)
+            imported = fresh.get_session("run-s1")
+            assert imported is not None
+            assert imported["duration_ms"] == 12345
+        finally:
+            fresh.close()
+
+    def test_incremental_stats_match_full_recompute(self, tmp_path: Path) -> None:
+        store = TraceStore(tmp_path / "lli.db")
+        try:
+            store.create_session("inc-s1", started_at="2026-12-08T12:00:00Z")
+            store.record_request(
+                {
+                    "type": "request",
+                    "id": "e1",
+                    "timestamp": "2026-12-08T12:00:01Z",
+                    "url": "https://api.anthropic.com/v1/messages",
+                    "body": {"model": "claude-sonnet-4-5", "messages": []},
+                },
+                session_id="inc-s1",
+            )
+            store.record_response(
+                {
+                    "type": "response",
+                    "request_id": "e1",
+                    "timestamp": "2026-12-08T12:00:02.500000+00:00",
+                    "status_code": 200,
+                    "latency_ms": 150.0,
+                    "body": {"usage": {"input_tokens": 100, "output_tokens": 25}},
+                },
+                request_id="e1",
+                session_id="inc-s1",
+            )
+            store.record_request(
+                {
+                    "type": "request",
+                    "id": "e2",
+                    "timestamp": "2026-12-08T12:00:03Z",
+                    "url": "https://api.anthropic.com/v1/messages",
+                    "body": {"model": "claude-sonnet-4-5", "messages": []},
+                },
+                session_id="inc-s1",
+            )
+            store.record_response(
+                {
+                    "type": "response",
+                    "request_id": "e2",
+                    "timestamp": "2026-12-08T12:00:04Z",
+                    "status_code": 502,
+                    "latency_ms": 50.0,
+                    "body": {"error": "bad gateway"},
+                },
+                request_id="e2",
+                session_id="inc-s1",
+            )
+            # Update e2 from 502 -> 200 to verify delta adjustment in incremental stats.
+            store.record_response(
+                {
+                    "type": "response",
+                    "request_id": "e2",
+                    "timestamp": "2026-12-08T12:00:05Z",
+                    "status_code": 200,
+                    "latency_ms": 80.0,
+                    "body": {"usage": {"input_tokens": 40, "output_tokens": 10}},
+                },
+                request_id="e2",
+                session_id="inc-s1",
+            )
+
+            before_recompute = store.get_session("inc-s1")
+            assert before_recompute is not None
+            store.finish_session("inc-s1", ended_at="2026-12-08T12:00:05Z")
+            after_recompute = store.get_session("inc-s1")
+            assert after_recompute is not None
+
+            for field in (
+                "request_count",
+                "failed_count",
+                "total_latency_ms",
+                "total_input_tokens",
+                "total_output_tokens",
+                "total_tokens",
+                "duration_ms",
+            ):
+                assert before_recompute[field] == after_recompute[field]
+        finally:
+            store.close()
+
+    def test_export_and_import_preserve_cancelled_status(self, tmp_path: Path) -> None:
+        store = TraceStore(tmp_path / "src.db")
+        try:
+            store.create_session("cancel-s1", started_at="2026-12-08T12:00:00Z")
+            store.record_request(
+                {
+                    "type": "request",
+                    "id": "c1",
+                    "timestamp": "2026-12-08T12:00:00Z",
+                    "url": "https://api.openai.com/v1/chat/completions",
+                    "body": {"model": "gpt-4o", "messages": []},
+                },
+                session_id="cancel-s1",
+            )
+            store.cancel_session("cancel-s1", ended_at="2026-12-08T12:00:05Z")
+
+            export_dir = tmp_path / "exported" / "cancel-s1"
+            store.export_session_to_dir("cancel-s1", export_dir)
+        finally:
+            store.close()
+
+        fresh_db = tmp_path / "fresh.db"
+        fresh = TraceStore(fresh_db)
+        try:
+            fresh.import_legacy_path(export_dir)
+            assert fresh.list_sessions() == []
+            cancelled = fresh.get_session("cancel-s1", include_cancelled=True)
+            assert cancelled is not None
+            assert cancelled["status"] == "cancelled"
+        finally:
+            fresh.close()
+
+    def test_cli_stats_and_serve_respect_configured_db_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from click.testing import CliRunner
+
+        from lli.cli import main
+
+        custom_db = tmp_path / "custom" / "configured.db"
+        store = TraceStore(custom_db)
+        try:
+            store.create_session("cfg-s1", started_at="2026-12-08T12:00:00Z")
+            store.record_request(
+                {
+                    "type": "request",
+                    "id": "cfg-r1",
+                    "timestamp": "2026-12-08T12:00:00Z",
+                    "url": "https://api.anthropic.com/v1/messages",
+                    "body": {"model": "claude-opus-configured", "messages": []},
+                },
+                session_id="cfg-s1",
+            )
+            store.finish_session("cfg-s1")
+        finally:
+            store.close()
+
+        monkeypatch.setenv("LLI_DB_PATH", str(custom_db))
+        runner = CliRunner()
+
+        res_stats = runner.invoke(main, ["stats"])
+        assert res_stats.exit_code == 0, res_stats.output
+        assert "claude-opus-configured" in res_stats.output
+
+        captured_providers: list[object] = []
+
+        def _fake_run_server(provider: object, host: str = "127.0.0.1", port: int = 48080) -> None:
+            captured_providers.append(provider)
+
+        with (
+            patch("lli.cli._is_port_in_use", return_value=False),
+            patch("lli.server.run_server", side_effect=_fake_run_server),
+        ):
+            res_serve = runner.invoke(main, ["serve", "--output-dir", str(tmp_path / "ignored")])
+
+        assert res_serve.exit_code == 0, res_serve.output
+        assert len(captured_providers) == 1
+        assert getattr(captured_providers[0], "db_path", None) == custom_db

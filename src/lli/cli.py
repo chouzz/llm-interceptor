@@ -379,7 +379,8 @@ def _show_config(config_path: str | None) -> None:
 
 @main.command()
 @click.argument("target", type=click.Path(exists=True), required=False, default=None)
-def stats(target: str | None) -> None:
+@click.pass_context
+def stats(ctx: click.Context, target: str | None) -> None:
     """
     Display statistics for a SQLite trace database or legacy JSONL trace file.
 
@@ -392,9 +393,10 @@ def stats(target: str | None) -> None:
         lli stats my_trace.jsonl
     """
     setup_logger("INFO")
+    config = load_config(ctx.obj.get("config_path") if ctx.obj else None)
 
     if target is None:
-        target_path = resolve_db_path(get_default_trace_dir())
+        target_path = resolve_db_path(get_default_trace_dir(), config.storage.db_path)
     else:
         target_path = Path(target)
         if target_path.is_dir():
@@ -1133,7 +1135,9 @@ def run(
     default=None,
     help="SQLite database path (default: <output-dir>/lli.db)",
 )
+@click.pass_context
 def serve(
+    ctx: click.Context,
     host: str,
     port: int,
     output_dir: str | None,
@@ -1155,6 +1159,7 @@ def serve(
     from lli.server import StaticTracesProvider, run_server
 
     setup_logger("INFO")
+    config = load_config(ctx.obj.get("config_path") if ctx.obj else None)
 
     if output_dir is None:
         output_dir = str(get_default_trace_dir())
@@ -1169,7 +1174,8 @@ def serve(
         sys.exit(1)
 
     traces_dir = Path(output_dir)
-    provider = StaticTracesProvider(output_dir=traces_dir, db_path=db_path)
+    effective_db_path = resolve_db_path(traces_dir, db_path or config.storage.db_path)
+    provider = StaticTracesProvider(output_dir=traces_dir, db_path=effective_db_path)
 
     ui_url = f"http://{reachable_host_for_listen_host(host)}:{port}"
     console.print(
