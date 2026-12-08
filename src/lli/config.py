@@ -5,12 +5,13 @@ Supports loading from TOML/YAML files or environment variables.
 """
 
 import os
+import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -92,6 +93,49 @@ class LoggingConfig(BaseModel):
     log_file: str | None = None
 
 
+class SessionRuleConfig(BaseModel):
+    """Rule for extracting an external session ID from a request."""
+
+    name: str
+    header: str | None = None
+    body_path: str | None = None
+    regex: str | None = None
+    url_glob: str | None = None
+    url_regex: str | None = None
+    header_match: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_rule(self) -> "SessionRuleConfig":
+        """Ensure extraction source is specified and regex patterns compile."""
+        if not self.header and not self.body_path:
+            raise ValueError("SessionRuleConfig requires at least one of 'header' or 'body_path'")
+        if self.regex is not None:
+            try:
+                re.compile(self.regex)
+            except re.error as exc:
+                raise ValueError(f"Invalid session rule regex {self.regex!r}: {exc}") from exc
+        if self.url_regex is not None:
+            try:
+                re.compile(self.url_regex, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(
+                    f"Invalid session rule url_regex {self.url_regex!r}: {exc}"
+                ) from exc
+        return self
+
+
+class SessionConfig(BaseModel):
+    """Session detection and lifecycle configuration for watch mode."""
+
+    mode: Literal["auto", "manual"] = "auto"
+    idle_timeout_seconds: int = Field(default=300, ge=0)
+    fallback: Literal["idle_window", "unassigned", "ignore"] = "idle_window"
+    fallback_idle_seconds: int = Field(default=180, ge=1)
+    enable_builtin_rules: bool = True
+    enable_wildcard_header: bool = True
+    rules: list[SessionRuleConfig] = Field(default_factory=list)
+
+
 class LLIConfig(BaseModel):
     """Main configuration model for LLM Interceptor."""
 
@@ -100,6 +144,7 @@ class LLIConfig(BaseModel):
     masking: MaskingConfig = Field(default_factory=MaskingConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    session: SessionConfig = Field(default_factory=SessionConfig)
 
 
 def load_config(config_path: str | Path | None = None) -> LLIConfig:
@@ -185,6 +230,7 @@ def _apply_env_overrides(config: dict[str, Any]) -> dict[str, Any]:
         "LLI_OUTPUT_FILE": ("storage", "output_file"),
         "LLI_LOG_LEVEL": ("logging", "level"),
         "LLI_UPSTREAM_CA_CERT": ("proxy", "upstream_ca_cert"),
+        "LLI_SESSION_MODE": ("session", "mode"),
     }
 
     for env_var, path in env_mapping.items():

@@ -17,16 +17,18 @@ from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlparse
 
 import click
+from rich.live import Live
 from rich.panel import Panel
 from rich.table import Table
 
 from lli import __version__
-from lli.config import get_cert_info, get_default_trace_dir, load_config
+from lli.config import SessionRuleConfig, get_cert_info, get_default_trace_dir, load_config
 from lli.net import detect_primary_ipv4, reachable_host_for_listen_host
+from lli.session_resolver import sanitize_slug
 
 if TYPE_CHECKING:
     from lli.config import LLIConfig
-    from lli.watch import WatchManager
+    from lli.watch import AutoSessionManager, WatchManager
 
 from lli.logger import get_console, setup_logger
 from lli.merger import merge_streams
@@ -354,6 +356,22 @@ def _show_config(config_path: str | None) -> None:
     console.print("[bold]Masking:[/]")
     console.print(f"  Mask auth headers: {config.masking.mask_auth_headers}")
     console.print(f"  Sensitive headers: {', '.join(config.masking.sensitive_headers)}")
+    console.print()
+
+    # Session settings
+    console.print("[bold]Session Detection:[/]")
+    console.print(f"  Mode: {config.session.mode}")
+    console.print(f"  Idle timeout: {config.session.idle_timeout_seconds}s")
+    console.print(
+        f"  Fallback: {config.session.fallback} ({config.session.fallback_idle_seconds}s)"
+    )
+    console.print(f"  Built-in rules: {config.session.enable_builtin_rules}")
+    console.print(f"  Wildcard header: {config.session.enable_wildcard_header}")
+    if config.session.rules:
+        console.print("  Custom rules:")
+        for rule in config.session.rules:
+            source = rule.header or rule.body_path
+            console.print(f"    - {rule.name}: {source}")
 
 
 @main.command()
@@ -452,6 +470,34 @@ def stats(file: str) -> None:
     default=None,
     help="Path to PEM or CA bundle for trusting upstream (e.g. corporate proxy) certificates",
 )
+@click.option(
+    "--auto",
+    "auto_mode",
+    is_flag=True,
+    default=False,
+    help="Force automatic session-ID-based capture mode (default)",
+)
+@click.option(
+    "--manual",
+    "manual_mode",
+    is_flag=True,
+    default=False,
+    help="Use legacy interactive Enter-to-start/stop capture mode",
+)
+@click.option(
+    "--session-header",
+    multiple=True,
+    help=(
+        "Custom request header for session ID, e.g. 'X-My-Session-Id' or "
+        "'my-agent:X-My-Session-Id' (highest priority)"
+    ),
+)
+@click.option(
+    "--idle-timeout",
+    type=int,
+    default=None,
+    help="Idle timeout in seconds before closing an auto-captured session",
+)
 @click.pass_context
 def watch(
     ctx: click.Context,
@@ -465,22 +511,30 @@ def watch(
     ui_host: str,
     ui_port: int,
     upstream_ca_cert: str | None,
+    auto_mode: bool,
+    manual_mode: bool,
+    session_header: tuple[str, ...],
+    idle_timeout: int | None,
 ) -> None:
     """
     Start watch mode for continuous session capture.
 
-    Watch mode provides an interactive interface to capture multiple
-    coding sessions. Press Enter to start/stop processing a session.
-    While recording, press Esc to cancel the current session.
+    By default, watch mode runs in automatic session-ID mode: incoming requests
+    are grouped into separate session directories using explicit session headers
+    (e.g. X-Claude-Code-Session-Id), custom rules, or fallback grouping, with no
+    manual keypresses required.
 
-    State Machine:
-      - IDLE: Traffic is captured but not assigned to a session
-      - RECORDING: Traffic is captured with session ID injection
-      - PROCESSING: Session data is extracted, merged, and split
+    Use --manual for the legacy interactive Enter-to-start/stop capture loop.
 
     Examples:
 
         lli watch
+
+        lli watch --session-header X-Cursor-Session-Id
+
+        lli watch --session-header my-agent:X-My-Session-Id
+
+        lli watch --manual
 
         lli watch --port 9090 --output-dir ./my_traces
 
@@ -498,10 +552,28 @@ def watch(
 
         export NODE_EXTRA_CA_CERTS=~/.mitmproxy/mitmproxy-ca-cert.pem
     """
-    from lli.watch import WatchManager
+    from lli.watch import AutoSessionManager, WatchManager
+
+    if auto_mode and manual_mode:
+        raise click.UsageError("--auto and --manual cannot be used together")
+    if idle_timeout is not None and idle_timeout < 0:
+        raise click.BadParameter("--idle-timeout must be >= 0", param_hint="'--idle-timeout'")
 
     # Load configuration
     config = load_config(ctx.obj.get("config_path"))
+
+    if session_header:
+        cli_rules = [_parse_session_header_option(spec) for spec in session_header]
+        config.session.rules = [*cli_rules, *config.session.rules]
+    if idle_timeout is not None:
+        config.session.idle_timeout_seconds = idle_timeout
+
+    if manual_mode:
+        effective_mode = "manual"
+    elif auto_mode:
+        effective_mode = "auto"
+    else:
+        effective_mode = config.session.mode
 
     # Apply CLI overrides only when explicitly provided
     port_source = ctx.get_parameter_source("port")
@@ -555,7 +627,16 @@ def watch(
         )
 
     # Create watch manager
-    watch_manager = WatchManager(output_dir=output_dir, port=port)
+    watch_manager: WatchManager | AutoSessionManager
+    if effective_mode == "auto":
+        watch_manager = AutoSessionManager(
+            output_dir=output_dir,
+            port=port,
+            session_config=config.session,
+            masking_config=config.masking,
+        )
+    else:
+        watch_manager = WatchManager(output_dir=output_dir, port=port)
 
     # Launch UI server if requested
     if ui:
@@ -597,6 +678,7 @@ def watch(
         watch_manager.global_log_path,
         config,
         lan=lan,
+        mode=effective_mode,
     )
 
     # Initialize watch manager
@@ -624,8 +706,12 @@ def watch(
     proxy_thread.start()
 
     try:
-        # Main interactive loop
-        _run_watch_loop(watch_manager, stop_event)
+        if effective_mode == "auto":
+            assert isinstance(watch_manager, AutoSessionManager)
+            _run_auto_watch_loop(watch_manager, stop_event)
+        else:
+            assert isinstance(watch_manager, WatchManager)
+            _run_watch_loop(watch_manager, stop_event)
     except KeyboardInterrupt:
         console.print("\n[cyan]Watch mode stopped.[/]")
     finally:
@@ -860,25 +946,62 @@ def serve(
         console.print("\n[cyan]Web UI stopped.[/]")
 
 
+def _parse_session_header_option(spec: str) -> SessionRuleConfig:
+    """Parse `--session-header` CLI argument (`HEADER` or `AGENT:HEADER`)."""
+    raw = spec.strip()
+    if not raw:
+        raise click.BadParameter("Session header cannot be empty", param_hint="'--session-header'")
+    if ":" in raw:
+        raw_name, raw_header = raw.split(":", 1)
+        header = raw_header.strip()
+        name = sanitize_slug(raw_name.strip())
+    else:
+        header = raw
+        name = sanitize_slug(header)
+    if not header:
+        raise click.BadParameter(
+            f"Invalid --session-header specification: {spec!r}",
+            param_hint="'--session-header'",
+        )
+    return SessionRuleConfig(name=name, header=header)
+
+
 def _display_watch_banner(
     port: int,
     output_dir: str,
     global_log_path: Path,
     config: LLIConfig,
     lan: bool = False,
+    mode: str = "auto",
 ) -> None:
     """Display the watch mode startup banner."""
+    subtitle = (
+        "Automatic Session-ID Capture (Ctrl+C to stop)"
+        if mode == "auto"
+        else "Manual Interactive Capture (Enter to start/stop)"
+    )
     console.print()
     console.print(
         Panel.fit(
-            "[bold cyan]LLI Watch Mode[/]\n[dim]Continuous Capture Interface[/]",
+            f"[bold cyan]LLI Watch Mode[/]\n[dim]{subtitle}[/]",
             border_style="cyan",
         )
     )
     console.print()
+    console.print(f"  [cyan]Capture Mode:[/]  {mode}")
     console.print(f"  [cyan]Proxy Port:[/]    {port}")
     console.print(f"  [cyan]Output Dir:[/]    {output_dir}")
     console.print(f"  [cyan]Global Log:[/]    {global_log_path}")
+    if mode == "auto":
+        console.print(
+            f"  [cyan]Session Idle:[/]  {config.session.idle_timeout_seconds}s "
+            f"(fallback: {config.session.fallback} @ {config.session.fallback_idle_seconds}s)"
+        )
+        if config.session.rules:
+            custom_desc = ", ".join(
+                f"{r.name}({r.header or r.body_path})" for r in config.session.rules
+            )
+            console.print(f"  [cyan]Custom Rules:[/]  {custom_desc}")
     if config.proxy.upstream_ca_cert:
         ca_path = Path(config.proxy.upstream_ca_cert)
         exists_hint = "[green]exists[/]" if ca_path.exists() else "[yellow]file not found[/]"
@@ -962,6 +1085,68 @@ def _glob_to_regex(glob_pattern: str) -> str:
     s = re.escape(candidate)
     s = s.replace(r"\*", ".*").replace(r"\?", ".")
     return s
+
+
+def _build_auto_status_renderable(watch_manager: AutoSessionManager) -> Panel:
+    """Build Rich renderable showing live auto-captured sessions."""
+    snapshots = watch_manager.list_session_snapshots()
+    if not snapshots:
+        return Panel(
+            f"[bold green]●[/] [green][AUTO][/] Listening on :{watch_manager.port} — "
+            "waiting for LLM traffic (Ctrl+C to stop)",
+            border_style="green",
+        )
+
+    table = Table(show_header=True, header_style="bold cyan", box=None, padding=(0, 1))
+    table.add_column("Status", width=8)
+    table.add_column("Agent", style="magenta")
+    table.add_column("Session Dir", style="cyan")
+    table.add_column("External ID", style="dim")
+    table.add_column("Reqs", justify="right")
+    table.add_column("InFlight", justify="right")
+
+    for snap in snapshots[:8]:
+        status_label = "[green]active[/]" if snap["status"] == "active" else "[dim]closed[/]"
+        ext_id = snap["external_session_id"] or "-"
+        if len(ext_id) > 20:
+            ext_id = f"{ext_id[:17]}..."
+        table.add_row(
+            status_label,
+            snap["agent"],
+            snap["session_id"],
+            ext_id,
+            str(snap["request_count"]),
+            str(snap["in_flight"]),
+        )
+
+    active_count = sum(1 for s in snapshots if s["status"] == "active")
+    return Panel(
+        table,
+        title=(
+            f"[bold green]AUTO WATCH[/] :{watch_manager.port} "
+            f"({active_count} active / {len(snapshots)} total)"
+        ),
+        border_style="green",
+    )
+
+
+def _run_auto_watch_loop(
+    watch_manager: AutoSessionManager,
+    stop_event: threading.Event,
+) -> None:
+    """Run non-interactive automatic watch loop until stop_event or KeyboardInterrupt."""
+    if sys.stderr.isatty():
+        with Live(
+            _build_auto_status_renderable(watch_manager),
+            console=console,
+            refresh_per_second=2,
+            transient=True,
+        ) as live:
+            while not stop_event.wait(1.0):
+                live.update(_build_auto_status_renderable(watch_manager))
+    else:
+        while not stop_event.wait(1.0):
+            pass
 
 
 def _run_watch_loop(watch_manager: WatchManager, stop_event: threading.Event) -> None:

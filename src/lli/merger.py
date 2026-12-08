@@ -264,30 +264,9 @@ class StreamMerger:
                     # Streaming request - write request then merged response
                     writer.write_record(request)
 
-                    request_chunks = sorted(
-                        chunks[request_id],
-                        key=lambda x: (
-                            int(x.get("chunk_index", 0))
-                            if str(x.get("chunk_index", 0)).isdigit()
-                            else 0
-                        ),
-                    )
+                    request_chunks = chunks[request_id]
                     meta = metas.get(request_id, {})
-
-                    # Detect API format and rebuild response
-                    api_format = self._detect_api_format(request_chunks)
-                    if api_format == "anthropic":
-                        response = self._rebuild_anthropic_response(
-                            request_id, request_chunks, meta
-                        )
-                    elif api_format == "openai_responses":
-                        response = self._rebuild_openai_responses_response(
-                            request_id, request_chunks, meta
-                        )
-                    elif api_format == "gemini":
-                        response = self._rebuild_gemini_response(request_id, request_chunks, meta)
-                    else:
-                        response = self._rebuild_openai_response(request_id, request_chunks, meta)
+                    response = merge_single_exchange(request_id, request_chunks, meta)
 
                     writer.write_record(response)
                     stats["streaming_requests"] += 1
@@ -297,16 +276,7 @@ class StreamMerger:
                     # Non-streaming request - write request then response as-is
                     # (unless the body is a Gemini JSON-array streaming response)
                     writer.write_record(request)
-                    resp_record = non_streaming[request_id]
-                    resp_body = resp_record.get("body")
-                    if (
-                        isinstance(resp_body, list)
-                        and resp_body
-                        and all(isinstance(item, dict) for item in resp_body)
-                        and any(_is_gemini_chunk_payload(item) for item in resp_body)
-                    ):
-                        merged_body = self._rebuild_gemini_body(resp_body)
-                        resp_record = {**resp_record, "body": merged_body}
+                    resp_record = normalize_non_streaming_response(non_streaming[request_id])
                     writer.write_record(resp_record)
                     stats["non_streaming_requests"] += 1
 
@@ -1344,6 +1314,63 @@ class StreamMerger:
             except ValueError:
                 pass
         return datetime.utcnow()
+
+
+def _get_stateless_merger() -> StreamMerger:
+    """Create a lightweight StreamMerger instance for single-exchange helpers."""
+    return StreamMerger("", "")
+
+
+def merge_single_exchange(
+    request_id: str,
+    chunks: list[dict[str, Any]],
+    meta: dict[str, Any],
+    *,
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """
+    Merge streaming response chunks and meta for a single exchange.
+
+    Reuses StreamMerger's format detection and per-provider reconstruction
+    for both real-time auto-session capture and offline `lli merge`.
+    """
+    sorted_chunks = sorted(
+        chunks,
+        key=lambda x: int(x.get("chunk_index", 0)) if str(x.get("chunk_index", 0)).isdigit() else 0,
+    )
+    merger = _get_stateless_merger()
+    api_format = merger._detect_api_format(sorted_chunks)
+    if api_format == "anthropic":
+        response = merger._rebuild_anthropic_response(request_id, sorted_chunks, meta)
+    elif api_format == "openai_responses":
+        response = merger._rebuild_openai_responses_response(request_id, sorted_chunks, meta)
+    elif api_format == "gemini":
+        response = merger._rebuild_gemini_response(request_id, sorted_chunks, meta)
+    else:
+        response = merger._rebuild_openai_response(request_id, sorted_chunks, meta)
+
+    if headers and not response.get("headers"):
+        response["headers"] = headers
+    return response
+
+
+def normalize_non_streaming_response(resp_record: dict[str, Any]) -> dict[str, Any]:
+    """
+    Normalize a non-streaming response record.
+
+    Reconstructs Gemini JSON-array streaming payloads into a unified
+    response body while leaving standard responses untouched.
+    """
+    resp_body = resp_record.get("body")
+    if (
+        isinstance(resp_body, list)
+        and resp_body
+        and all(isinstance(item, dict) for item in resp_body)
+        and any(_is_gemini_chunk_payload(item) for item in resp_body)
+    ):
+        merged_body = _get_stateless_merger()._rebuild_gemini_body(resp_body)
+        return {**resp_record, "body": merged_body}
+    return resp_record
 
 
 def merge_streams(

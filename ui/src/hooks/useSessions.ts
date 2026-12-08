@@ -2,6 +2,54 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session, SessionSummary, WatchStatus, NormalizedExchange } from '../types';
 import { mergeExchangeDetail, normalizeExchangeDetail, normalizeSessionOverview } from '../utils';
 
+function mergeLiveSessionOverview(prev: Session, incoming: Session): Session {
+  const existingByKey = new Map<string, NormalizedExchange>();
+  for (const exchange of prev.exchanges) {
+    existingByKey.set(exchange.sequenceId || exchange.id, exchange);
+  }
+
+  const mergedExchanges = incoming.exchanges.map((nextEx) => {
+    const oldEx = existingByKey.get(nextEx.sequenceId || nextEx.id);
+    if (!oldEx) {
+      return nextEx;
+    }
+
+    const oldHasResponse = oldEx.rawResponse !== null;
+    const nextHasResponse = nextEx.rawResponse !== null;
+    const responseChanged =
+      oldHasResponse !== nextHasResponse ||
+      oldEx.statusCode !== nextEx.statusCode ||
+      oldEx.latencyMs !== nextEx.latencyMs;
+
+    if (oldEx.hasFullDetails && !responseChanged) {
+      return oldEx;
+    }
+
+    return {
+      ...nextEx,
+      id: oldEx.id || nextEx.id,
+    };
+  });
+
+  return {
+    ...incoming,
+    exchanges: mergedExchanges,
+  };
+}
+
+function getSessionSummarySignature(summary: SessionSummary | undefined): string | null {
+  if (!summary) return null;
+  return [
+    summary.id,
+    summary.request_count,
+    summary.total_latency_ms,
+    summary.total_tokens,
+    summary.duration_ms,
+    summary.failed_count,
+    summary.status ?? '',
+  ].join('|');
+}
+
 export function useSessions(options: { apiBase: string; pollMs?: number; isNewestFirst?: boolean }) {
   const { apiBase, pollMs = 2000, isNewestFirst = false } = options;
 
@@ -19,7 +67,20 @@ export function useSessions(options: { apiBase: string; pollMs?: number; isNewes
   const sessionRequestRef = useRef(0);
   const exchangeRequestRef = useRef(0);
   const sessionAbortRef = useRef<AbortController | null>(null);
+  const liveRefreshAbortRef = useRef<AbortController | null>(null);
   const exchangeAbortRef = useRef<AbortController | null>(null);
+  const selectedSessionIdRef = useRef<string | null>(selectedSessionId);
+  const selectedSummarySigRef = useRef<string | null>(null);
+  const hasPendingExchangeRef = useRef(false);
+
+  useEffect(() => {
+    selectedSessionIdRef.current = selectedSessionId;
+  }, [selectedSessionId]);
+
+  useEffect(() => {
+    hasPendingExchangeRef.current =
+      !!currentSession && currentSession.exchanges.some((ex) => ex.rawResponse === null);
+  }, [currentSession]);
 
   const exchangesMap = useMemo(() => {
     const map = new Map<string, NormalizedExchange>();
@@ -66,6 +127,7 @@ export function useSessions(options: { apiBase: string; pollMs?: number; isNewes
 
   const fetchSessionDetails = useCallback(async (sessionId: string) => {
     sessionAbortRef.current?.abort();
+    liveRefreshAbortRef.current?.abort();
     const requestId = sessionRequestRef.current + 1;
     sessionRequestRef.current = requestId;
     const controller = new AbortController();
@@ -112,6 +174,38 @@ export function useSessions(options: { apiBase: string; pollMs?: number; isNewes
       if (requestId === sessionRequestRef.current) {
         setIsLoadingSession(false);
       }
+    }
+  }, [apiBase]);
+
+  const refreshSelectedSessionOverview = useCallback(async (sessionId: string) => {
+    liveRefreshAbortRef.current?.abort();
+    const controller = new AbortController();
+    liveRefreshAbortRef.current = controller;
+
+    try {
+      const res = await fetch(`${apiBase}/api/sessions/${sessionId}`, { signal: controller.signal });
+      if (!res.ok) return;
+
+      const data = await res.json();
+      const incoming = normalizeSessionOverview(data);
+      if (selectedSessionIdRef.current !== sessionId) {
+        return;
+      }
+
+      setCurrentSession((prev) =>
+        prev && prev.id === sessionId ? mergeLiveSessionOverview(prev, incoming) : incoming
+      );
+      setSelectedExchangeId((prevId) => {
+        if (prevId) return prevId;
+        return incoming.exchanges.length > 0
+          ? incoming.exchanges[incoming.exchanges.length - 1].id
+          : null;
+      });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        return;
+      }
+      console.error('Failed to refresh live session overview', error);
     }
   }, [apiBase]);
 
@@ -205,18 +299,42 @@ export function useSessions(options: { apiBase: string; pollMs?: number; isNewes
     const interval = setInterval(() => {
       void fetchSessionList();
       void fetchWatchStatus();
+      const activeSessionId = selectedSessionIdRef.current;
+      if (activeSessionId && hasPendingExchangeRef.current) {
+        void refreshSelectedSessionOverview(activeSessionId);
+      }
     }, pollMs);
     return () => clearInterval(interval);
-  }, [fetchSessionList, fetchWatchStatus, pollMs]);
+  }, [fetchSessionList, fetchWatchStatus, pollMs, refreshSelectedSessionOverview]);
+
+  // Refresh the active session overview silently when polling detects summary changes
+  useEffect(() => {
+    if (!selectedSessionId) {
+      selectedSummarySigRef.current = null;
+      return;
+    }
+
+    const summary = sessionList.find((session) => session.id === selectedSessionId);
+    const nextSig = getSessionSummarySignature(summary);
+    if (!nextSig) return;
+
+    const prevSig = selectedSummarySigRef.current;
+    selectedSummarySigRef.current = nextSig;
+    if (prevSig && prevSig.startsWith(`${selectedSessionId}|`) && prevSig !== nextSig) {
+      void refreshSelectedSessionOverview(selectedSessionId);
+    }
+  }, [refreshSelectedSessionOverview, selectedSessionId, sessionList]);
 
   // When selectedSessionId changes, fetch details
   useEffect(() => {
+    selectedSummarySigRef.current = null;
     if (selectedSessionId) {
       setCurrentSession(null);
       setSelectedExchangeId(null);
       fetchSessionDetails(selectedSessionId);
     } else {
       sessionAbortRef.current?.abort();
+      liveRefreshAbortRef.current?.abort();
       exchangeAbortRef.current?.abort();
       setCurrentSession(null);
       setSelectedExchangeId(null);
@@ -257,6 +375,7 @@ export function useSessions(options: { apiBase: string; pollMs?: number; isNewes
   useEffect(() => {
     return () => {
       sessionAbortRef.current?.abort();
+      liveRefreshAbortRef.current?.abort();
       exchangeAbortRef.current?.abort();
     };
   }, []);

@@ -681,3 +681,108 @@ def test_api_sessions_support_vertex_cloudcode_and_openai_compat(tmp_path: Path)
     assert exchanges[3]["model"] == "gemini-2.5-flash"
     assert exchanges[3]["system_prompt_key"]
     assert exchanges[3]["usage"] == {"input_tokens": 8, "output_tokens": 2, "total_tokens": 10}
+
+
+def test_validate_session_id_supports_auto_slug_and_blocks_traversal() -> None:
+    import pytest
+    from fastapi import HTTPException
+
+    from lli.server import _validate_session_id
+
+    _validate_session_id("session_20261208_120000")
+    _validate_session_id("session_20261208_120000_000001")
+    _validate_session_id("session_20261208_120000_claude-code_a1b2c3d4")
+
+    for bad_id in ("../etc", "session_20261208_120000_bad/id", "bad_id", "session_20261208"):
+        with pytest.raises(HTTPException) as exc_info:
+            _validate_session_id(bad_id)
+        assert exc_info.value.status_code == 400
+
+
+def test_api_sessions_exposes_auto_metadata_and_invalidates_cache(tmp_path: Path) -> None:
+    session_id = "session_20261208_120000_claude-code_a1b2c3d4"
+    session_dir = tmp_path / session_id
+    session_dir.mkdir(parents=True, exist_ok=True)
+
+    _write_json(
+        session_dir / "session_meta.json",
+        {
+            "session_id": session_id,
+            "external_session_id": "126a9410-d031-4d97-bb40-d3cccef40ceb",
+            "agent": "claude-code",
+            "capture_mode": "auto",
+            "status": "active",
+            "started_at": "2026-12-08T12:00:00+00:00",
+        },
+    )
+    _write_json(
+        session_dir / "001_request_2026-12-08_12-00-00.json",
+        {
+            "type": "request",
+            "id": "req-1",
+            "timestamp": "2026-12-08T12:00:00Z",
+            "method": "POST",
+            "url": "https://api.anthropic.com/v1/messages",
+            "body": {"model": "claude-sonnet-4-5", "messages": []},
+        },
+    )
+
+    app = create_app(StaticTracesProvider(output_dir=tmp_path))
+    client = TestClient(app)
+
+    res1 = client.get("/api/sessions")
+    assert res1.status_code == 200
+    sessions = res1.json()
+    assert len(sessions) == 1
+    assert sessions[0]["id"] == session_id
+    assert sessions[0]["agent"] == "claude-code"
+    assert sessions[0]["external_session_id"] == "126a9410-d031-4d97-bb40-d3cccef40ceb"
+    assert sessions[0]["status"] == "active"
+    assert sessions[0]["capture_mode"] == "auto"
+    assert sessions[0]["request_count"] == 1
+
+    # Add response + second request + update meta status -> cache must invalidate
+    _write_json(
+        session_dir / "001_response_2026-12-08_12-00-01.json",
+        {
+            "type": "response",
+            "request_id": "req-1",
+            "timestamp": "2026-12-08T12:00:01Z",
+            "status_code": 200,
+            "latency_ms": 150,
+            "body": {"content": [{"type": "text", "text": "done"}]},
+        },
+    )
+    _write_json(
+        session_dir / "002_request_2026-12-08_12-00-02.json",
+        {
+            "type": "request",
+            "id": "req-2",
+            "timestamp": "2026-12-08T12:00:02Z",
+            "method": "POST",
+            "url": "https://api.anthropic.com/v1/messages",
+            "body": {"model": "claude-sonnet-4-5", "messages": []},
+        },
+    )
+    _write_json(
+        session_dir / "session_meta.json",
+        {
+            "session_id": session_id,
+            "external_session_id": "126a9410-d031-4d97-bb40-d3cccef40ceb",
+            "agent": "claude-code",
+            "capture_mode": "auto",
+            "status": "closed",
+            "started_at": "2026-12-08T12:00:00+00:00",
+        },
+    )
+
+    res2 = client.get("/api/sessions")
+    assert res2.status_code == 200
+    updated = res2.json()[0]
+    assert updated["request_count"] == 2
+    assert updated["status"] == "closed"
+
+    detail_res = client.get(f"/api/sessions/{session_id}")
+    assert detail_res.status_code == 200
+    assert len(detail_res.json()["exchanges"]) == 2
+    assert detail_res.json()["exchanges"][0]["has_response"] is True
