@@ -139,7 +139,10 @@ class TestWatchStartupUX:
         assert "2. LLM Proxy" in result.output
         assert "Listen: http://127.0.0.1:9090" in result.output
         assert "fallback: conversation_prefix" in result.output
-        assert "Configure your coding agent (in another terminal):" in result.output
+        assert (
+            "Run in another terminal before starting "
+            "Claude Code / Codex / Agy or other coding agent:" in result.output
+        )
         assert "export HTTP_PROXY=http://127.0.0.1:9090" in result.output
         assert "export HTTPS_PROXY=http://127.0.0.1:9090" in result.output
 

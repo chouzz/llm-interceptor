@@ -1515,7 +1515,8 @@ def _display_watch_banner(
     console.print()
 
     console.print(
-        "[dim]Configure your coding agent (in another terminal):[/]",
+        "[dim]Run in another terminal before starting "
+        "Claude Code / Codex / Agy or other coding agent:[/]",
         highlight=False,
         soft_wrap=True,
     )
