@@ -358,11 +358,16 @@ def create_app(traces: TracesSource) -> FastAPI:
         if state.traces.store.get_session(session_id) is None:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        forget = getattr(state.traces, "forget_session", None)
-        if callable(forget):
-            forget(session_id)
+        delete_fn = getattr(state.traces, "delete_session", None)
+        if callable(delete_fn):
+            try:
+                deleted = bool(delete_fn(session_id))
+            except TimeoutError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+        else:
+            deleted = state.traces.store.delete_session(session_id)
 
-        if not state.traces.store.delete_session(session_id):
+        if not deleted:
             raise HTTPException(status_code=404, detail="Session not found")
         return {"ok": True}
 

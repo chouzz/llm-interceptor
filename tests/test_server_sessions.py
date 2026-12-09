@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -1060,4 +1061,180 @@ def test_delete_auto_session_clears_response_chain_and_prefix_state(tmp_path: Pa
         exchanges = client.get(f"/api/sessions/{sid2}").json()["exchanges"]
         assert [ex["sequence_id"] for ex in exchanges] == ["001"]
     finally:
+        mgr.shutdown()
+
+
+def test_delete_while_write_queued_keeps_fresh_conversation_grouped(tmp_path: Path) -> None:
+    cfg = SessionConfig(fallback="conversation_prefix", fallback_idle_seconds=180)
+    mgr = AutoSessionManager(output_dir=tmp_path, session_config=cfg, reaper_interval=60.0)
+    mgr.initialize()
+    release_gate = threading.Event()
+    gate_entered = threading.Event()
+    try:
+        app = create_app(mgr)
+        client = TestClient(app)
+
+        url = "https://api.openai.com/v1/responses"
+        headers = {"User-Agent": "codex/1.0"}
+        turn1 = {"input": [{"role": "user", "content": "shared prefix task"}]}
+        sid1, seq1 = mgr.on_request(
+            url,
+            headers,
+            turn1,
+            {
+                "type": "request",
+                "id": "req-race-1",
+                "timestamp": "2026-12-08T12:00:00Z",
+                "method": "POST",
+                "url": url,
+                "body": turn1,
+            },
+        )
+        assert sid1 is not None and seq1 == 1
+        mgr.on_response(
+            sid1,
+            seq1,
+            {
+                "type": "response",
+                "request_id": "req-race-1",
+                "timestamp": "2026-12-08T12:00:01Z",
+                "status_code": 200,
+                "latency_ms": 10.0,
+                "body": {"id": "resp_race_1", "object": "response", "output": []},
+            },
+        )
+        mgr.flush()
+
+        # Block writer queue before issuing delete so concurrent requests arrive mid-delete
+        def _block_writer() -> None:
+            gate_entered.set()
+            release_gate.wait(timeout=5.0)
+
+        mgr._enqueue_task(_block_writer)
+        assert gate_entered.wait(timeout=2.0)
+
+        del_result: dict[str, int] = {}
+
+        def _do_delete() -> None:
+            res = client.delete(f"/api/sessions/{sid1}")
+            del_result["status_code"] = res.status_code
+
+        del_thread = threading.Thread(target=_do_delete)
+        del_thread.start()
+
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and sid1 in mgr.active_session_ids:
+            time.sleep(0.01)
+
+        # Turn 1 of fresh conversation arrives while delete waits on _write_queue
+        turn2_a = {
+            "input": [
+                {"role": "user", "content": "shared prefix task"},
+                {"role": "assistant", "content": "new answer"},
+            ]
+        }
+        sid_fresh_1, seq_f1 = mgr.on_request(
+            url,
+            headers,
+            turn2_a,
+            {
+                "type": "request",
+                "id": "req-fresh-1",
+                "timestamp": "2026-12-08T12:00:02Z",
+                "method": "POST",
+                "url": url,
+                "body": turn2_a,
+            },
+        )
+        assert sid_fresh_1 is not None and sid_fresh_1 != sid1 and seq_f1 == 1
+
+        release_gate.set()
+        del_thread.join(timeout=5.0)
+        assert del_result["status_code"] == 200
+
+        # Subsequent turn of fresh conversation MUST still match sid_fresh_1
+        turn2_b = {
+            "input": [
+                {"role": "user", "content": "shared prefix task"},
+                {"role": "assistant", "content": "new answer"},
+                {"role": "user", "content": "follow up after delete finished"},
+            ]
+        }
+        sid_fresh_2, seq_f2 = mgr.on_request(
+            url,
+            headers,
+            turn2_b,
+            {
+                "type": "request",
+                "id": "req-fresh-2",
+                "timestamp": "2026-12-08T12:00:03Z",
+                "method": "POST",
+                "url": url,
+                "body": turn2_b,
+            },
+        )
+        assert sid_fresh_2 == sid_fresh_1 and seq_f2 == 2
+        mgr.flush()
+
+        sessions = client.get("/api/sessions").json()
+        assert len(sessions) == 1
+        assert sessions[0]["id"] == sid_fresh_1
+        assert sessions[0]["request_count"] == 2
+    finally:
+        release_gate.set()
+        mgr.shutdown()
+
+
+def test_delete_timeout_returns_503_and_still_removes_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mgr = AutoSessionManager(output_dir=tmp_path, reaper_interval=60.0)
+    mgr.initialize()
+    release_gate = threading.Event()
+    gate_entered = threading.Event()
+    try:
+        app = create_app(mgr)
+        client = TestClient(app)
+
+        headers = {"X-Claude-Code-Session-Id": "timeout-delete-uuid"}
+        url = "https://api.anthropic.com/v1/messages"
+        sid, seq = mgr.on_request(
+            url,
+            headers,
+            {"messages": [{"role": "user", "content": "hello"}]},
+            {
+                "type": "request",
+                "id": "req-timeout-1",
+                "timestamp": "2026-12-08T12:00:00Z",
+                "method": "POST",
+                "url": url,
+                "body": {"messages": [{"role": "user", "content": "hello"}]},
+            },
+        )
+        assert sid is not None and seq == 1
+        mgr.flush()
+
+        orig_delete = mgr.delete_session
+        monkeypatch.setattr(
+            mgr,
+            "delete_session",
+            lambda session_id, timeout=0.05: orig_delete(session_id, timeout=0.05),
+        )
+
+        def _hold_queue() -> None:
+            gate_entered.set()
+            release_gate.wait(timeout=5.0)
+
+        mgr._enqueue_task(_hold_queue)
+        assert gate_entered.wait(timeout=2.0)
+
+        res = client.delete(f"/api/sessions/{sid}")
+        assert res.status_code == 503
+
+        release_gate.set()
+        mgr.flush()
+        assert mgr.store.get_session(sid) is None
+        assert client.get("/api/sessions").json() == []
+    finally:
+        release_gate.set()
         mgr.shutdown()

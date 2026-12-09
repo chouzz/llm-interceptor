@@ -716,18 +716,18 @@ class AutoSessionManager:
             raise RuntimeError("AutoSessionManager not initialized. Call initialize() first.")
 
         store = self._store
-        resolved = self.resolver.resolve(url, raw_headers, body, masking_config=masking_config)
-        if resolved is None:
-            if self.capture_idle:
-                self._enqueue_task(
-                    store.record_request,
-                    dict(request_record),
-                    session_id=None,
-                )
-            return None, None
-
         now = self._now()
         with self._lock:
+            resolved = self.resolver.resolve(url, raw_headers, body, masking_config=masking_config)
+            if resolved is None:
+                if self.capture_idle:
+                    self._enqueue_task(
+                        store.record_request,
+                        dict(request_record),
+                        session_id=None,
+                    )
+                return None, None
+
             state = self._sessions_by_key.get(resolved.canonical_key)
             if (
                 state is not None
@@ -810,8 +810,8 @@ class AutoSessionManager:
                 sequence_num=seq,
                 auto_session_meta=meta_dict,
             )
+            self.resolver.begin_request(resolved, at=now)
 
-        self.resolver.begin_request(resolved, at=now)
         return session_id, seq
 
     def on_response(
@@ -844,7 +844,6 @@ class AutoSessionManager:
             return
 
         now = self._now()
-        resolved_for_chain: ResolvedSession | None = None
         with self._lock:
             state = self._sessions_by_id.get(session_id)
             if state is None:
@@ -877,31 +876,27 @@ class AutoSessionManager:
                 chunk_count=chunk_count,
                 auto_lifecycle=lifecycle,
             )
-
-        self.resolver.record_response(merged_response.get("body"), resolved_for_chain, at=now)
+            self.resolver.record_response(merged_response.get("body"), resolved_for_chain, at=now)
 
     def on_flow_error(self, session_id: str | None) -> None:
         """Decrement in-flight counter when a flow fails before response completion."""
         if session_id is None:
             return
-        resolved_to_abort: ResolvedSession | None = None
         with self._lock:
             state = self._sessions_by_id.get(session_id)
             if state is None:
                 return
             state.in_flight = max(0, state.in_flight - 1)
-            resolved_to_abort = state.resolved
-        self.resolver.abort_request(resolved_to_abort)
+            self.resolver.abort_request(state.resolved)
 
     def forget_session(self, session_id: str) -> None:
         """Evict a deleted session from memory, flush queued writes, and clear resolver state."""
-        canonical_key: str | None = None
         with self._lock:
             state = self._sessions_by_id.pop(session_id, None)
             if state is not None:
-                canonical_key = state.canonical_key
                 if self._sessions_by_key.get(state.canonical_key) is state:
                     self._sessions_by_key.pop(state.canonical_key, None)
+                self.resolver.forget_canonical_key(state.canonical_key)
 
         self.flush(timeout=5.0)
 
@@ -909,8 +904,46 @@ class AutoSessionManager:
             lock = self._session_locks.pop(session_id, None)
         if lock is not None:
             lock.release()
-        if canonical_key is not None:
-            self.resolver.forget_canonical_key(canonical_key)
+
+    def delete_session(self, session_id: str, *, timeout: float = 10.0) -> bool:
+        """Evict memory/resolver state immediately and serialize DB deletion behind writes."""
+        done = threading.Event()
+        outcome: dict[str, Any] = {"deleted": False, "error": None}
+        store = self.store
+
+        def _delete_task() -> None:
+            lock_to_release: _SessionOwnershipLock | None = None
+            try:
+                outcome["deleted"] = store.delete_session(session_id)
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                with self._lock:
+                    lock_to_release = self._session_locks.pop(session_id, None)
+                if lock_to_release is not None:
+                    lock_to_release.release()
+                done.set()
+
+        with self._lock:
+            state = self._sessions_by_id.pop(session_id, None)
+            if state is not None:
+                if self._sessions_by_key.get(state.canonical_key) is state:
+                    self._sessions_by_key.pop(state.canonical_key, None)
+                self.resolver.forget_canonical_key(state.canonical_key)
+
+            writer_alive = self._writer_thread is not None and self._writer_thread.is_alive()
+            if writer_alive:
+                self._write_queue.put(_delete_task)
+
+        if writer_alive:
+            if not done.wait(timeout=timeout):
+                raise TimeoutError(f"Timed out waiting to delete session {session_id}")
+        else:
+            _delete_task()
+
+        if outcome["error"] is not None:
+            raise outcome["error"]
+        return bool(outcome["deleted"])
 
     def reap_idle_sessions(self) -> list[str]:
         """Soft-close active sessions whose idle period has elapsed with no in-flight flows."""
