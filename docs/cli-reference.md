@@ -61,7 +61,7 @@ lli watch --port 8888 --output-dir ./my_traces
 lli watch --no-ui
 lli watch --session-header X-Cursor-Session-Id
 lli watch --session-header my-agent:X-My-Session-Id
-lli watch --include "*my-custom-api.com*" --exclude "*example.com/health*"
+lli watch --include "*my-custom-api.com*" --exclude "*telemetry.example.com*"
 lli watch --upstream-ca-cert /path/to/corporate-ca.pem
 lli watch --manual
 ```

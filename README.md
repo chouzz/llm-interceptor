@@ -75,7 +75,7 @@ lli watch
 `lli watch` exposes two local endpoints:
 
 - **Web UI (`http://127.0.0.1:48080`)** — Open in your browser to browse and analyze sessions in real time (pass `--no-ui` to disable or `--ui-port` to change).
-- **LLM Proxy (`http://127.0.0.1:9090`)** — Point your agent or tool at this proxy in another terminal:
+- **LLM Proxy (`http://127.0.0.1:9090`)** — Run in another terminal before starting Claude Code / Codex / Agy or other coding agent:
 
 ```bash
 export HTTP_PROXY=http://127.0.0.1:9090

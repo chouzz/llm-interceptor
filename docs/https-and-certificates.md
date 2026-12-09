@@ -120,11 +120,11 @@ lli config --show
 
 To pass hosts through without TLS interception:
 
-- **`--exclude` / `-x` (CLI glob pattern, `lli watch` and `lli run`)**:
+- **`--exclude` / `-x` (CLI host/domain glob pattern, `lli watch` and `lli run`)**:
   ```bash
-  lli watch --exclude "*example.com/health*" --exclude "*internal.corp*"
+  lli watch --exclude "*telemetry.example.com*" --exclude "*internal.corp*"
   ```
-  Excluded patterns are both omitted from LLI's URL filter (`filter.exclude_globs`) and converted to host regexes appended to mitmproxy's `ignore_hosts` (`proxy.no_proxy`, best-effort).
+  Excluded patterns are added both to LLI's URL filter (`filter.exclude_globs`) and (with any URL path stripped) converted to host regexes appended to mitmproxy's `ignore_hosts` (`proxy.no_proxy`, best-effort). Because mitmproxy's `ignore_hosts` operates at the host/TLS level, passing a path pattern like `*example.com/health*` via `--exclude` will bypass TLS interception for the entire host (`example.com`). To ignore specific URL paths while still intercepting other requests on the same host, set `filter.exclude_globs` in config instead.
 - **`proxy.no_proxy` in `lli.toml` or `LLI_NO_PROXY` env var (regexes for `ignore_hosts`)**:
   ```toml
   [proxy]
