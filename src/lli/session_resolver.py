@@ -73,11 +73,7 @@ def _normalize_for_hash(value: Any) -> Any:
             items.append(norm)
         return items
     if isinstance(value, dict):
-        return {
-            str(k): _normalize_for_hash(v)
-            for k, v in value.items()
-            if k != "cache_control"
-        }
+        return {str(k): _normalize_for_hash(v) for k, v in value.items() if k != "cache_control"}
     return value
 
 
@@ -210,6 +206,17 @@ class ResponseChainTracker:
                 allow_rollover=resolved.allow_rollover,
             )
 
+    def forget_canonical_key(self, canonical_key: str) -> None:
+        """Remove all response-chain entries belonging to the given canonical key."""
+        with self._lock:
+            stale_ids = [
+                resp_id
+                for resp_id, resolved in self._by_response_id.items()
+                if resolved.canonical_key == canonical_key
+            ]
+            for resp_id in stale_ids:
+                self._by_response_id.pop(resp_id, None)
+
 
 @dataclass
 class _PrefixEntry:
@@ -338,6 +345,11 @@ class ConversationPrefixTracker:
             if refresh_activity and _elapsed_seconds(ts, entry.last_activity_at) > 0:
                 entry.last_activity_at = ts
             self._entries.move_to_end(canonical_key)
+
+    def forget_canonical_key(self, canonical_key: str) -> None:
+        """Remove any prefix entry belonging to the given canonical key."""
+        with self._lock:
+            self._entries.pop(canonical_key, None)
 
 
 @dataclass(frozen=True)
@@ -553,9 +565,12 @@ class SessionResolver:
     ) -> None:
         """Release in-flight tracking when a request fails before response completion."""
         if resolved is not None:
-            self._prefix_tracker.end_request(
-                resolved.canonical_key, at=at, refresh_activity=False
-            )
+            self._prefix_tracker.end_request(resolved.canonical_key, at=at, refresh_activity=False)
+
+    def forget_canonical_key(self, canonical_key: str) -> None:
+        """Forget response-chain and prefix tracking entries for a canonical session key."""
+        self._response_chains.forget_canonical_key(canonical_key)
+        self._prefix_tracker.forget_canonical_key(canonical_key)
 
     def resolve(
         self,
