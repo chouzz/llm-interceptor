@@ -15,7 +15,7 @@
 ## ✨ Features
 
 - **Automatic Session Capture** — `lli watch` groups concurrent requests into logical sessions automatically by session ID headers, body rules, `previous_response_id`, or message prefix — no keypresses needed
-- **Single-File SQLite Storage (`lli.db`)** — WAL-mode SQLite database stores sessions, exchange metadata, payloads, and opt-in raw SSE chunks safely across concurrent captures
+- **Single-File SQLite Storage (`~/.lli/lli.db`)** — WAL-mode SQLite database stores sessions, exchange metadata, payloads, and opt-in raw SSE chunks safely across concurrent captures
 - **Bundled Web UI (`http://127.0.0.1:48080`)** — Inspect chat turns, system prompts, tool calls, token usage, latency, and raw JSON side by side
 - **Multi-Provider Support** — Works out of the box with Anthropic, OpenAI (Chat Completions & Responses API), Google Gemini (AI Studio, Vertex AI, Cloud Code Assist), Groq, Together, Mistral, Cohere, and DeepSeek
 - **One-Shot Capture (`lli run`)** — Wraps any command with an ephemeral proxy and automatic CA trust injection for scripted runs and benchmarks
@@ -89,7 +89,7 @@ All matching requests are captured and split automatically into separate session
 
 ### 3. One-Shot Capture (`lli run`) & Standalone Viewer (`lli serve`)
 
-For scripted runs and CI, `lli run` launches a throwaway loopback proxy, injects proxy and CA environment variables into the child process (no system CA install required), and saves the run directly into `lli.db`:
+For scripted runs and CI, `lli run` launches a throwaway loopback proxy, injects proxy and CA environment variables into the child process (no system CA install required), and saves the run directly into `~/.lli/lli.db`:
 
 ```bash
 lli run -- claude -p "fix the failing test"
@@ -108,7 +108,7 @@ lli serve   # http://127.0.0.1:48080
 
 ### 4. Upgrading from Legacy JSON Folders?
 
-Previous versions wrote per-session `session_*` folders on disk. Import them into SQLite (`lli.db`) anytime:
+Previous versions wrote per-session `session_*` folders on disk (typically in `./traces`). Import them into SQLite (`~/.lli/lli.db`) anytime:
 
 ```bash
 lli import ./traces
@@ -143,7 +143,7 @@ Add custom or self-hosted endpoints with `--include "*my-custom-api.com*"`.
 
 ## 🤖 Agent Skill (`lli-trace-analysis`)
 
-This repo bundles [`.agents/skills/lli-trace-analysis/`](.agents/skills/lli-trace-analysis/SKILL.md) so AI coding agents can summarize token usage (including cache tokens), latency, tool calls, and errors across `lli.db` or legacy trace directories using the zero-dependency `lli_report.py` script, plus ready-made JSON path references across Anthropic, OpenAI Chat/Responses, and Gemini.
+This repo bundles [`.agents/skills/lli-trace-analysis/`](.agents/skills/lli-trace-analysis/SKILL.md) so AI coding agents can summarize token usage (including cache tokens), latency, tool calls, and errors across `~/.lli/lli.db` or legacy trace directories using the zero-dependency `lli_report.py` script, plus ready-made JSON path references across Anthropic, OpenAI Chat/Responses, and Gemini.
 
 ```bash
 # Interactive install (choose agents and project/global scope)
@@ -154,7 +154,7 @@ npx skills add chouzz/llm-interceptor --skill lli-trace-analysis -a opencode -y
 npx skills add chouzz/llm-interceptor --skill lli-trace-analysis -a claude-code -g -y
 ```
 
-Once installed, ask your agent to *"summarize token usage in `traces/`"* or *"run `lli run -- claude -p "..."` and analyze the capture"*.
+Once installed, ask your agent to *"summarize token usage in `~/.lli/lli.db`"* or *"run `lli run -- claude -p "..."` and analyze the capture"*.
 
 ## 🪶 Native Hermes Agent Plugin
 

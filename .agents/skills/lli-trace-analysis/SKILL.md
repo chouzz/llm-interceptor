@@ -7,11 +7,11 @@ compatibility: opencode
 
 # LLI Trace Analysis
 
-Analyze (and optionally capture) LLM API traffic recorded by [LLM Interceptor](https://github.com/chouzz/llm-interceptor) (lli) — a proxy that sits between AI coding agents (Claude Code, Codex, OpenCode, ...) and their LLM APIs and stores every request/response pair in SQLite (`traces/lli.db`, with optional export to plain JSON files).
+Analyze (and optionally capture) LLM API traffic recorded by [LLM Interceptor](https://github.com/chouzz/llm-interceptor) (lli) — a proxy that sits between AI coding agents (Claude Code, Codex, OpenCode, ...) and their LLM APIs and stores every request/response pair in SQLite (`~/.lli/lli.db` by default, with optional export to plain JSON files).
 
 ## When to use this skill
 
-- A `traces/` directory contains `lli.db` (SQLite), OR legacy `session_*` folders / `NNN_request_*.json` / `NNN_response_*.json` pairs / `all_captured_*.jsonl` / `run_meta.json` / `session_meta.json`
+- A `~/.lli/` directory or `traces/` directory contains `lli.db` (SQLite), OR legacy `session_*` folders / `NNN_request_*.json` / `NNN_response_*.json` pairs / `all_captured_*.jsonl` / `run_meta.json` / `session_meta.json`
 - The user asks about token usage, latency, tool calls, models, prompts, or errors in captured agent traffic
 - The user wants to compare agents (e.g. "how many tokens did claude vs codex burn on this task?")
 - The user wants to record a new experiment: `lli run -- claude -p "..."` and then analyze it
@@ -29,26 +29,26 @@ Analyze (and optionally capture) LLM API traffic recorded by [LLM Interceptor](h
 ## Artifact layout
 
 ```
-traces/
+~/.lli/
 └── lli.db                                    # SQLite database (WAL mode):
                                               #   sessions, exchanges, exchange_payloads,
                                               #   and optional raw_chunks (--save-raw-chunks)
 ```
 
-- Legacy JSON directories can be imported with `lli import ./traces`, and any SQLite session can be exported to classic JSON files (`session_meta.json`, `run_meta.json`, `001_request_*.json`, `001_response_*.json`) with `lli export <session_id> -o ./out`.
+- Legacy JSON directories can be imported into `~/.lli/lli.db` with `lli import ./traces`, and any SQLite session can be exported to classic JSON files (`session_meta.json`, `run_meta.json`, `001_request_*.json`, `001_response_*.json`) with `lli export <session_id> -o ./out`.
 - `sessions.source == 'run'` (or `run_meta.json` in legacy directories) ⇒ this session came from `lli run` (`label`, `command_json`, `exit_code`). `label` is the natural key when comparing experiments.
 - Request/response correlation: in SQLite, `exchanges` stores lightweight metadata (`id`, `session_id`, `sequence_id`, `model`, `provider`, `status_code`, `latency_ms`, `input_tokens`, `output_tokens`, `total_tokens`, `has_response`) and `exchange_payloads` holds `request_json` / `response_json` keyed by `exchange_id`. An exchange with `has_response = 0` is an **orphan request**.
-- Default traces path is `traces/lli.db` (or the OS trace dir); if the user gives a custom path, trust it.
+- Default database path is `~/.lli/lli.db` across Linux/macOS/Windows; if the user gives a custom path or local `./traces/` directory, trust it.
 
 ## Core workflow
 
 ### Step 1 — Get the overview with the bundled script
 
 ```bash
-python3 <skill-dir>/scripts/lli_report.py traces/                        # reads traces/lli.db (or legacy dirs)
-python3 <skill-dir>/scripts/lli_report.py traces/lli.db --exchanges      # include per-exchange tables
-python3 <skill-dir>/scripts/lli_report.py traces/lli.db --session ID     # per-exchange detail for one session
-python3 <skill-dir>/scripts/lli_report.py traces/ --format json          # machine-readable
+python3 <skill-dir>/scripts/lli_report.py ~/.lli/                  # reads ~/.lli/lli.db (or pass ./traces)
+python3 <skill-dir>/scripts/lli_report.py ~/.lli/lli.db --exchanges  # include per-exchange tables
+python3 <skill-dir>/scripts/lli_report.py ~/.lli/lli.db --session ID # per-exchange detail for one session
+python3 <skill-dir>/scripts/lli_report.py ~/.lli/ --format json      # machine-readable
 ```
 
 It normalizes across all four API formats (Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, and Google Gemini) and reports: model (from the request or Gemini URL/response), input/output/cache tokens, latency, tool-call names, stop reason, and failed/orphan requests. Prefer this over hand-written jq for anything aggregate — it encodes the canonical usage normalization from lli's own UI backend.
@@ -68,8 +68,8 @@ Same concepts, different JSON shapes per provider. Quick decision tree (request 
 Read `references/provider-formats.md` for the full per-format JSON path tables (tokens, tool calls, system prompts, stop reasons, streaming internals) with ready-made jq snippets. **Do not load whole request JSON payloads into context** — a single capture can carry the agent's entire system prompt (tens of KB). Use `sqlite3` / `json_extract` or export a session first:
 
 ```bash
-sqlite3 traces/lli.db "SELECT id, label, request_count, total_tokens FROM sessions ORDER BY started_at DESC;"
-sqlite3 traces/lli.db "SELECT e.sequence_id, json_extract(p.request_json, '$.body.model') FROM exchanges e JOIN exchange_payloads p ON p.exchange_id = e.id WHERE e.session_id = 'SESSION_ID';"
+sqlite3 ~/.lli/lli.db "SELECT id, label, request_count, total_tokens FROM sessions ORDER BY started_at DESC;"
+sqlite3 ~/.lli/lli.db "SELECT e.sequence_id, json_extract(p.request_json, '$.body.model') FROM exchanges e JOIN exchange_payloads p ON p.exchange_id = e.id WHERE e.session_id = 'SESSION_ID';"
 lli export SESSION_ID -o /tmp/exported && jq -c '{model: .body.model, tools: [.body.tools[]?.name]}' /tmp/exported/001_request_*.json
 ```
 
@@ -81,7 +81,7 @@ lli run --label codex-a -- codex exec "review src/"
 ```
 
 - `lli` exits with the child's exit code → composes with scripts/CI
-- After the run, the session lands in `traces/lli.db`; analyze it with Step 1
+- After the run, the session lands in `~/.lli/lli.db`; analyze it with Step 1
 - Batch-compare agents on the same tasks by giving each run a distinct `--label`
 - To persist per-chunk SSE events into the `raw_chunks` table, pass `--save-raw-chunks` (off by default)
 

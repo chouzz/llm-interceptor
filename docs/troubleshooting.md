@@ -61,7 +61,7 @@ Common issues and verified fixes when capturing or viewing LLM traffic.
 
 1. **Check proxy variables**: Ensure `HTTP_PROXY` and `HTTPS_PROXY` match `lli watch`'s proxy port (default `http://127.0.0.1:9090`).
 2. **Check URL filters**: Requests that appear in logs as `[SKIP]` did not match `filter.include_patterns`. Run `lli config --show` to view active patterns and pass `--include "*my-custom-api.com*"` for custom or self-hosted endpoints.
-3. **Check where `lli.db` was written**: If `./traces` does not exist in your current directory, LLI writes to the OS trace directory (`~/.cache/llm-interceptor/lli.db` on Linux, `~/Library/Logs/llm-interceptor/lli.db` on macOS, `%LOCALAPPDATA%\llm-interceptor\traces\lli.db` on Windows). Pass `-o ./traces` or check the `Database:` line printed by `lli watch`.
+3. **Check where `lli.db` was written**: By default, LLI writes to `~/.lli/lli.db` across Linux, macOS, and Windows (unless overridden via `-o` / `--output-dir`, `--db`, `storage.db_path`, or `LLI_DB_PATH`). Check the `DB:` line printed by `lli watch`.
 4. **Check capture mode**:
    - In `--manual` mode, traffic sent while `IDLE` (before pressing `Enter`) is dropped unless `storage.capture_idle = true`.
    - In auto mode with `--fallback ignore`, traffic lacking an explicit session rule or wildcard header is dropped unless `storage.capture_idle = true`.
@@ -86,7 +86,7 @@ Common issues and verified fixes when capturing or viewing LLM traffic.
 
 **Symptom:** You have existing `session_*` folders on disk from an earlier version of LLI, but `lli serve`, `lli watch`, or `lli stats` shows no sessions.
 
-**Cause:** LLI now reads sessions from SQLite (`lli.db`) rather than scanning legacy JSON directories directly. When `lli.db` is empty and legacy session folders are detected in the traces directory, `lli watch` and `lli serve` print a migration warning.
+**Cause:** LLI now reads sessions from SQLite (`~/.lli/lli.db` by default) rather than scanning legacy JSON directories directly. When SQLite is empty and legacy session folders are detected in `./traces/` or `--output-dir`, `lli watch` and `lli serve` print a migration warning.
 
 **Fix:** Import your existing folders into `lli.db`:
 

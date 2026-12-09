@@ -10,10 +10,11 @@ LLM Interceptor supports TOML/YAML configuration files, `LLI_*` environment vari
 
 1. **Explicit CLI flag**: `-c` / `--config <path>` (`.toml`, `.yaml`, or `.yml`)
 2. **Current working directory**: `./lli.toml`, `./lli.yaml`, `./lli.yml` (first existing file wins)
-3. **User config directory** (`$XDG_CONFIG_HOME/lli/` or `~/.config/lli/`): `config.toml`, `config.yaml`, `config.yml`
-4. **Environment variables (`LLI_*`)**: override loaded file values
-5. **Built-in defaults**
-6. **Command CLI flags**: override config for that run (note: in `lli watch`, `proxy.host` defaults to `127.0.0.1` unless `--lan` is passed, which sets `0.0.0.0`)
+3. **Unified LLI directory** (`~/.lli/`): `config.toml`, `config.yaml`, `config.yml`
+4. **Legacy XDG user config directory** (`$XDG_CONFIG_HOME/lli/` or `~/.config/lli/`): `config.toml`, `config.yaml`, `config.yml`
+5. **Environment variables (`LLI_*`)**: override loaded file values
+6. **Built-in defaults**
+7. **Command CLI flags**: override config for that run (note: in `lli watch`, `proxy.host` defaults to `127.0.0.1` unless `--lan` is passed, which sets `0.0.0.0`)
 
 Inspect the resolved configuration at any time with:
 
@@ -22,15 +23,9 @@ lli config --show
 lli -c ./custom.toml config --show
 ```
 
-### Default Traces Directory (`lli.db` location)
+### Default Database Directory (`~/.lli/lli.db`)
 
-When neither `--db` / `storage.db_path` / `LLI_DB_PATH` nor `-o` / `--output-dir` is specified, LLI resolves the trace directory in this order:
-
-1. `./traces` — if a `traces/` directory already exists in the current working directory
-2. Otherwise, an OS-standard directory:
-   - **Windows**: `%LOCALAPPDATA%\llm-interceptor\traces` (fallback: `~/AppData/Local/llm-interceptor/traces`)
-   - **macOS**: `~/Library/Logs/llm-interceptor`
-   - **Linux**: `$XDG_CACHE_HOME/llm-interceptor` (fallback: `~/.cache/llm-interceptor`)
+When neither `--db` / `storage.db_path` / `LLI_DB_PATH` nor `-o` / `--output-dir` is specified, LLI uses **`~/.lli`** as the unified trace directory on **Linux, macOS, and Windows**, storing the SQLite database at **`~/.lli/lli.db`** regardless of your current working directory.
 
 ---
 
@@ -85,7 +80,7 @@ include_patterns = [
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `db_path` | `string \| null` | `null` (`<traces_dir>/lli.db`) | Explicit SQLite database file path. |
+| `db_path` | `string \| null` | `null` (`~/.lli/lli.db`) | Explicit SQLite database file path (`<output-dir>/lli.db` when `-o` is set). |
 | `save_raw_chunks` | `boolean` | `false` | Persist raw SSE chunk events into the `raw_chunks` SQLite table. |
 | `capture_idle` | `boolean` | `false` | Persist unmatched/idle traffic (`session_id = NULL`) in manual mode or `fallback = "ignore"`. |
 | `output_file` | `string` | `"lli_trace.jsonl"` | Legacy JSONL option kept for compatibility with existing `lli.toml` files. |
@@ -147,4 +142,4 @@ All environment variables read by `src/lli/config.py`:
 | `LLI_LOG_LEVEL` | `logging.level` | `DEBUG`, `INFO`, `WARNING`, or `ERROR`. |
 | `LLI_SESSION_MODE` | `session.mode` | `auto` or `manual`. |
 
-Config and cache path discovery also honors `XDG_CONFIG_HOME` (default `~/.config`), `XDG_CACHE_HOME` (default `~/.cache`), and `LOCALAPPDATA` on Windows.
+Legacy XDG user config discovery also honors `XDG_CONFIG_HOME` (default `~/.config`) when neither `./lli.*` nor `~/.lli/config.*` is present.

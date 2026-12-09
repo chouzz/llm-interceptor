@@ -23,6 +23,7 @@ def _setup_watch_env(
 ) -> dict[str, list[Any]]:
     """Isolate environment and mock watch runtime threads for CLI startup tests."""
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg_config"))
     for var in (
         "LLI_DB_PATH",
@@ -254,3 +255,20 @@ class TestWatchStartupUX:
         assert "Manual Interactive Capture" in result.output
         assert "Mode:   manual (Enter to start/stop session, Esc to cancel)" in result.output
         assert "my[traces]" in result.output
+
+    def test_watch_defaults_to_home_lli_db_even_when_cwd_traces_exists(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _setup_watch_env(tmp_path, monkeypatch, wait_for_server=False)
+        (tmp_path / "traces").mkdir()
+        expected_db = tmp_path / "home" / ".lli" / "lli.db"
+
+        runner = CliRunner()
+        result = runner.invoke(main, ["watch", "--no-ui"])
+
+        assert result.exit_code == 0, result.output
+        assert str(expected_db) in result.output
+        assert expected_db.exists()
+        assert not (tmp_path / "traces" / "lli.db").exists()

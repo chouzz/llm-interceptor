@@ -28,7 +28,7 @@ lli watch [OPTIONS]
 |---|---|---|
 | `-p, --port INTEGER` | `9090` *(or `proxy.port`)* | Proxy server port. |
 | `--lan` | `false` | Bind the proxy to `0.0.0.0` instead of `127.0.0.1` and print the detected primary LAN IPv4 address. |
-| `-o, --output-dir, --log-dir PATH` | `./traces` or OS trace dir | Root output directory for traces. |
+| `-o, --output-dir, --log-dir PATH` | `~/.lli` | Root output directory for traces (`lli.db` lives at `<output-dir>/lli.db`). |
 | `--db PATH` | `<output-dir>/lli.db` | Explicit SQLite database path. |
 | `--save-raw-chunks` | `false` | Persist raw SSE chunk events into the `raw_chunks` SQLite table. |
 | `--ui / --no-ui` | `--ui` (`true`) | Launch the embedded Web UI alongside the proxy (pass `--no-ui` to run headless or silence port-in-use messages). |
@@ -79,7 +79,7 @@ lli run [OPTIONS] -- COMMAND...
 | Option | Default | Description |
 |---|---|---|
 | `-l, --label TEXT` | `None` | Optional label saved on the `sessions` row for filtering/comparison. |
-| `-o, --output-dir PATH` | `./traces` or OS trace dir | Traces root for `lli.db` (ignored if `--db` is given). |
+| `-o, --output-dir PATH` | `~/.lli` | Traces root for `lli.db` (ignored if `--db` is given). |
 | `--db PATH` | `<output-dir>/lli.db` | Explicit SQLite database path. |
 | `--save-raw-chunks` | `false` | Persist raw SSE chunk events into the `raw_chunks` SQLite table. |
 | `-i, --include TEXT` | `()` | Repeatable URL glob pattern to include. |
@@ -112,7 +112,7 @@ lli serve [OPTIONS]
 |---|---|---|
 | `--host TEXT` | `127.0.0.1` | Host interface to bind (`0.0.0.0` exposes on the network). |
 | `-p, --port INTEGER` | `48080` | Port for the Web UI. Exits with code `1` if already in use. |
-| `-o, --output-dir PATH` | `./traces` or OS trace dir | Traces directory containing `lli.db`. |
+| `-o, --output-dir PATH` | `~/.lli` | Traces directory containing `lli.db`. |
 | `--db PATH` | `<output-dir>/lli.db` | Explicit SQLite database path. |
 
 **Examples:**
@@ -134,12 +134,13 @@ lli stats [TARGET]
 
 | Argument | Default | Description |
 |---|---|---|
-| `TARGET` *(optional)* | `<default_trace_dir>/lli.db` *(or `storage.db_path`)* | Path to a SQLite database, traces directory, or legacy `.jsonl` file. |
+| `TARGET` *(optional)* | `~/.lli/lli.db` *(or `storage.db_path`)* | Path to a SQLite database, traces directory, or legacy `.jsonl` file. |
 
 **Examples:**
 
 ```bash
 lli stats
+lli stats ~/.lli/lli.db
 lli stats ./traces/lli.db
 lli stats ./traces
 lli stats my_trace.jsonl
@@ -159,7 +160,7 @@ lli import [OPTIONS] [SOURCE]
 |---|---|---|
 | `SOURCE` *(optional)* | `--output-dir` or default trace dir | Traces root directory containing session folders, or a single session directory. |
 | `--db PATH` | `<output-dir>/lli.db` | Target SQLite database path. |
-| `-o, --output-dir PATH` | `./traces` or OS trace dir | Traces directory containing `lli.db`. |
+| `-o, --output-dir PATH` | `~/.lli` | Traces directory containing `lli.db`. |
 | `--overwrite` | `false` | Overwrite sessions whose `id` already exists in SQLite. |
 
 **Examples:**
@@ -184,7 +185,7 @@ lli export SESSION_ID --output-dir PATH [OPTIONS]
 | `SESSION_ID` *(required)* | — | ID of the session to export from SQLite. |
 | `-o, --output-dir PATH` *(required)* | — | Destination directory for exported JSON files. |
 | `--db PATH` | `<traces-dir>/lli.db` | Source SQLite database path. |
-| `--traces-dir PATH` | `./traces` or OS trace dir | Traces directory containing `lli.db`. |
+| `--traces-dir PATH` | `~/.lli` | Traces directory containing `lli.db`. |
 | `--overwrite` | `false` | Replace previous LLI export files if the destination directory is not empty. |
 
 **Example:**
