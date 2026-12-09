@@ -1,6 +1,10 @@
 import React from 'react';
 import { FolderOpen, Moon, RefreshCw, Sun } from 'lucide-react';
 
+function isDefaultLliDir(value: string): boolean {
+  return /(?:^|[\\/])\.lli[\\/]?$/.test(value);
+}
+
 function quoteShellPath(value: string): string {
   if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value)) {
     return value;
@@ -91,9 +95,9 @@ export const EmptyState: React.FC<{
           <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
             Upgrading from legacy JSON session folders? Import them into SQLite with{' '}
             <code className="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-slate-800/60 border border-gray-200 dark:border-slate-700/50 text-slate-700 dark:text-slate-300 text-xs">
-              {outputDir
+              {outputDir && !isDefaultLliDir(outputDir)
                 ? `lli import ${quoteShellPath(outputDir)} -o ${quoteShellPath(outputDir)}`
-                : 'lli import'}
+                : 'lli import ./traces'}
             </code>
             .
           </p>
