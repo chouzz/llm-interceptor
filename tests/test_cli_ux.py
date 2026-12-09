@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import threading
 from pathlib import Path
 from typing import Any
@@ -177,7 +178,7 @@ class TestLegacyMigrationHints:
             assert "1 legacy JSON session folder" in msg_one
             assert str(traces_dir) in msg_one
             assert str(db_path) in msg_one
-            assert f"lli import {traces_dir}" in msg_one
+            assert f"lli import {traces_dir} --db {db_path}" in msg_one
 
             # 3) Empty DB, 2 legacy folders -> plural yellow notice
             _create_legacy_session_dir(traces_dir, "session_20260801_100500_000002")
@@ -185,7 +186,7 @@ class TestLegacyMigrationHints:
                 _warn_legacy_sessions_if_empty(traces_dir, store)
             msg_two = cap_two.get()
             assert "2 legacy JSON session folders" in msg_two
-            assert f"lli import {traces_dir}" in msg_two
+            assert f"lli import {traces_dir} --db {db_path}" in msg_two
 
             # 4) DB already has sessions -> silent even with legacy folders present
             store.create_session("existing-s1", started_at="2026-12-08T12:00:00Z")
@@ -208,19 +209,69 @@ class TestLegacyMigrationHints:
 
         traces_dir = tmp_path / "traces"
         _create_legacy_session_dir(traces_dir, "session_20260801_100000_000001")
+        custom_db = tmp_path / "viewer store" / "custom.db"
 
         runner = CliRunner()
-        res_empty = runner.invoke(main, ["serve", "--output-dir", str(traces_dir)])
+        res_empty = runner.invoke(
+            main,
+            ["serve", "--output-dir", str(traces_dir), "--db", str(custom_db)],
+        )
         assert res_empty.exit_code == 0, res_empty.output
         assert "1 legacy JSON session folder" in res_empty.output
-        assert f"lli import {traces_dir}" in res_empty.output
-        assert str(traces_dir / "lli.db") in res_empty.output
+        assert (
+            f"lli import {shlex.quote(str(traces_dir))} --db {shlex.quote(str(custom_db))}"
+            in res_empty.output
+        )
 
-        # Once DB has a session, serve stays quiet about legacy folders
-        _seed_visible_session(traces_dir / "lli.db")
-        res_seeded = runner.invoke(main, ["serve", "--output-dir", str(traces_dir)])
+        # Once custom DB has a session, serve stays quiet about legacy folders
+        _seed_visible_session(custom_db)
+        res_seeded = runner.invoke(
+            main,
+            ["serve", "--output-dir", str(traces_dir), "--db", str(custom_db)],
+        )
         assert res_seeded.exit_code == 0, res_seeded.output
         assert "lli import" not in res_seeded.output
+
+    def test_migration_hints_quote_spaces_and_handle_unreadable_dirs(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        spaced_traces = tmp_path / "my traces"
+        _create_legacy_session_dir(spaced_traces, "session_20260801_100000_000001")
+        spaced_db = tmp_path / "my db" / "viewer.db"
+
+        store = TraceStore(spaced_db)
+        try:
+            with console.capture() as cap:
+                _warn_legacy_sessions_if_empty(spaced_traces, store)
+            out = cap.get()
+            assert (
+                f"lli import {shlex.quote(str(spaced_traces))} --db {shlex.quote(str(spaced_db))}"
+                in out
+            )
+        finally:
+            store.close()
+
+        # Unreadable trace directory must never crash _count_legacy_session_dirs or lli serve.
+        orig_iterdir = Path.iterdir
+
+        def _deny_spaced(path_self: Path) -> Any:
+            if path_self == spaced_traces:
+                raise PermissionError("mock permission denied")
+            return orig_iterdir(path_self)
+
+        monkeypatch.setattr(Path, "iterdir", _deny_spaced)
+        assert _count_legacy_session_dirs(spaced_traces) == 0
+
+        monkeypatch.setattr("lli.cli._is_port_in_use", lambda host, port: False)
+        monkeypatch.setattr(lli.server, "run_server", lambda provider, host, port: None)
+        runner = CliRunner()
+        res_serve = runner.invoke(
+            main,
+            ["serve", "--output-dir", str(spaced_traces), "--db", str(spaced_db)],
+        )
+        assert res_serve.exit_code == 0, res_serve.output
 
     def test_watch_prints_legacy_migration_hint_when_db_empty(
         self,
@@ -258,7 +309,7 @@ class TestResplitImportTip:
     ) -> None:
         monkeypatch.chdir(tmp_path)
         raw_log = tmp_path / "capture.jsonl"
-        out_dir = tmp_path / "resplit_out"
+        out_dir = tmp_path / "resplit out"
         raw_log.write_text(
             "\n".join(
                 [
@@ -300,7 +351,7 @@ class TestResplitImportTip:
 
         assert result.exit_code == 0, result.output
         assert "Sessions saved under:" in result.output
-        assert f"lli import {out_dir}" in result.output
+        assert f"lli import {shlex.quote(str(out_dir))}" in result.output
         assert "lli.db" in result.output
         assert "lli stats" in result.output
 

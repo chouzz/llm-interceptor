@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import shlex
 import socket
 import sys
 import threading
@@ -274,9 +275,12 @@ def resplit(
         console.print(table)
         console.print(f"\n[green]✓ Sessions saved under:[/] {output_dir}/")
         if stats["sessions_created"] > 0:
-            escaped_dir = escape(output_dir)
+            target_db = (
+                resolve_db_path(None, config.storage.db_path) if config.storage.db_path else None
+            )
+            import_cmd = escape(_format_import_command(output_dir, target_db))
             console.print(
-                f"[dim]Tip:[/] Run [bold]lli import {escaped_dir}[/] "
+                f"[dim]Tip:[/] Run [bold]{import_cmd}[/] "
                 "to load resplit sessions into SQLite (`lli.db`) for the Web UI and `lli stats`.",
                 soft_wrap=True,
             )
@@ -1301,7 +1305,6 @@ def serve(
     traces_dir = Path(output_dir)
     effective_db_path = resolve_db_path(traces_dir, db_path or config.storage.db_path)
     provider = StaticTracesProvider(output_dir=traces_dir, db_path=effective_db_path)
-    _warn_legacy_sessions_if_empty(traces_dir, provider.store)
 
     ui_url = f"http://{reachable_host_for_listen_host(host)}:{port}"
     console.print(
@@ -1316,6 +1319,7 @@ def serve(
     )
 
     try:
+        _warn_legacy_sessions_if_empty(traces_dir, provider.store)
         run_server(provider, host=host, port=port)
     except KeyboardInterrupt:
         console.print("\n[cyan]Web UI stopped.[/]")
@@ -1323,23 +1327,52 @@ def serve(
         provider.close()
 
 
+def _format_import_command(
+    source_dir: Path | str,
+    db_path: Path | None = None,
+) -> str:
+    """Build a shell-safe `lli import` command string."""
+    cmd = f"lli import {shlex.quote(str(source_dir))}"
+    if db_path is not None:
+        cmd = f"{cmd} --db {shlex.quote(str(db_path))}"
+    return cmd
+
+
 def _count_legacy_session_dirs(traces_dir: Path) -> int:
     """Count legacy JSON session subdirectories inside *traces_dir*."""
-    if not traces_dir.is_dir():
+    try:
+        if not traces_dir.is_dir():
+            return 0
+        count = 0
+        for entry in traces_dir.iterdir():
+            try:
+                if entry.is_dir() and _is_legacy_session_dir(entry):
+                    count += 1
+            except OSError:
+                continue
+        return count
+    except OSError:
         return 0
-    return sum(1 for p in traces_dir.iterdir() if p.is_dir() and _is_legacy_session_dir(p))
 
 
 def _warn_legacy_sessions_if_empty(traces_dir: Path, store: TraceStore) -> None:
     """Warn when SQLite has no sessions while legacy JSON session folders exist."""
-    if not store.has_sessions() and (count := _count_legacy_session_dirs(traces_dir)) > 0:
+    try:
+        if store.has_sessions():
+            return
+    except Exception:
+        return
+
+    count = _count_legacy_session_dirs(traces_dir)
+    if count > 0:
         folder_word = "folder" if count == 1 else "folders"
+        import_cmd = escape(_format_import_command(traces_dir, store.db_path))
         traces_str = escape(str(traces_dir))
         db_str = escape(str(store.db_path))
         console.print(
             f"[yellow]⚠ Found {count} legacy JSON session {folder_word} in {traces_str}, "
             f"while SQLite database {db_str} has no sessions yet.[/]\n"
-            f"  Migrate existing sessions with: [bold]lli import {traces_str}[/]\n",
+            f"  Migrate existing sessions with: [bold]{import_cmd}[/]\n",
             soft_wrap=True,
         )
 
