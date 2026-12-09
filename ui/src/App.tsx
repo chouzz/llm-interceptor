@@ -11,7 +11,7 @@ import { useTheme } from './hooks/useTheme';
 import { stringToColor } from './utils/ui';
 
 // API Base URL - empty for relative path (production), or localhost for dev
-const API_BASE = import.meta.env.DEV ? 'http://localhost:8000' : '';
+const API_BASE = import.meta.env.DEV ? 'http://localhost:48080' : '';
 
 const App: React.FC = () => {
   const { isDarkMode, toggleTheme } = useTheme();

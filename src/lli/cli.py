@@ -18,10 +18,12 @@ from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlparse
 
 import click
+from rich.console import Group
 from rich.live import Live
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from lli import __version__
 from lli.config import SessionRuleConfig, get_cert_info, get_default_trace_dir, load_config
@@ -769,10 +771,10 @@ def export(
     help="Enable debug mode with verbose logging",
 )
 @click.option(
-    "--ui",
-    is_flag=True,
+    "--ui/--no-ui",
     default=True,
-    help="Launch the web UI (default: True)",
+    show_default=True,
+    help="Launch the Web UI (use --no-ui to disable)",
 )
 @click.option(
     "--ui-host",
@@ -1002,20 +1004,14 @@ def watch(
     _warn_legacy_sessions_if_empty(Path(output_dir), watch_manager.store)
 
     # Launch UI server if requested
+    ui_url: str | None = None
+    ui_status: Literal["started", "already_running", "disabled"] = "disabled"
     if ui:
         from lli.server import run_server
 
+        ui_url = f"http://{reachable_host_for_listen_host(ui_host)}:{ui_port}"
         if _is_port_in_use(ui_host, ui_port):
-            ui_url = f"http://{reachable_host_for_listen_host(ui_host)}:{ui_port}"
-            console.print(
-                Panel(
-                    f"Port {ui_port} is already in use.\n"
-                    f"Assuming the UI is running at [bold link={ui_url}]{ui_url}[/].\n"
-                    "Use '--no-ui' to silence this message.",
-                    title="[bold yellow]Web UI Already Running[/]",
-                    border_style="yellow",
-                )
-            )
+            ui_status = "already_running"
         else:
             server_thread = threading.Thread(
                 target=run_server,
@@ -1024,15 +1020,7 @@ def watch(
                 daemon=True,
             )
             server_thread.start()
-
-            ui_url = f"http://{reachable_host_for_listen_host(ui_host)}:{ui_port}"
-            console.print(
-                Panel(
-                    f"Analyze sessions at: [bold link={ui_url}]{ui_url}[/]",
-                    title="[bold green]Web UI Available[/]",
-                    border_style="green",
-                )
-            )
+            ui_status = "started"
 
     # Display startup info
     _display_watch_banner(
@@ -1042,6 +1030,9 @@ def watch(
         config,
         lan=lan,
         mode=effective_mode,
+        ui_url=ui_url,
+        ui_status=ui_status,
+        debug=debug,
     )
 
     # State for controlling the event loop
@@ -1397,6 +1388,96 @@ def _parse_session_header_option(spec: str) -> SessionRuleConfig:
     return SessionRuleConfig(name=name, header=header)
 
 
+def _build_ui_section_lines(
+    ui_url: str | None,
+    ui_status: Literal["started", "already_running", "disabled"],
+) -> list[Text]:
+    """Build Section 1 (Web UI) lines for the watch startup panel."""
+    lines: list[Text] = [Text("1. Web UI (Browser — View & Analyze Sessions)", style="bold green")]
+    if ui_status == "started" and ui_url:
+        lines.append(Text.assemble("  Open:   ", (ui_url, f"bold link {ui_url}")))
+    elif ui_status == "already_running" and ui_url:
+        lines.append(Text.assemble("  Open:   ", (ui_url, f"bold link {ui_url}")))
+        lines.append(
+            Text(
+                "  (port already in use; reusing running UI — pass --no-ui to hide)",
+                style="yellow",
+            )
+        )
+    else:
+        lines.append(
+            Text(
+                "  Disabled (--no-ui). Run `lli serve` separately to open the Web UI.",
+                style="dim",
+            )
+        )
+    return lines
+
+
+def _build_proxy_section_lines(
+    proxy_host: str,
+    port: int,
+    output_dir: str,
+    db_path: Path,
+    config: LLIConfig,
+    mode: str,
+) -> list[Text]:
+    """Build Section 2 (LLM Proxy) lines for the watch startup panel."""
+    lines: list[Text] = [
+        Text("2. LLM Proxy (Point Coding Agent Traffic Here)", style="bold cyan"),
+        Text(f"  Listen: http://{proxy_host}:{port}"),
+    ]
+    if mode == "auto":
+        lines.append(
+            Text(
+                f"  Mode:   auto (fallback: {config.session.fallback} @ "
+                f"{config.session.fallback_idle_seconds}s, "
+                f"idle {config.session.idle_timeout_seconds}s)"
+            )
+        )
+        if config.session.rules:
+            custom_desc = ", ".join(
+                f"{r.name}({r.header or r.body_path})" for r in config.session.rules
+            )
+            lines.append(Text(f"  Custom Rules: {custom_desc}"))
+    else:
+        lines.append(Text("  Mode:   manual (Enter to start/stop session, Esc to cancel)"))
+
+    lines.append(Text(f"  DB:     {db_path}"))
+    lines.append(Text(f"  Output: {output_dir}"))
+
+    if config.proxy.upstream_ca_cert:
+        ca_path = Path(config.proxy.upstream_ca_cert)
+        exists_hint = ("exists", "green") if ca_path.exists() else ("file not found", "yellow")
+        lines.append(
+            Text.assemble(
+                f"  Upstream CA:  {config.proxy.upstream_ca_cert} (",
+                exists_hint,
+                ")",
+            )
+        )
+    return lines
+
+
+def _display_filter_summary(config: LLIConfig) -> None:
+    """Display a compact one-line summary of active URL filter rules."""
+    builtin_count = len(config.filter.include_patterns)
+    parts = [f"{builtin_count} built-in provider" + ("" if builtin_count == 1 else "s")]
+    if config.filter.include_globs:
+        include_count = len(config.filter.include_globs)
+        parts.append(f"{include_count} custom include" + ("" if include_count == 1 else "s"))
+    exclude_total = len(config.filter.exclude_patterns) + len(config.filter.exclude_globs)
+    if exclude_total:
+        parts.append(f"{exclude_total} exclude rule" + ("" if exclude_total == 1 else "s"))
+    summary = ", ".join(parts)
+    console.print(
+        f"[dim]URL Filters: {summary} (pass --debug to list patterns)[/]",
+        soft_wrap=True,
+        highlight=False,
+    )
+    console.print()
+
+
 def _display_watch_banner(
     port: int,
     output_dir: str,
@@ -1404,6 +1485,9 @@ def _display_watch_banner(
     config: LLIConfig,
     lan: bool = False,
     mode: str = "auto",
+    ui_url: str | None = None,
+    ui_status: Literal["started", "already_running", "disabled"] = "disabled",
+    debug: bool = False,
 ) -> None:
     """Display the watch mode startup banner."""
     subtitle = (
@@ -1411,54 +1495,67 @@ def _display_watch_banner(
         if mode == "auto"
         else "Manual Interactive Capture (Enter to start/stop)"
     )
+    proxy_host = (detect_primary_ipv4() or "<your_lan_ip>") if lan else "127.0.0.1"
+    panel_lines = [
+        *_build_ui_section_lines(ui_url, ui_status),
+        Text(""),
+        *_build_proxy_section_lines(proxy_host, port, output_dir, db_path, config, mode),
+    ]
+
     console.print()
     console.print(
         Panel.fit(
-            f"[bold cyan]LLI Watch Mode[/]\n[dim]{subtitle}[/]",
+            Group(*panel_lines),
+            title="[bold cyan]LLI Watch Mode[/]",
+            subtitle=f"[dim]{subtitle}[/]",
             border_style="cyan",
+            highlight=False,
         )
     )
     console.print()
-    console.print(f"  [cyan]Capture Mode:[/]  {mode}")
-    console.print(f"  [cyan]Proxy Port:[/]    {port}")
-    console.print(f"  [cyan]Output Dir:[/]    {output_dir}")
-    console.print(f"  [cyan]Database:[/]      {db_path}")
-    if mode == "auto":
-        console.print(
-            f"  [cyan]Session Idle:[/]  {config.session.idle_timeout_seconds}s "
-            f"(fallback: {config.session.fallback} @ {config.session.fallback_idle_seconds}s)"
-        )
-        if config.session.rules:
-            custom_desc = ", ".join(
-                f"{r.name}({r.header or r.body_path})" for r in config.session.rules
-            )
-            console.print(f"  [cyan]Custom Rules:[/]  {custom_desc}")
-    if config.proxy.upstream_ca_cert:
-        ca_path = Path(config.proxy.upstream_ca_cert)
-        exists_hint = "[green]exists[/]" if ca_path.exists() else "[yellow]file not found[/]"
-        console.print(f"  [cyan]Upstream CA:[/]   {config.proxy.upstream_ca_cert} ({exists_hint})")
-    console.print()
 
-    # Display filter rules
-    _display_filter_rules(config)
-
-    console.print("[dim]Configure your application:[/]")
-    if lan:
-        detected = detect_primary_ipv4() or "<your_lan_ip>"
-        console.print(f"  export HTTP_PROXY=http://{detected}:{port}")
-        console.print(f"  export HTTPS_PROXY=http://{detected}:{port}")
-    else:
-        console.print(f"  export HTTP_PROXY=http://127.0.0.1:{port}")
-        console.print(f"  export HTTPS_PROXY=http://127.0.0.1:{port}")
+    console.print(
+        "[dim]Run in another terminal before starting "
+        "Claude Code / Codex / Agy or other coding agent:[/]",
+        highlight=False,
+        soft_wrap=True,
+    )
+    console.print(
+        f"  export HTTP_PROXY=http://{proxy_host}:{port}",
+        markup=False,
+        highlight=False,
+        soft_wrap=True,
+    )
+    console.print(
+        f"  export HTTPS_PROXY=http://{proxy_host}:{port}",
+        markup=False,
+        highlight=False,
+        soft_wrap=True,
+    )
     if config.proxy.no_proxy:
-        console.print(f"  export NO_PROXY={','.join(config.proxy.no_proxy)}")
-    console.print("  export NODE_EXTRA_CA_CERTS=~/.mitmproxy/mitmproxy-ca-cert.pem")
+        console.print(
+            f"  export NO_PROXY={','.join(config.proxy.no_proxy)}",
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
+    console.print(
+        "  export NODE_EXTRA_CA_CERTS=~/.mitmproxy/mitmproxy-ca-cert.pem",
+        markup=False,
+        highlight=False,
+        soft_wrap=True,
+    )
     console.print()
+
+    if debug:
+        _display_filter_rules(config)
+    else:
+        _display_filter_summary(config)
 
 
 def _display_filter_rules(config: LLIConfig) -> None:
     """Display the current URL filter rules."""
-    console.print("[bold cyan]URL Filter Rules:[/]")
+    console.print("[bold cyan]URL Filter Rules:[/]", highlight=False, soft_wrap=True)
 
     # Built-in include patterns (regex)
     if config.filter.include_patterns:
@@ -1467,25 +1564,27 @@ def _display_filter_rules(config: LLIConfig) -> None:
             # Extract domain name from regex pattern for display
             # e.g., ".*api\.anthropic\.com.*" -> "api.anthropic.com"
             display = pattern.replace(r".*", "").replace("\\.", ".")
-            console.print(f"    [dim]•[/] {display}")
+            console.print(f"    [dim]•[/] {escape(display)}", soft_wrap=True, highlight=False)
 
     # User-provided include globs
     if config.filter.include_globs:
         console.print("  [green]Include (custom glob):[/]")
         for pattern in config.filter.include_globs:
-            console.print(f"    [bold green]•[/] {pattern}")
+            console.print(
+                f"    [bold green]•[/] {escape(pattern)}", soft_wrap=True, highlight=False
+            )
 
     # Exclude patterns
     if config.filter.exclude_patterns:
         console.print("  [red]Exclude (regex):[/]")
         for pattern in config.filter.exclude_patterns:
             display = pattern.replace(r".*", "").replace("\\.", ".")
-            console.print(f"    [dim]•[/] {display}")
+            console.print(f"    [dim]•[/] {escape(display)}", soft_wrap=True, highlight=False)
 
     if config.filter.exclude_globs:
         console.print("  [red]Exclude (custom glob):[/]")
         for pattern in config.filter.exclude_globs:
-            console.print(f"    [bold red]•[/] {pattern}")
+            console.print(f"    [bold red]•[/] {escape(pattern)}", soft_wrap=True, highlight=False)
 
     console.print()
 
