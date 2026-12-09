@@ -217,6 +217,7 @@ class _PrefixEntry:
     last_hashes: list[str]
     last_activity_at: datetime
     resolved: ResolvedSession
+    in_flight: int = 0
 
 
 class ConversationPrefixTracker:
@@ -256,7 +257,8 @@ class ConversationPrefixTracker:
             expired_keys = [
                 key
                 for key, entry in self._entries.items()
-                if _elapsed_seconds(now, entry.last_activity_at) >= self._idle_seconds
+                if entry.in_flight == 0
+                and _elapsed_seconds(now, entry.last_activity_at) >= self._idle_seconds
             ]
             for key in expired_keys:
                 self._entries.pop(key, None)
@@ -275,7 +277,8 @@ class ConversationPrefixTracker:
 
             if best_entry is not None:
                 best_entry.last_hashes = hashes
-                best_entry.last_activity_at = now
+                if _elapsed_seconds(now, best_entry.last_activity_at) > 0:
+                    best_entry.last_activity_at = now
                 self._entries.move_to_end(best_entry.resolved.canonical_key)
                 return best_entry.resolved
 
@@ -296,8 +299,45 @@ class ConversationPrefixTracker:
                 resolved=resolved,
             )
             while len(self._entries) > self._max_entries:
-                self._entries.popitem(last=False)
+                evict_key = next(
+                    (k for k, e in self._entries.items() if e.in_flight == 0),
+                    None,
+                )
+                if evict_key is not None:
+                    self._entries.pop(evict_key, None)
+                else:
+                    self._entries.popitem(last=False)
             return resolved
+
+    def begin_request(self, canonical_key: str, *, at: datetime | None = None) -> None:
+        """Mark an active request in flight and refresh activity for its prefix entry."""
+        ts = at or self._clock()
+        with self._lock:
+            entry = self._entries.get(canonical_key)
+            if entry is None:
+                return
+            entry.in_flight += 1
+            if _elapsed_seconds(ts, entry.last_activity_at) > 0:
+                entry.last_activity_at = ts
+            self._entries.move_to_end(canonical_key)
+
+    def end_request(
+        self,
+        canonical_key: str,
+        *,
+        at: datetime | None = None,
+        refresh_activity: bool = True,
+    ) -> None:
+        """Finish an in-flight request and optionally refresh prefix entry activity."""
+        ts = at or self._clock()
+        with self._lock:
+            entry = self._entries.get(canonical_key)
+            if entry is None:
+                return
+            entry.in_flight = max(0, entry.in_flight - 1)
+            if refresh_activity and _elapsed_seconds(ts, entry.last_activity_at) > 0:
+                entry.last_activity_at = ts
+            self._entries.move_to_end(canonical_key)
 
 
 @dataclass(frozen=True)
@@ -489,10 +529,33 @@ class SessionResolver:
             clock=self._clock,
         )
 
-    def record_response(self, response_body: Any, resolved: ResolvedSession | None) -> None:
-        """Record response metadata (e.g. OpenAI Responses ID) for turn chaining."""
+    def begin_request(
+        self, resolved: ResolvedSession | None, *, at: datetime | None = None
+    ) -> None:
+        """Mark a resolved session request as in-flight so prefix entries stay alive."""
+        if resolved is not None:
+            self._prefix_tracker.begin_request(resolved.canonical_key, at=at)
+
+    def record_response(
+        self,
+        response_body: Any,
+        resolved: ResolvedSession | None,
+        *,
+        at: datetime | None = None,
+    ) -> None:
+        """Record response metadata and refresh prefix tracker lifetime on completion."""
         if resolved is not None:
             self._response_chains.record_response(response_body, resolved)
+            self._prefix_tracker.end_request(resolved.canonical_key, at=at)
+
+    def abort_request(
+        self, resolved: ResolvedSession | None, *, at: datetime | None = None
+    ) -> None:
+        """Release in-flight tracking when a request fails before response completion."""
+        if resolved is not None:
+            self._prefix_tracker.end_request(
+                resolved.canonical_key, at=at, refresh_activity=False
+            )
 
     def resolve(
         self,

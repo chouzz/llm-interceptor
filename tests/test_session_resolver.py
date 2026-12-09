@@ -516,3 +516,70 @@ class TestConversationPrefixAndResponseChain:
         assert emb_list is not None
         assert emb_list.rule == "fallback:idle_window"
         assert emb_list.canonical_key == emb.canonical_key
+
+    def test_long_inflight_reply_keeps_prefix_session_alive_and_refreshes_on_response(
+        self,
+    ) -> None:
+        clock = _FakeClock()
+        resolver = SessionResolver(
+            SessionConfig(fallback="conversation_prefix", fallback_idle_seconds=180),
+            clock=clock,
+        )
+        url = "https://snapengine.example.com/api/v2/chat/completions"
+        headers = {"User-Agent": "gw/JS 6.34.0"}
+
+        r1 = resolver.resolve(
+            url,
+            headers,
+            {"messages": [{"role": "user", "content": "start long task"}]},
+        )
+        assert r1 is not None
+        resolver.begin_request(r1)
+
+        # Even after 200s (>180s), while reply is still in-flight, concurrent turn joins r1
+        clock.advance(200)
+        r_parallel = resolver.resolve(
+            url,
+            headers,
+            {"messages": [{"role": "user", "content": "start long task"}]},
+        )
+        assert r_parallel is not None
+        assert r_parallel.canonical_key == r1.canonical_key
+
+        # Original long reply finishes at t=250s -> refreshes last_activity_at
+        clock.advance(50)
+        resolver.record_response({"id": "resp-1", "choices": []}, r1)
+
+        # Follow-up arrives 100s after response completion (350s after initial start) -> stays r1
+        clock.advance(100)
+        r2 = resolver.resolve(
+            url,
+            headers,
+            {
+                "messages": [
+                    {"role": "user", "content": "start long task"},
+                    {"role": "assistant", "content": "done"},
+                    {"role": "user", "content": "next step"},
+                ]
+            },
+        )
+        assert r2 is not None
+        assert r2.canonical_key == r1.canonical_key
+
+        # Once idle for >=180s with nothing in flight, next request creates a fresh session
+        clock.advance(185)
+        r3 = resolver.resolve(
+            url,
+            headers,
+            {
+                "messages": [
+                    {"role": "user", "content": "start long task"},
+                    {"role": "assistant", "content": "done"},
+                    {"role": "user", "content": "next step"},
+                    {"role": "assistant", "content": "ok"},
+                    {"role": "user", "content": "after idle"},
+                ]
+            },
+        )
+        assert r3 is not None
+        assert r3.canonical_key != r1.canonical_key

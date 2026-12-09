@@ -622,6 +622,100 @@ class TestAutoSessionManager:
         finally:
             mgr.shutdown()
 
+    def test_long_running_reply_and_flow_error_with_conversation_prefix(
+        self, tmp_path: Path
+    ) -> None:
+        clock = FakeClock()
+        cfg = SessionConfig(
+            fallback="conversation_prefix",
+            fallback_idle_seconds=180,
+            idle_timeout_seconds=180,
+        )
+        mgr = AutoSessionManager(
+            output_dir=tmp_path,
+            session_config=cfg,
+            clock=clock,
+            reaper_interval=60.0,
+        )
+        mgr.initialize()
+        try:
+            config = LLIConfig(session=cfg, filter=FilterConfig(include_patterns=[r".*"]))
+            addon = WatchAddon(config, mgr, URLFilter(config.filter))
+            url = "https://snapengine.example.com/api/v2/chat/completions"
+            headers = {"User-Agent": "gw/JS 6.34.0"}
+
+            # Turn 1 starts at t=0 and replies slowly after 240s (>180s window)
+            f1 = _make_flow(
+                url,
+                headers,
+                {"messages": [{"role": "user", "content": "step 1"}]},
+            )
+            addon.request(f1)
+            clock.advance(240)
+            addon.response(f1)
+
+            # Turn 2 arrives 10s after Turn 1 finishes (t=250s) -> same session
+            clock.advance(10)
+            f2 = _make_flow(
+                url,
+                headers,
+                {
+                    "messages": [
+                        {"role": "user", "content": "step 1"},
+                        {"role": "assistant", "content": "done"},
+                        {"role": "user", "content": "step 2"},
+                    ]
+                },
+            )
+            addon.request(f2)
+            addon.response(f2)
+
+            # Turn 3 errors after 10s (t=260s) -> releases in_flight in prefix tracker too
+            clock.advance(10)
+            f3 = _make_flow(
+                url,
+                headers,
+                {
+                    "messages": [
+                        {"role": "user", "content": "step 1"},
+                        {"role": "assistant", "content": "done"},
+                        {"role": "user", "content": "step 2"},
+                        {"role": "assistant", "content": "ok"},
+                        {"role": "user", "content": "step 3"},
+                    ]
+                },
+            )
+            addon.request(f3)
+            addon.error(f3)
+
+            # After another 240s (t=500s > 180s), prefix tracker allows idle rollover
+            clock.advance(240)
+            f4 = _make_flow(
+                url,
+                headers,
+                {
+                    "messages": [
+                        {"role": "user", "content": "step 1"},
+                        {"role": "assistant", "content": "done"},
+                        {"role": "user", "content": "step 2"},
+                        {"role": "assistant", "content": "ok"},
+                        {"role": "user", "content": "step 3"},
+                        {"role": "assistant", "content": "recovered"},
+                        {"role": "user", "content": "step 4"},
+                    ]
+                },
+            )
+            addon.request(f4)
+            addon.response(f4)
+            mgr.flush()
+
+            sdirs = sorted(p for p in tmp_path.iterdir() if p.is_dir())
+            assert len(sdirs) == 2
+            counts = sorted(len(list(d.glob("*_request_*.json"))) for d in sdirs)
+            assert counts == [1, 3]
+        finally:
+            mgr.shutdown()
+
 
 class TestWatchCLISessionOptions:
     """Test CLI watch flags and config output for session mode."""

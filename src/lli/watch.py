@@ -1058,7 +1058,8 @@ class AutoSessionManager:
             state.next_seq += 1
             state.request_count += 1
             state.in_flight += 1
-            state.last_activity_at = now
+            if _elapsed_seconds(now, state.last_activity_at) > 0:
+                state.last_activity_at = now
 
             session_id = state.session_id
             session_dir = state.session_dir
@@ -1072,6 +1073,7 @@ class AutoSessionManager:
             self._enqueue_json(req_path, req_payload)
             self._enqueue_json(meta_path, meta_dict)
 
+        self.resolver.begin_request(resolved, at=now)
         self._global_logger.write_record(req_payload)
         return session_id, seq
 
@@ -1100,7 +1102,8 @@ class AutoSessionManager:
             if state is None:
                 return
             state.in_flight = max(0, state.in_flight - 1)
-            state.last_activity_at = now
+            if _elapsed_seconds(now, state.last_activity_at) > 0:
+                state.last_activity_at = now
             meta_dict = state.to_meta_dict()
             resolved_for_chain = state.resolved or ResolvedSession(
                 canonical_key=state.canonical_key,
@@ -1122,17 +1125,20 @@ class AutoSessionManager:
             self._enqueue_json(resp_path, resp_payload)
             self._enqueue_json(meta_path, meta_dict)
 
-        self.resolver.record_response(merged_response.get("body"), resolved_for_chain)
+        self.resolver.record_response(merged_response.get("body"), resolved_for_chain, at=now)
 
     def on_flow_error(self, session_id: str | None) -> None:
         """Decrement in-flight counter when a flow fails before response completion."""
         if session_id is None:
             return
+        resolved_to_abort: ResolvedSession | None = None
         with self._lock:
             state = self._sessions_by_id.get(session_id)
             if state is None:
                 return
             state.in_flight = max(0, state.in_flight - 1)
+            resolved_to_abort = state.resolved
+        self.resolver.abort_request(resolved_to_abort)
 
     def reap_idle_sessions(self) -> list[str]:
         """Soft-close active sessions whose idle period has elapsed with no in-flight flows."""

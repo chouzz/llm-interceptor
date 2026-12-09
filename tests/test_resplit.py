@@ -212,3 +212,205 @@ def test_resplit_cli_command(tmp_path: Path) -> None:
     meta = json.loads((sdirs[0] / "session_meta.json").read_text(encoding="utf-8"))
     assert meta["agent"] == "my-agent"
     assert meta["external_session_id"] == "sess-9"
+
+
+def test_resplit_overlapping_requests_preserve_idle_window_session(tmp_path: Path) -> None:
+    raw_log = tmp_path / "overlap.jsonl"
+    out_dir = tmp_path / "sessions"
+    url = "https://snapengine.example.com/api/v2/chat/completions"
+    headers = {"User-Agent": "gw/JS 6.34.0"}
+
+    # Req A starts 00:00 and finishes 05:00 (300s).
+    # Req B starts 00:10 and finishes 00:11.
+    # Req C starts 03:20 (200s) and finishes 03:25 — while A is still active!
+    # Req D starts 08:20 (500s) — 200s (>180s) after A completed at 300s -> new session.
+    _write_jsonl(
+        raw_log,
+        [
+            {
+                "type": "request",
+                "id": "req-a",
+                "timestamp": "2026-12-08T12:00:00+00:00",
+                "method": "POST",
+                "url": url,
+                "headers": headers,
+                "body": {},
+            },
+            {
+                "type": "request",
+                "id": "req-b",
+                "timestamp": "2026-12-08T12:00:10+00:00",
+                "method": "POST",
+                "url": url,
+                "headers": headers,
+                "body": {},
+            },
+            {
+                "type": "response",
+                "request_id": "req-b",
+                "timestamp": "2026-12-08T12:00:11+00:00",
+                "status_code": 200,
+                "latency_ms": 1000.0,
+                "body": {"choices": []},
+            },
+            {
+                "type": "request",
+                "id": "req-c",
+                "timestamp": "2026-12-08T12:03:20+00:00",
+                "method": "POST",
+                "url": url,
+                "headers": headers,
+                "body": {},
+            },
+            {
+                "type": "response",
+                "request_id": "req-c",
+                "timestamp": "2026-12-08T12:03:25+00:00",
+                "status_code": 200,
+                "latency_ms": 5000.0,
+                "body": {"choices": []},
+            },
+            {
+                "type": "response",
+                "request_id": "req-a",
+                "timestamp": "2026-12-08T12:05:00+00:00",
+                "status_code": 200,
+                "latency_ms": 300000.0,
+                "body": {"choices": []},
+            },
+            {
+                "type": "request",
+                "id": "req-d",
+                "timestamp": "2026-12-08T12:08:20+00:00",
+                "method": "POST",
+                "url": url,
+                "headers": headers,
+                "body": {},
+            },
+            {
+                "type": "response",
+                "request_id": "req-d",
+                "timestamp": "2026-12-08T12:08:21+00:00",
+                "status_code": 200,
+                "latency_ms": 1000.0,
+                "body": {"choices": []},
+            },
+        ],
+    )
+
+    stats = resplit_jsonl(
+        raw_log,
+        out_dir,
+        session_config=SessionConfig(fallback="idle_window", fallback_idle_seconds=180),
+    )
+    assert stats["sessions_created"] == 2
+    assert stats["request_files"] == 4
+    assert stats["response_files"] == 4
+
+    sdirs = [out_dir / sid for sid in stats["session_ids"]]
+    # Sort by started_at to assert A+B+C share first session and D is second
+    metas = sorted(
+        ((json.loads((d / "session_meta.json").read_text(encoding="utf-8")), d) for d in sdirs),
+        key=lambda item: (item[0]["started_at"], item[1].name),
+    )
+    first_meta, first_dir = metas[0]
+    second_meta, second_dir = metas[1]
+    assert len(list(first_dir.glob("*_request_*.json"))) == 3
+    assert first_meta["ended_at"] == "2026-12-08T12:05:00+00:00"
+    assert len(list(second_dir.glob("*_request_*.json"))) == 1
+
+
+def test_resplit_long_streaming_reply_keeps_conversation_prefix_session_alive(
+    tmp_path: Path,
+) -> None:
+    raw_log = tmp_path / "long_stream.jsonl"
+    out_dir = tmp_path / "sessions"
+    url = "https://snapengine.example.com/api/v2/chat/completions"
+    headers = {"User-Agent": "gw/JS 6.34.0"}
+
+    # Turn 1 starts at 00:00; final SSE chunk + meta finish at 04:00 (240s > 180s window).
+    # Turn 2 starts at 04:10 (only 10s after response completion) -> stays in same session.
+    _write_jsonl(
+        raw_log,
+        [
+            {
+                "type": "request",
+                "id": "req-1",
+                "timestamp": "2026-12-08T12:00:00+00:00",
+                "method": "POST",
+                "url": url,
+                "headers": headers,
+                "body": {"messages": [{"role": "user", "content": "analyze codebase"}]},
+            },
+            {
+                "type": "response_chunk",
+                "request_id": "req-1",
+                "timestamp": "2026-12-08T12:00:05+00:00",
+                "status_code": 200,
+                "chunk_index": 0,
+                "content": {
+                    "id": "chatcmpl-1",
+                    "model": "gpt-4o",
+                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": "part 1"}}],
+                },
+            },
+            {
+                "type": "response_chunk",
+                "request_id": "req-1",
+                "timestamp": "2026-12-08T12:04:00+00:00",
+                "status_code": 200,
+                "chunk_index": 1,
+                "content": {
+                    "id": "chatcmpl-1",
+                    "model": "gpt-4o",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"content": " part 2"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+            },
+            {
+                "type": "response_meta",
+                "request_id": "req-1",
+                "timestamp": "2026-12-08T12:04:00+00:00",
+                "total_latency_ms": 240000.0,
+                "status_code": 200,
+                "total_chunks": 2,
+            },
+            {
+                "type": "request",
+                "id": "req-2",
+                "timestamp": "2026-12-08T12:04:10+00:00",
+                "method": "POST",
+                "url": url,
+                "headers": headers,
+                "body": {
+                    "messages": [
+                        {"role": "user", "content": "analyze codebase"},
+                        {"role": "assistant", "content": "part 1 part 2"},
+                        {"role": "user", "content": "summarize findings"},
+                    ]
+                },
+            },
+            {
+                "type": "response",
+                "request_id": "req-2",
+                "timestamp": "2026-12-08T12:04:12+00:00",
+                "status_code": 200,
+                "latency_ms": 2000.0,
+                "body": {"choices": [{"message": {"role": "assistant", "content": "summary"}}]},
+            },
+        ],
+    )
+
+    stats = resplit_jsonl(
+        raw_log,
+        out_dir,
+        session_config=SessionConfig(fallback="conversation_prefix", fallback_idle_seconds=180),
+    )
+    assert stats["sessions_created"] == 1
+    assert stats["request_files"] == 2
+    assert stats["response_files"] == 2
