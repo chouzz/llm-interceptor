@@ -72,7 +72,7 @@ Common issues and verified fixes when capturing or viewing LLM traffic.
 
 ### Web UI Port `48080` Already in Use
 
-- **`lli watch`**: Prints a **`Web UI Already Running`** notice assuming another `lli serve` or `lli watch` is already serving on `48080`. Capture continues normally; pass `--no-ui` to silence the notice or `--ui-port <port>` to start another UI instance.
+- **`lli watch`**: Prints a `port already in use; reusing running UI` hint under the **1. Web UI** section assuming another `lli serve` or `lli watch` is already serving on `48080`. Capture continues normally; pass `--no-ui` to silence the notice or `--ui-port <port>` to start another UI instance.
 - **`lli serve`**: Exits with status `1` if `--port` (`48080`) is already bound. Reuse the running Web UI or pass `--port <other_port>`.
 
 ### Proxy Port `9090` Already in Use
@@ -95,3 +95,6 @@ lli import ./traces
 ```
 
 Use `lli import <dir> --db <path>` if your database lives elsewhere, and pass `--overwrite` if you want to replace existing session IDs already in SQLite.
+
+> **Have an existing SQLite database (`lli.db`) from a previous default path?**
+> Earlier releases defaulted to `./traces/lli.db` (when `./traces` existed) or an OS directory (`~/.cache/llm-interceptor/lli.db` on Linux, `~/Library/Logs/llm-interceptor/lli.db` on macOS, `%LOCALAPPDATA%\llm-interceptor\traces\lli.db` on Windows). Because `lli import` only imports legacy JSON session folders, either pass `--db <old_path>` / set `LLI_DB_PATH=<old_path>`, or move the stopped database file (including any `-wal`/`-shm` files while no LLI process is running) to `~/.lli/lli.db`.

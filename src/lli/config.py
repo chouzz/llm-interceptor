@@ -177,7 +177,7 @@ def load_config(config_path: str | Path | None = None) -> LLIConfig:
     search_paths: list[Path] = []
 
     if config_path:
-        search_paths.append(Path(config_path))
+        search_paths.append(Path(config_path).expanduser())
     else:
         # Current directory
         search_paths.extend([Path("lli.toml"), Path("lli.yaml"), Path("lli.yml")])

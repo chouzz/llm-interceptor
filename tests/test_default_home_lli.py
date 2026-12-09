@@ -12,6 +12,8 @@ import lli.server
 from lli.cli import _warn_legacy_sessions_if_empty, console, main
 from lli.config import get_default_lli_dir, get_default_trace_dir, load_config
 from lli.db import TraceStore, resolve_db_path
+from lli.server import StaticTracesProvider
+from lli.watch import AutoSessionManager, WatchManager
 
 
 def _isolate_home_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -170,3 +172,50 @@ class TestDefaultHomeLliDir:
         res_after = runner.invoke(main, ["serve"])
         assert res_after.exit_code == 0, res_after.output
         assert "lli import" not in res_after.output
+
+    def test_tilde_output_dir_consistent_across_managers_and_cli(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        fake_home = _isolate_home_and_env(tmp_path, monkeypatch)
+
+        watch_mgr = WatchManager(output_dir="~/manual_caps")
+        assert watch_mgr.output_dir == fake_home / "manual_caps"
+        assert watch_mgr.db_path == fake_home / "manual_caps" / "lli.db"
+
+        auto_mgr = AutoSessionManager(output_dir="~/auto_caps")
+        assert auto_mgr.output_dir == fake_home / "auto_caps"
+        assert auto_mgr.db_path == fake_home / "auto_caps" / "lli.db"
+
+        provider = StaticTracesProvider(output_dir="~/serve_caps")
+        try:
+            assert provider.output_dir == fake_home / "serve_caps"
+            assert provider.db_path == fake_home / "serve_caps" / "lli.db"
+        finally:
+            provider.close()
+
+        assert not (tmp_path / "~").exists()
+
+        tilde_legacy = fake_home / "tilde_legacy"
+        _create_legacy_session(tilde_legacy, "session_20260801_100000_000001")
+        monkeypatch.setattr("lli.cli._is_port_in_use", lambda host, port: False)
+
+        served_dbs: list[Path] = []
+
+        def _fake_run_server(srv_provider: Any, host: str, port: int) -> None:
+            served_dbs.append(srv_provider.db_path)
+
+        monkeypatch.setattr(lli.server, "run_server", _fake_run_server)
+
+        runner = CliRunner()
+        res = runner.invoke(main, ["serve", "-o", "~/tilde_legacy"])
+        assert res.exit_code == 0, res.output
+        assert served_dbs == [tilde_legacy / "lli.db"]
+        assert not (tmp_path / "~").exists()
+        assert "1 legacy JSON session folder" in res.output
+        assert str(tilde_legacy) in res.output
+
+        home_cfg = fake_home / "my_cfg.toml"
+        home_cfg.write_text("[proxy]\nport = 7788\n", encoding="utf-8")
+        assert load_config("~/my_cfg.toml").proxy.port == 7788

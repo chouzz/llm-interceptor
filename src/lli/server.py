@@ -88,7 +88,9 @@ class StaticTracesProvider:
         db_path: Path | str | None = None,
     ) -> None:
         self.db_path = resolve_db_path(output_dir, db_path)
-        self.output_dir = Path(output_dir) if output_dir is not None else self.db_path.parent
+        self.output_dir = (
+            Path(output_dir).expanduser() if output_dir is not None else self.db_path.parent
+        )
         self.current_session: SessionContext | None = None
         self._store = TraceStore(self.db_path)
 

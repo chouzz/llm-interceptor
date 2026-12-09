@@ -512,7 +512,7 @@ def stats(ctx: click.Context, target: str | None) -> None:
     if target is None:
         target_path = resolve_db_path(get_default_trace_dir(), config.storage.db_path)
     else:
-        target_path = Path(target)
+        target_path = Path(target).expanduser()
         if target_path.is_dir():
             target_path = resolve_db_path(target_path)
 
@@ -624,12 +624,13 @@ def import_traces(
     setup_logger("INFO")
     config = load_config(ctx.obj.get("config_path"))
 
+    expanded_output_dir = Path(output_dir).expanduser() if output_dir is not None else None
     source_path = (
-        Path(source)
+        Path(source).expanduser()
         if source is not None
-        else (Path(output_dir) if output_dir is not None else get_default_trace_dir())
+        else (expanded_output_dir if expanded_output_dir is not None else get_default_trace_dir())
     )
-    target_db = resolve_db_path(output_dir, db_path or config.storage.db_path)
+    target_db = resolve_db_path(expanded_output_dir, db_path or config.storage.db_path)
 
     console.print(f"[cyan]Importing:[/] {source_path} → {target_db}")
 
@@ -711,7 +712,11 @@ def export(
 
     store = TraceStore(target_db)
     try:
-        res = store.export_session_to_dir(session_id, output_dir, overwrite=overwrite)
+        res = store.export_session_to_dir(
+            session_id,
+            Path(output_dir).expanduser(),
+            overwrite=overwrite,
+        )
     except KeyError:
         console.print(f"[red]Error:[/] Session not found: {session_id}")
         sys.exit(1)
@@ -962,6 +967,8 @@ def watch(
     # Determine output directory
     if output_dir is None:
         output_dir = str(get_default_trace_dir())
+    else:
+        output_dir = str(Path(output_dir).expanduser())
 
     # Setup logging
     setup_logger(config.logging.level, config.logging.log_file)
@@ -1283,6 +1290,8 @@ def serve(
 
     if output_dir is None:
         output_dir = str(get_default_trace_dir())
+    else:
+        output_dir = str(Path(output_dir).expanduser())
 
     if _is_port_in_use(host, port):
         ui_url = f"http://{reachable_host_for_listen_host(host)}:{port}"

@@ -86,7 +86,7 @@ class WatchManager:
         capture_idle: bool = False,
     ) -> None:
         """Initialize the watch manager."""
-        self.output_dir = Path(output_dir) if output_dir else get_default_trace_dir()
+        self.output_dir = Path(output_dir).expanduser() if output_dir else get_default_trace_dir()
         self.port = port
         self.db_path = resolve_db_path(self.output_dir, db_path)
         self.save_raw_chunks = save_raw_chunks
@@ -499,7 +499,7 @@ class AutoSessionManager:
         clock: Callable[[], datetime] | None = None,
         reaper_interval: float | None = None,
     ) -> None:
-        self.output_dir = Path(output_dir) if output_dir else get_default_trace_dir()
+        self.output_dir = Path(output_dir).expanduser() if output_dir else get_default_trace_dir()
         self.port = port
         self.db_path = resolve_db_path(self.output_dir, db_path)
         self.save_raw_chunks = save_raw_chunks

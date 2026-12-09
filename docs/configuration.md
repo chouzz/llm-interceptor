@@ -27,6 +27,14 @@ lli -c ./custom.toml config --show
 
 When neither `--db` / `storage.db_path` / `LLI_DB_PATH` nor `-o` / `--output-dir` is specified, LLI uses **`~/.lli`** as the unified trace directory on **Linux, macOS, and Windows**, storing the SQLite database at **`~/.lli/lli.db`** regardless of your current working directory.
 
+> **Upgrading from an earlier SQLite location?**
+> Earlier builds stored `lli.db` in `./traces/lli.db` (if `./traces` existed in the current directory) or an OS-specific directory:
+> - **Linux**: `$XDG_CACHE_HOME/llm-interceptor/lli.db` (default `~/.cache/llm-interceptor/lli.db`)
+> - **macOS**: `~/Library/Logs/llm-interceptor/lli.db`
+> - **Windows**: `%LOCALAPPDATA%\llm-interceptor\traces\lli.db`
+>
+> Note that `lli import` only imports legacy JSON session folders (not existing `.db` files). To keep using an existing SQLite database, either pass `--db <old_path>`, set `LLI_DB_PATH=<old_path>` / `storage.db_path = "<old_path>"` in `~/.lli/config.toml`, or move your stopped database file (along with any `-wal`/`-shm` sidecar files when no LLI process is running) to `~/.lli/lli.db`.
+
 ---
 
 ## 2. TOML / YAML Configuration Sections
