@@ -7,11 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-09
+
+### Breaking Changes
+
+- **Automatic session capture by default (`lli watch`)** - `lli watch` now runs in `session.mode = "auto"` by default, splitting concurrent LLM traffic automatically without pressing `Enter`. Pass `--manual` (or set `session.mode = "manual"`) to use the legacy Enter-to-start/stop capture mode (#116, #118, #121)
+- **Single-file SQLite storage (`~/.lli/lli.db`)** - Replaced per-session `session_*` JSON folders on disk with a WAL-mode SQLite database (`lli.db`) stored at `~/.lli/lli.db` across Linux, macOS, and Windows (replacing `./traces/` and OS-specific cache/logs directories). Migrate legacy JSON folders with `lli import ./traces`, or reopen a previous SQLite database with `--db`, `LLI_DB_PATH`, or `storage.db_path` (#119, #121, #124)
+- **Default Web UI port changed (`8000` → `48080`)** - Embedded `lli watch` Web UI now defaults to port `48080` (matching `lli serve`) to avoid common port conflicts (#123)
+- **Removed legacy Streamlit viewer (`src/lli/app.py`) and `watchdog` dependency** - Use `lli serve` or `lli watch` instead (#125)
+
 ### Added
 
+- **Google Gemini API support** - Captures AI Studio (`generativelanguage.googleapis.com`), Vertex AI (`aiplatform.googleapis.com`), and Gemini CLI / Cloud Code Assist (`cloudcode-pa.googleapis.com`) requests and streaming responses with normalized token usage and tool calls (#115)
+- **Automatic session detection & `lli resplit`** - Built-in Claude Code rules (`X-Claude-Code-Session-Id` & `metadata.user_id`), conservative wildcard session header detection, custom `[[session.rules]]` / `--session-header`, `previous_response_id` chaining, `--fallback` (`conversation_prefix`, `idle_window`, `unassigned`, `ignore`), idle session reaping (`--idle-timeout`), and `lli resplit` for offline re-splitting of legacy `all_captured_*.jsonl` files (#116, #118, #121)
+- **SQLite CLI & storage tooling** - Added `lli import`, `lli export`, `--db`, `--save-raw-chunks` (opt-in `raw_chunks` SSE persistence, disabled by default), `storage.capture_idle`, and SQLite support across `lli stats`, `lli serve`, `lli watch`, and `lli run` (#119)
+- **Unified `~/.lli/` config discovery** - `load_config()` now searches `~/.lli/config.{toml,yaml,yml}` between `./lli.*` and `$XDG_CONFIG_HOME/lli/config.*`, with consistent `~` expansion across CLI and storage helpers (#124)
+- **Watch startup UX & `--no-ui`** - Redesigned `lli watch` startup panel clearly separating `1. Web UI` (`48080`) and `2. LLM Proxy` (`9090`), added `--ui / --no-ui` headless flag, and hid verbose URL filter lists unless `--debug` is passed (#123)
 - **Hermes Agent plugin (`integrations/hermes/`)** - Native `llm-interceptor` plugin for Hermes Agent (`v0.1.0`) recording observer hook payloads (`pre_api_request`, `post_api_request`, `api_request_error`, optional `pre/post_auxiliary_call`) to a plugin-owned SQLite WAL database, serving FastAPI inspection endpoints (`/health`, `/diagnostics`, `/sessions`, `/requests`, `/requests/{id}`, `/stats`, `/data`), rotating `plugin.log` + persisted hook-invocation counters, and bundling a native `@hermes/plugin-sdk` three-column Desktop UI + 24h statusbar chip (#99)
 
+### Changed
+
+- **Streamlined `README.md` & `docs/` guides** - Reorganized `README.md` and extracted detailed references into `docs/` (`https-and-certificates.md`, `capture-modes-and-storage.md`, `cli-reference.md`, `configuration.md`, `troubleshooting.md`) (#122, #124)
+- **Web UI empty-state import hint** - `/api/status` now reports `is_default_output_dir` so `EmptyState` suggests `lli import ./traces` for `~/.lli` while preserving custom `-o` directory hints (#125)
+
 ### Fixed
+
+- **Auto-session runtime & `lli serve` reliability** - Prevented `in_flight` state leaks on response parse errors, serialized auto-session SQLite deletion through `_write_queue`, and aligned `StaticTracesProvider.watch_mode` with `"auto"` (#120)
 
 - **Hermes Desktop plugin UI layout & scrolling** - Replaced uncompiled Tailwind arbitrary grid/utility classes with explicit inline flex/scroll styles across the three-column layout (collapsible Sessions and Requests panes, independent vertical scrolling, auto-selecting the newest request per session), split `System` and `Tools` into dedicated detail tabs matching `lli` Web UI (`Chat`, `System`, `Tools`, `Usage`, `Raw JSON`), and added an in-UI Diagnostics panel for `plugin.log` and runtime path inspection
 - **Hermes Desktop plugin session titles, search, text selection, and truncated preview recovery** - Enriched `/sessions` with Hermes session titles (falling back to the first captured user message), added title/ID search filtering in `SessionList`, enabled `user-select: text` across all inspection tabs so content can be dragged and copied, recovered partial JSON from Hermes `_truncated.preview` blobs into `System` / `Chat` / `Tools` / `Raw JSON`, and surfaced active `HERMES_PLUGIN_PAYLOAD_MAX_CHARS` in Diagnostics
