@@ -318,3 +318,39 @@ def get_default_trace_dir() -> Path:
     regardless of the current working directory.
     """
     return get_default_lli_dir()
+
+
+def get_legacy_os_trace_dir() -> Path:
+    """Return the pre-v3.0.0 OS-specific default trace directory."""
+    if sys.platform == "win32":
+        app_data = os.environ.get("LOCALAPPDATA")
+        base = Path(app_data) if app_data else Path.home() / "AppData" / "Local"
+        return base / "llm-interceptor" / "traces"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Logs" / "llm-interceptor"
+    cache_home = os.environ.get("XDG_CACHE_HOME")
+    base = Path(cache_home) if cache_home else Path.home() / ".cache"
+    return base / "llm-interceptor"
+
+
+def get_legacy_trace_dirs(cwd: Path | None = None) -> list[Path]:
+    """Return deduplicated pre-v3.0.0 legacy trace root directories in priority order."""
+    base_cwd = cwd if cwd is not None else Path.cwd()
+    raw_candidates = [base_cwd / "traces", get_legacy_os_trace_dir()]
+    default_dir = get_default_trace_dir()
+
+    def _safe_resolve(path: Path) -> Path:
+        try:
+            return path.resolve()
+        except OSError:
+            return path
+
+    seen: set[Path] = {_safe_resolve(default_dir)}
+    result: list[Path] = []
+    for candidate in raw_candidates:
+        resolved = _safe_resolve(candidate)
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        result.append(candidate)
+    return result

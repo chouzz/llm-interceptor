@@ -12,6 +12,7 @@ import lli.server
 from lli.cli import _warn_legacy_sessions_if_empty, console, main
 from lli.config import get_default_lli_dir, get_default_trace_dir, load_config
 from lli.db import TraceStore, resolve_db_path
+from lli.metadata import parse_session_timestamp
 from lli.server import StaticTracesProvider
 from lli.watch import AutoSessionManager, WatchManager
 
@@ -219,3 +220,89 @@ class TestDefaultHomeLliDir:
         home_cfg = fake_home / "my_cfg.toml"
         home_cfg.write_text("[proxy]\nport = 7788\n", encoding="utf-8")
         assert load_config("~/my_cfg.toml").proxy.port == 7788
+
+    @pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+    def test_import_without_source_imports_legacy_os_dir_and_hyphenated_session(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        platform: str,
+    ) -> None:
+        fake_home = _isolate_home_and_env(tmp_path, monkeypatch)
+        monkeypatch.setattr("lli.config.sys.platform", platform)
+
+        if platform == "win32":
+            legacy_root = tmp_path / "localappdata" / "llm-interceptor" / "traces"
+        elif platform == "darwin":
+            legacy_root = fake_home / "Library" / "Logs" / "llm-interceptor"
+        else:
+            legacy_root = tmp_path / "xdg_cache" / "llm-interceptor"
+
+        session_id = "session_2026-04-20_18-09-07"
+        assert parse_session_timestamp(session_id) is not None
+        assert parse_session_timestamp("session_2026-04-20_18-09-07_abc") is not None
+
+        session_dir = legacy_root / session_id
+        session_dir.mkdir(parents=True, exist_ok=True)
+        (session_dir / "001_request.json").write_text(
+            json.dumps(
+                {
+                    "url": "https://api.openai.com/v1/chat/completions",
+                    "method": "POST",
+                    "headers": {},
+                    "body": {"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        runner = CliRunner()
+        res = runner.invoke(main, ["import"])
+        assert res.exit_code == 0, res.output
+        assert "Sessions Imported" in res.output
+
+        default_db = fake_home / ".lli" / "lli.db"
+        assert default_db.exists()
+        store = TraceStore(default_db)
+        try:
+            sess = store.get_session(session_id)
+            assert sess is not None
+            assert sess["started_at"] == "2026-04-20T18:09:07"
+            assert len(store.get_session_exchanges(session_id)) == 1
+        finally:
+            store.close()
+
+    def test_import_without_source_when_empty_prints_checked_dirs(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _isolate_home_and_env(tmp_path, monkeypatch)
+        runner = CliRunner()
+        res = runner.invoke(main, ["import"])
+        assert res.exit_code == 0, res.output
+        assert "No legacy JSON session folders found" in res.output
+
+    def test_warn_legacy_sessions_checks_os_legacy_dir(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        fake_home = _isolate_home_and_env(tmp_path, monkeypatch)
+        monkeypatch.setattr("lli.config.sys.platform", "win32")
+
+        legacy_os_dir = tmp_path / "localappdata" / "llm-interceptor" / "traces"
+        _create_legacy_session(legacy_os_dir, "session_2026-04-20_18-09-07")
+
+        default_dir = fake_home / ".lli"
+        store = TraceStore(default_dir / "lli.db")
+        try:
+            with console.capture() as cap:
+                _warn_legacy_sessions_if_empty(default_dir, store)
+            output = cap.get()
+        finally:
+            store.close()
+
+        assert "1 legacy JSON session folder" in output
+        assert str(legacy_os_dir) in output
+        assert "lli import" in output
