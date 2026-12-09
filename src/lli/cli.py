@@ -565,6 +565,12 @@ def import_traces(
     default=None,
     help="Traces directory containing lli.db",
 )
+@click.option(
+    "--overwrite",
+    is_flag=True,
+    default=False,
+    help="Replace previous export files if destination directory is not empty",
+)
 @click.pass_context
 def export(
     ctx: click.Context,
@@ -572,6 +578,7 @@ def export(
     output_dir: str,
     db_path: str | None,
     traces_dir: str | None,
+    overwrite: bool,
 ) -> None:
     """
     Export a session from SQLite back into classic JSON files.
@@ -590,7 +597,7 @@ def export(
 
     store = TraceStore(target_db)
     try:
-        res = store.export_session_to_dir(session_id, output_dir)
+        res = store.export_session_to_dir(session_id, output_dir, overwrite=overwrite)
     except KeyError:
         console.print(f"[red]Error:[/] Session not found: {session_id}")
         sys.exit(1)

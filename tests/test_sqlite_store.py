@@ -993,3 +993,132 @@ class TestGreptileReviewRegressions:
         assert res_serve.exit_code == 0, res_serve.output
         assert len(captured_providers) == 1
         assert getattr(captured_providers[0], "db_path", None) == custom_db
+
+    def test_export_rejects_nonempty_dir_and_overwrite_cleans_stale_files(
+        self, tmp_path: Path
+    ) -> None:
+        from click.testing import CliRunner
+
+        from lli.cli import main
+
+        db_path = tmp_path / "lli.db"
+        store = TraceStore(db_path)
+        try:
+            # Session A: run session with annotations and 2 exchanges.
+            store.create_session("sess-a", source="run", started_at="2026-12-08T12:00:00Z")
+            for seq, rid in enumerate(("a1", "a2"), start=1):
+                store.record_request(
+                    {
+                        "type": "request",
+                        "id": rid,
+                        "timestamp": f"2026-12-08T12:00:0{seq}Z",
+                        "url": "https://api.anthropic.com/v1/messages",
+                        "body": {"model": "claude-sonnet-4-5", "messages": []},
+                    },
+                    session_id="sess-a",
+                    sequence_num=seq,
+                )
+                store.record_response(
+                    {
+                        "type": "response",
+                        "request_id": rid,
+                        "timestamp": f"2026-12-08T12:00:0{seq}Z",
+                        "status_code": 200,
+                        "latency_ms": 10.0,
+                        "body": {"content": [{"type": "text", "text": f"resp-{seq}"}]},
+                    },
+                    request_id=rid,
+                    session_id="sess-a",
+                )
+            store.finish_session("sess-a")
+            store.update_run_metadata(
+                "sess-a",
+                command=["claude", "-p", "a"],
+                label="run-a",
+                started_at="2026-12-08T12:00:00Z",
+                ended_at="2026-12-08T12:00:05Z",
+                duration_seconds=5.0,
+                exit_code=0,
+                interrupted=False,
+                proxy_port=9090,
+                lli_version="0.1.0",
+            )
+            store.save_annotations("sess-a", "note A", {"001": "a-note"})
+
+            # Session B: plain manual session with 1 exchange, no run_meta, no annotations.
+            store.create_session("sess-b", source="watch", started_at="2026-12-08T12:10:00Z")
+            store.record_request(
+                {
+                    "type": "request",
+                    "id": "b1",
+                    "timestamp": "2026-12-08T12:10:00Z",
+                    "url": "https://api.openai.com/v1/chat/completions",
+                    "body": {"model": "gpt-4o", "messages": []},
+                },
+                session_id="sess-b",
+                sequence_num=1,
+            )
+            store.record_response(
+                {
+                    "type": "response",
+                    "request_id": "b1",
+                    "timestamp": "2026-12-08T12:10:01Z",
+                    "status_code": 200,
+                    "latency_ms": 12.0,
+                    "body": {"choices": [{"message": {"content": "resp-b"}}]},
+                },
+                request_id="b1",
+                session_id="sess-b",
+            )
+            store.finish_session("sess-b")
+
+            export_dir = tmp_path / "exported_shared"
+            store.export_session_to_dir("sess-a", export_dir)
+            assert (export_dir / "run_meta.json").is_file()
+            assert (export_dir / "annotations.json").is_file()
+
+            with pytest.raises(FileExistsError):
+                store.export_session_to_dir("sess-b", export_dir)
+
+            # Overwriting with session B must purge A's stale files.
+            store.export_session_to_dir("sess-b", export_dir, overwrite=True)
+            assert not (export_dir / "run_meta.json").exists()
+            assert not (export_dir / "annotations.json").exists()
+            assert len(list(export_dir.glob("001_request_*.json"))) == 1
+            assert len(list(export_dir.glob("002_*"))) == 0
+        finally:
+            store.close()
+
+        # Re-importing the overwritten directory must yield only session B.
+        reimported_db = tmp_path / "reimported.db"
+        reimp = TraceStore(reimported_db)
+        try:
+            imp_dir = tmp_path / "import_root"
+            imp_dir.mkdir()
+            target_b = imp_dir / "sess-b"
+            export_dir.rename(target_b)
+            res = reimp.import_legacy_path(target_b)
+            assert res["exchanges_imported"] == 1
+            sess = reimp.get_session("sess-b")
+            assert sess is not None
+            assert sess["note"] == ""
+            assert sess["command_json"] is None
+        finally:
+            reimp.close()
+
+        # Verify CLI `lli export` refuses non-empty target unless `--overwrite` is passed.
+        cli_out = tmp_path / "cli_export"
+        runner = CliRunner()
+        r1 = runner.invoke(main, ["export", "sess-a", "-o", str(cli_out), "--db", str(db_path)])
+        assert r1.exit_code == 0, r1.output
+
+        r2 = runner.invoke(main, ["export", "sess-b", "-o", str(cli_out), "--db", str(db_path)])
+        assert r2.exit_code != 0
+        assert "not empty" in r2.output.lower()
+
+        r3 = runner.invoke(
+            main,
+            ["export", "sess-b", "-o", str(cli_out), "--db", str(db_path), "--overwrite"],
+        )
+        assert r3.exit_code == 0, r3.output
+        assert not (cli_out / "run_meta.json").exists()

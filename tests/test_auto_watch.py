@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 from click.testing import CliRunner
 from mitmproxy import http
 
@@ -14,7 +15,7 @@ from lli.config import FilterConfig, LLIConfig, MaskingConfig, SessionConfig
 from lli.db import TraceStore
 from lli.filters import URLFilter
 from lli.proxy import WatchAddon
-from lli.watch import AutoSessionManager
+from lli.watch import _IN_PROCESS_SESSION_LOCKS, AutoSessionManager, _SessionOwnershipLock
 
 
 class FakeClock:
@@ -714,6 +715,45 @@ class TestAutoSessionManager:
             assert [e["sequence_id"] for e in exchanges] == ["001", "002"]
         finally:
             mgr2.shutdown()
+
+    def test_lock_permission_error_propagates_and_does_not_freeze_capture(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        unwritable_root = tmp_path / "unwritable-locks"
+        monkeypatch.setattr("lli.watch._lock_root_dir", lambda: unwritable_root)
+
+        def _deny_mkdir(self: Path, *args: object, **kwargs: object) -> None:
+            raise PermissionError("mock permission denied")
+
+        monkeypatch.setattr(Path, "mkdir", _deny_mkdir)
+
+        db_path = tmp_path / "lli.db"
+        with pytest.raises(PermissionError):
+            _SessionOwnershipLock.try_acquire(db_path, "perm-check-session")
+
+        assert (str(db_path.resolve()), "perm-check-session") not in _IN_PROCESS_SESSION_LOCKS
+
+        # Now ensure WatchAddon fails open without hanging when lock root raises PermissionError.
+        monkeypatch.undo()
+        mgr = AutoSessionManager(output_dir=tmp_path, reaper_interval=60.0)
+        mgr.initialize()
+        monkeypatch.setattr("lli.watch._lock_root_dir", lambda: unwritable_root)
+        monkeypatch.setattr(Path, "mkdir", _deny_mkdir)
+        try:
+            config = LLIConfig()
+            addon = WatchAddon(config, mgr, URLFilter(config.filter))
+            flow = _make_flow(
+                "https://api.anthropic.com/v1/messages",
+                {"X-Claude-Code-Session-Id": "perm-fail-open"},
+                {"messages": [{"role": "user", "content": "hello"}]},
+            )
+            addon.request(flow)
+            addon.response(flow)
+            mgr.flush()
+            assert mgr.store.list_sessions() == []
+        finally:
+            monkeypatch.undo()
+            mgr.shutdown()
 
 
 class TestWatchCLISessionOptions:

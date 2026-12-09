@@ -8,6 +8,7 @@ Provides continuous capture with SQLite storage:
 
 from __future__ import annotations
 
+import errno
 import functools
 import hashlib
 import os
@@ -321,6 +322,27 @@ class WatchManager:
 
 _IN_PROCESS_LOCK_GUARD = threading.Lock()
 _IN_PROCESS_SESSION_LOCKS: set[tuple[str, str]] = set()
+_MAX_SESSION_CLAIM_ATTEMPTS = 10_000
+
+
+def _lock_root_dir() -> Path:
+    """Return a user-scoped directory under temp for session lock files."""
+    getuid = getattr(os, "getuid", None)
+    if callable(getuid):
+        return Path(tempfile.gettempdir()) / f"lli-session-locks-{getuid()}"
+    return Path(tempfile.gettempdir()) / "lli-session-locks"
+
+
+def _is_lock_busy_oserror(exc: OSError) -> bool:
+    """Return True only when an OS lock syscall failed due to active contention."""
+    if isinstance(exc, BlockingIOError):
+        return True
+    busy_errnos = {errno.EAGAIN, errno.EACCES}
+    for attr in ("EWOULDBLOCK", "EDEADLK"):
+        val = getattr(errno, attr, None)
+        if isinstance(val, int):
+            busy_errnos.add(val)
+    return exc.errno in busy_errnos
 
 
 class _SessionOwnershipLock:
@@ -342,13 +364,22 @@ class _SessionOwnershipLock:
 
         db_digest = hashlib.sha256(db_resolved.encode("utf-8")).hexdigest()[:16]
         sid_digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:24]
-        lock_path = (
-            Path(tempfile.gettempdir()) / "lli-session-locks" / db_digest / f"{sid_digest}.lock"
-        )
+        lock_path = _lock_root_dir() / db_digest / f"{sid_digest}.lock"
         fh: Any = None
         try:
             lock_path.parent.mkdir(parents=True, exist_ok=True)
             fh = open(lock_path, "a+b")
+        except Exception:
+            if fh is not None:
+                try:
+                    fh.close()
+                except OSError:
+                    pass
+            with _IN_PROCESS_LOCK_GUARD:
+                _IN_PROCESS_SESSION_LOCKS.discard(lock_key)
+            raise
+
+        try:
             if sys.platform == "win32":
                 import msvcrt
 
@@ -363,15 +394,16 @@ class _SessionOwnershipLock:
 
                 fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             return cls(fh, lock_key)
-        except OSError:
-            if fh is not None:
-                try:
-                    fh.close()
-                except OSError:
-                    pass
+        except OSError as exc:
+            try:
+                fh.close()
+            except OSError:
+                pass
             with _IN_PROCESS_LOCK_GUARD:
                 _IN_PROCESS_SESSION_LOCKS.discard(lock_key)
-            return None
+            if _is_lock_busy_oserror(exc):
+                return None
+            raise
 
     def release(self) -> None:
         """Release both OS and in-process ownership locks."""
@@ -637,30 +669,33 @@ class AutoSessionManager:
         """Generate and atomically claim a unique session ID in SQLite."""
         assert self._store is not None
         base_id = make_session_dir_name(now, agent, canonical_key)
-        candidate = base_id
-        suffix = 2
         now_iso = now.isoformat()
-        while True:
-            if candidate not in self._sessions_by_id:
-                lock = _SessionOwnershipLock.try_acquire(self.db_path, candidate)
-                if lock is not None:
-                    claimed = self._store.try_claim_auto_session(
-                        candidate,
-                        canonical_key=canonical_key,
-                        external_session_id=external_session_id,
-                        agent=agent,
-                        rule=rule,
-                        match_source=match_source,
-                        status="active",
-                        started_at=now_iso,
-                        last_activity_at=now_iso,
-                    )
-                    if claimed:
-                        self._session_locks[candidate] = lock
-                        return candidate
-                    lock.release()
-            candidate = f"{base_id}_{suffix}"
-            suffix += 1
+        for attempt in range(_MAX_SESSION_CLAIM_ATTEMPTS):
+            candidate = base_id if attempt == 0 else f"{base_id}_{attempt + 1}"
+            if candidate in self._sessions_by_id:
+                continue
+            lock = _SessionOwnershipLock.try_acquire(self.db_path, candidate)
+            if lock is None:
+                continue
+            claimed = self._store.try_claim_auto_session(
+                candidate,
+                canonical_key=canonical_key,
+                external_session_id=external_session_id,
+                agent=agent,
+                rule=rule,
+                match_source=match_source,
+                status="active",
+                started_at=now_iso,
+                last_activity_at=now_iso,
+            )
+            if claimed:
+                self._session_locks[candidate] = lock
+                return candidate
+            lock.release()
+        raise RuntimeError(
+            f"Unable to claim a unique session ID for {base_id} "
+            f"after {_MAX_SESSION_CLAIM_ATTEMPTS} attempts"
+        )
 
     def on_request(
         self,

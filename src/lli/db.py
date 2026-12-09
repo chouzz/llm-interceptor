@@ -198,8 +198,11 @@ def _format_filename_ts(timestamp: Any) -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
 
 
+_EXPORT_META_FILES = frozenset({"session_meta.json", "run_meta.json", "annotations.json"})
+
+
 def _parse_split_file(file_path: Path) -> tuple[str, str] | None:
-    if file_path.name in {"session_meta.json", "run_meta.json", "annotations.json"}:
+    if file_path.name in _EXPORT_META_FILES:
         return None
     parts = file_path.stem.split("_")
     if len(parts) < 2:
@@ -208,6 +211,23 @@ def _parse_split_file(file_path: Path) -> tuple[str, str] | None:
     if record_type not in {"request", "response"}:
         return None
     return seq_id, record_type
+
+
+def _clean_export_dir(out_dir: Path) -> None:
+    """Remove prior LLI session-export artifacts from out_dir before overwriting."""
+    for entry in list(out_dir.iterdir()):
+        if entry.is_file() and (
+            entry.name in _EXPORT_META_FILES or _parse_split_file(entry) is not None
+        ):
+            entry.unlink()
+
+    split_dir = out_dir / "split_output"
+    if split_dir.is_dir():
+        for entry in list(split_dir.iterdir()):
+            if entry.is_file() and _parse_split_file(entry) is not None:
+                entry.unlink()
+        if not any(split_dir.iterdir()):
+            split_dir.rmdir()
 
 
 def _is_legacy_session_dir(path: Path) -> bool:
@@ -1942,11 +1962,28 @@ class TraceStore:
 
         return {"skipped": False, "exchanges": exchanges_count, "annotations": ann_count}
 
-    def export_session_to_dir(self, session_id: str, dest_dir: str | Path) -> dict[str, Any]:
+    def export_session_to_dir(
+        self,
+        session_id: str,
+        dest_dir: str | Path,
+        *,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
         """Export a SQLite session back into classic JSON directory format."""
         session = self.get_session(session_id, include_cancelled=True)
         if session is None:
             raise KeyError(f"Session not found: {session_id}")
+
+        out_dir = Path(dest_dir)
+        if out_dir.exists() and not out_dir.is_dir():
+            raise FileExistsError(f"Export destination exists and is not a directory: {out_dir}")
+        if out_dir.exists() and any(out_dir.iterdir()):
+            if not overwrite:
+                raise FileExistsError(
+                    f"Export destination is not empty: {out_dir}. "
+                    "Pass --overwrite to replace previous export files."
+                )
+            _clean_export_dir(out_dir)
 
         with self._connection(write=False) as conn:
             rows = conn.execute(
@@ -1961,7 +1998,6 @@ class TraceStore:
                 (session_id,),
             ).fetchall()
 
-        out_dir = Path(dest_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
 
         session_meta: dict[str, Any] = {
