@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useEffect, useMemo, useRef, memo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   ChevronLeft,
@@ -654,27 +655,29 @@ const TokenUsageInline: React.FC<{
     >
       <Coins size={9} />
       <span>{usage.total_tokens.toLocaleString()}</span>
-      {showTooltip && (
-        <div
-          className="fixed z-50 p-2.5 text-xs bg-slate-900 dark:bg-slate-700 text-white rounded-lg shadow-xl whitespace-nowrap font-mono"
-          style={{ left: tooltipPos.x, top: tooltipPos.y }}
-        >
-          <div className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-blue-300">Prompt Tokens:</span>
-              <span className="font-bold">{usage.input_tokens.toLocaleString()}</span>
+      {showTooltip &&
+        createPortal(
+          <div
+            className="fixed z-50 pointer-events-none p-2.5 text-xs bg-slate-900 dark:bg-slate-700 text-white rounded-lg shadow-xl whitespace-nowrap font-mono"
+            style={{ left: tooltipPos.x, top: tooltipPos.y }}
+          >
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-blue-300">Prompt Tokens:</span>
+                <span className="font-bold">{usage.input_tokens.toLocaleString()}</span>
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-purple-300">Completion Tokens:</span>
+                <span className="font-bold">{usage.output_tokens.toLocaleString()}</span>
+              </div>
+              <div className="flex items-center justify-between gap-4 border-t border-slate-600 pt-1.5">
+                <span className="text-cyan-300">Total Tokens:</span>
+                <span className="font-bold">{usage.total_tokens.toLocaleString()}</span>
+              </div>
             </div>
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-purple-300">Completion Tokens:</span>
-              <span className="font-bold">{usage.output_tokens.toLocaleString()}</span>
-            </div>
-            <div className="flex items-center justify-between gap-4 border-t border-slate-600 pt-1.5">
-              <span className="text-cyan-300">Total Tokens:</span>
-              <span className="font-bold">{usage.total_tokens.toLocaleString()}</span>
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </span>
   );
 };
