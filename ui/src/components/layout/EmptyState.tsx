@@ -1,10 +1,6 @@
 import React from 'react';
 import { FolderOpen, Moon, RefreshCw, Sun } from 'lucide-react';
 
-function isDefaultLliDir(value: string): boolean {
-  return /(?:^|[\\/])\.lli[\\/]?$/.test(value);
-}
-
 function quoteShellPath(value: string): string {
   if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value)) {
     return value;
@@ -17,10 +13,20 @@ export const EmptyState: React.FC<{
   isLoadingList: boolean;
   onToggleTheme: () => void;
   outputDir: string | null;
+  isDefaultOutputDir?: boolean;
   isRecording: boolean;
   recordingSessionId: string | null;
   watchMode?: string | null;
-}> = ({ isDarkMode, isLoadingList, onToggleTheme, outputDir, isRecording, recordingSessionId, watchMode }) => {
+}> = ({
+  isDarkMode,
+  isLoadingList,
+  onToggleTheme,
+  outputDir,
+  isDefaultOutputDir = false,
+  isRecording,
+  recordingSessionId,
+  watchMode,
+}) => {
   return (
     <div className="flex-1 flex flex-col items-center justify-center p-8 text-center relative overflow-hidden bg-gray-50 dark:bg-[#0f172a]">
       <div className="absolute inset-0 bg-[url('https://grainy-gradients.vercel.app/noise.svg')] opacity-20 pointer-events-none"></div>
@@ -95,7 +101,7 @@ export const EmptyState: React.FC<{
           <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
             Upgrading from legacy JSON session folders? Import them into SQLite with{' '}
             <code className="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-slate-800/60 border border-gray-200 dark:border-slate-700/50 text-slate-700 dark:text-slate-300 text-xs">
-              {outputDir && !isDefaultLliDir(outputDir)
+              {outputDir && !isDefaultOutputDir
                 ? `lli import ${quoteShellPath(outputDir)} -o ${quoteShellPath(outputDir)}`
                 : 'lli import ./traces'}
             </code>

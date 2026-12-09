@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from lli.server import StaticTracesProvider, create_app
@@ -116,5 +117,32 @@ def test_api_status_static_provider_reports_auto_mode(tmp_path: Path) -> None:
         assert payload["session_id"] is None
         assert payload["active_sessions"] == []
         assert payload["mode"] == "auto"
+        assert payload["is_default_output_dir"] is False
     finally:
         provider.close()
+
+
+def test_api_status_reports_is_default_output_dir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+
+    default_provider = StaticTracesProvider()
+    try:
+        res_default = TestClient(create_app(default_provider)).get("/api/status")
+        assert res_default.status_code == 200
+        assert res_default.json()["is_default_output_dir"] is True
+    finally:
+        default_provider.close()
+
+    custom_lli_dir = tmp_path / "project" / ".lli"
+    custom_provider = StaticTracesProvider(output_dir=custom_lli_dir)
+    try:
+        res_custom = TestClient(create_app(custom_provider)).get("/api/status")
+        assert res_custom.status_code == 200
+        assert res_custom.json()["output_dir"] == str(custom_lli_dir)
+        assert res_custom.json()["is_default_output_dir"] is False
+    finally:
+        custom_provider.close()

@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from lli.config import get_default_trace_dir
 from lli.db import TraceStore, resolve_db_path
 from lli.metadata import (
     UsageMetrics,
@@ -183,6 +184,7 @@ class WatchStatus(BaseModel):
     """High-level watch-mode status for the UI."""
 
     output_dir: str
+    is_default_output_dir: bool = False
     has_sessions: bool
     active: bool
     session_id: str | None = None
@@ -297,8 +299,15 @@ def create_app(traces: TracesSource) -> FastAPI:
         else:
             active_sessions = []
 
+        default_dir = get_default_trace_dir()
+        try:
+            is_default_output_dir = Path(traces_dir).resolve() == default_dir.resolve()
+        except OSError:
+            is_default_output_dir = Path(traces_dir) == default_dir
+
         return WatchStatus(
             output_dir=str(traces_dir),
+            is_default_output_dir=is_default_output_dir,
             has_sessions=has_sessions,
             active=current_session is not None,
             session_id=current_session.session_id if current_session else None,
