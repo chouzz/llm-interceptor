@@ -90,6 +90,7 @@ const App: React.FC = () => {
           outputDir={watchStatus?.output_dir ?? null}
           isRecording={watchStatus?.active ?? false}
           recordingSessionId={watchStatus?.session_id ?? null}
+          watchMode={watchStatus?.mode ?? null}
         />
       ) : (
         <>

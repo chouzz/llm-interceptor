@@ -183,6 +183,106 @@ def split(input_file: str, output_dir: str) -> None:
 
 @main.command()
 @click.option(
+    "--input",
+    "-i",
+    "input_file",
+    type=click.Path(exists=True),
+    required=True,
+    help="Input raw global capture JSONL file (e.g. all_captured_*.jsonl)",
+)
+@click.option(
+    "--output-dir",
+    "-o",
+    "output_dir",
+    type=click.Path(),
+    default="./resplit_output",
+    show_default=True,
+    help="Output directory for resplit session folders",
+)
+@click.option(
+    "--session-header",
+    multiple=True,
+    help="Custom request header for session ID, e.g. 'X-My-Session-Id' or 'agent:X-Header'",
+)
+@click.option(
+    "--fallback",
+    type=click.Choice(["conversation_prefix", "idle_window", "unassigned", "ignore"]),
+    default=None,
+    help="Override fallback grouping strategy",
+)
+@click.option(
+    "--idle-timeout",
+    type=int,
+    default=None,
+    help="Override fallback idle window in seconds",
+)
+@click.pass_context
+def resplit(
+    ctx: click.Context,
+    input_file: str,
+    output_dir: str,
+    session_header: tuple[str, ...],
+    fallback: str | None,
+    idle_timeout: int | None,
+) -> None:
+    """
+    Re-split a global raw JSONL capture file into session directories.
+
+    Applies the same session-ID rules, previous_response_id chaining, and
+    conversation prefix lineage matching used by automatic `lli watch`.
+
+    Example:
+
+        lli resplit --input traces/all_captured_20261208.jsonl --output-dir ./traces
+    """
+    from lli.resplit import resplit_jsonl
+
+    setup_logger("INFO")
+    config = load_config(ctx.obj.get("config_path"))
+    if session_header:
+        cli_rules = [_parse_session_header_option(spec) for spec in session_header]
+        config.session.rules = [*cli_rules, *config.session.rules]
+    if fallback is not None:
+        config.session.fallback = fallback  # type: ignore[assignment]
+    if idle_timeout is not None:
+        if idle_timeout < 1:
+            raise click.BadParameter("--idle-timeout must be >= 1", param_hint="'--idle-timeout'")
+        config.session.fallback_idle_seconds = idle_timeout
+
+    console.print(f"[cyan]Resplitting:[/] {input_file} → {output_dir}/")
+
+    try:
+        stats = resplit_jsonl(
+            input_file,
+            output_dir,
+            session_config=config.session,
+            masking_config=config.masking,
+        )
+
+        table = Table(title="Resplit Statistics", show_header=False)
+        table.add_column("Metric", style="cyan")
+        table.add_column("Value", style="green")
+
+        table.add_row("Total Requests", str(stats["total_requests"]))
+        table.add_row("Sessions Created", str(stats["sessions_created"]))
+        table.add_row("Request Files", str(stats["request_files"]))
+        table.add_row("Response Files", str(stats["response_files"]))
+        table.add_row("Ignored Requests", str(stats["ignored_requests"]))
+
+        console.print()
+        console.print(table)
+        console.print(f"\n[green]✓ Sessions saved under:[/] {output_dir}/")
+
+    except FileNotFoundError:
+        console.print(f"[red]Error:[/] Input file not found: {input_file}")
+        sys.exit(1)
+    except Exception as e:
+        console.print(f"[red]Error:[/] {e}")
+        sys.exit(1)
+
+
+@main.command()
+@click.option(
     "--cert-help",
     is_flag=True,
     help="Show certificate installation instructions",

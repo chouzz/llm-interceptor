@@ -27,7 +27,7 @@ from typing import Any, Literal
 from lli.config import MaskingConfig, SessionConfig, get_default_trace_dir
 from lli.db import TraceStore, resolve_db_path
 from lli.logger import get_logger
-from lli.session_resolver import SessionResolver, make_session_dir_name
+from lli.session_resolver import ResolvedSession, SessionResolver, make_session_dir_name
 
 
 class WatchState(Enum):
@@ -457,6 +457,7 @@ class AutoSessionState:
     next_seq: int = 1
     request_count: int = 0
     in_flight: int = 0
+    resolved: ResolvedSession | None = None
 
     def to_meta_dict(self) -> dict[str, Any]:
         """Serialize session state into a metadata dictionary for SQLite upsert."""
@@ -507,8 +508,12 @@ class AutoSessionManager:
         self.masking_config = masking_config
         self.is_auto_mode = True
         self.uses_sqlite = True
-        self.resolver = SessionResolver(self.session_config, masking_config=self.masking_config)
         self._now = clock or (lambda: datetime.now(timezone.utc))
+        self.resolver = SessionResolver(
+            self.session_config,
+            masking_config=self.masking_config,
+            clock=self._now,
+        )
         self._logger = get_logger()
 
         self._lock = threading.Lock()
@@ -778,18 +783,21 @@ class AutoSessionManager:
                     allow_rollover=resolved.allow_rollover,
                     started_at=now,
                     last_activity_at=now,
+                    resolved=resolved,
                 )
                 self._sessions_by_key[resolved.canonical_key] = state
                 self._sessions_by_id[session_id] = state
             else:
                 state.status = "active"
                 state.ended_at = None
+                state.resolved = resolved
 
             seq = state.next_seq
             state.next_seq += 1
             state.request_count += 1
             state.in_flight += 1
-            state.last_activity_at = now
+            if _elapsed_seconds(now, state.last_activity_at) > 0:
+                state.last_activity_at = now
 
             session_id = state.session_id
             meta_dict = state.to_meta_dict()
@@ -803,6 +811,7 @@ class AutoSessionManager:
                 auto_session_meta=meta_dict,
             )
 
+        self.resolver.begin_request(resolved, at=now)
         return session_id, seq
 
     def on_response(
@@ -835,12 +844,23 @@ class AutoSessionManager:
             return
 
         now = self._now()
+        resolved_for_chain: ResolvedSession | None = None
         with self._lock:
             state = self._sessions_by_id.get(session_id)
             if state is None:
                 return
             state.in_flight = max(0, state.in_flight - 1)
-            state.last_activity_at = now
+            if _elapsed_seconds(now, state.last_activity_at) > 0:
+                state.last_activity_at = now
+            resolved_for_chain = state.resolved or ResolvedSession(
+                canonical_key=state.canonical_key,
+                external_session_id=state.external_session_id,
+                agent=state.agent,
+                rule=state.rule,
+                match_source=state.match_source,
+                is_explicit=state.is_explicit,
+                allow_rollover=state.allow_rollover,
+            )
             lifecycle = {
                 "status": state.status,
                 "last_activity_at": state.last_activity_at.isoformat(),
@@ -858,15 +878,20 @@ class AutoSessionManager:
                 auto_lifecycle=lifecycle,
             )
 
+        self.resolver.record_response(merged_response.get("body"), resolved_for_chain, at=now)
+
     def on_flow_error(self, session_id: str | None) -> None:
         """Decrement in-flight counter when a flow fails before response completion."""
         if session_id is None:
             return
+        resolved_to_abort: ResolvedSession | None = None
         with self._lock:
             state = self._sessions_by_id.get(session_id)
             if state is None:
                 return
             state.in_flight = max(0, state.in_flight - 1)
+            resolved_to_abort = state.resolved
+        self.resolver.abort_request(resolved_to_abort)
 
     def reap_idle_sessions(self) -> list[str]:
         """Soft-close active sessions whose idle period has elapsed with no in-flight flows."""

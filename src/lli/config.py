@@ -133,7 +133,9 @@ class SessionConfig(BaseModel):
 
     mode: Literal["auto", "manual"] = "auto"
     idle_timeout_seconds: int = Field(default=300, ge=0)
-    fallback: Literal["idle_window", "unassigned", "ignore"] = "idle_window"
+    fallback: Literal["conversation_prefix", "idle_window", "unassigned", "ignore"] = (
+        "conversation_prefix"
+    )
     fallback_idle_seconds: int = Field(default=180, ge=1)
     enable_builtin_rules: bool = True
     enable_wildcard_header: bool = True
@@ -205,9 +207,9 @@ def _load_file(path: Path) -> dict[str, Any]:
     content = path.read_text(encoding="utf-8")
 
     if path.suffix == ".toml":
-        return tomllib.loads(content)
+        return dict(tomllib.loads(content))
     elif path.suffix in (".yaml", ".yml"):
-        return yaml.safe_load(content) or {}
+        return dict(yaml.safe_load(content) or {})
     else:
         raise ValueError(f"Unsupported config file format: {path.suffix}")
 

@@ -234,12 +234,23 @@ const SessionItem = React.memo<{
     await onDeleteSession(session.id);
   }, [session.id, onDeleteSession]);
 
+  const isSessionActive = session.status === 'active';
+  const sessionTooltip = [
+    session.id,
+    session.agent ? `Agent: ${session.agent}` : null,
+    session.external_session_id ? `External ID: ${session.external_session_id}` : null,
+    session.status ? `Status: ${session.status}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
   return (
     <div>
       {/* Collapsed state */}
       {isCollapsed ? (
         <div
           onClick={handleSelectSession}
+          title={sessionTooltip}
           className={`h-12 flex items-center justify-center cursor-pointer border-b border-gray-100 dark:border-slate-800/50 relative rounded-lg mb-1 ${
             isSelected ? 'bg-blue-50 dark:bg-slate-800' : ''
           }`}
@@ -253,6 +264,9 @@ const SessionItem = React.memo<{
             }
           />
           {hasNote && <div className="absolute top-1 right-1 w-2 h-2 bg-amber-500 rounded-full"></div>}
+          {isSessionActive && (
+            <div className="absolute bottom-1 right-1 w-2 h-2 bg-emerald-500 rounded-full animate-pulse"></div>
+          )}
         </div>
       ) : (
         <div>
@@ -261,7 +275,7 @@ const SessionItem = React.memo<{
             className={`px-3 py-3 border-b border-gray-100 dark:border-slate-800/50 cursor-pointer transition-colors group relative rounded-lg mb-1 ${
               isSelected ? 'bg-blue-50 dark:bg-slate-800/80 shadow-md z-10' : 'hover:bg-gray-50 dark:hover:bg-slate-800/30'
             }`}
-            title={session.id}
+            title={sessionTooltip}
           >
             {/* Action Buttons (appear on hover) */}
             <div className="absolute right-2 top-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-20">
@@ -289,26 +303,40 @@ const SessionItem = React.memo<{
             )}
 
             <div className="flex items-center justify-between mb-1">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <FolderOpen
                   size={16}
                   className={
                     isSelected
-                      ? 'text-blue-600 dark:text-blue-400'
-                      : 'text-slate-400 dark:text-slate-600'
+                      ? 'text-blue-600 dark:text-blue-400 flex-shrink-0'
+                      : 'text-slate-400 dark:text-slate-600 flex-shrink-0'
                   }
                 />
-                <span className="font-semibold truncate max-w-[120px] text-slate-700 dark:text-slate-200" title={session.id}>
+                {isSessionActive && (
+                  <span
+                    className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse flex-shrink-0"
+                    title="Active session"
+                  />
+                )}
+                <span className="font-semibold truncate max-w-[120px] text-slate-700 dark:text-slate-200" title={sessionTooltip}>
                   {session.id.replace('session_', '')}
                 </span>
               </div>
-              <div className="flex items-center gap-1 text-xs text-slate-400 dark:text-slate-500">
+              <div className="flex items-center gap-1 text-xs text-slate-400 dark:text-slate-500 flex-shrink-0">
                 <span>{session.request_count}</span>
                 {hasNote && !isEditing && <MessageCircle size={10} className="text-amber-500" />}
               </div>
             </div>
-            <div className="text-xs text-slate-400 dark:text-slate-500">
-              {formatTimestamp(session.timestamp)}
+            <div className="text-xs text-slate-400 dark:text-slate-500 flex items-center justify-between gap-2">
+              <span>{formatTimestamp(session.timestamp)}</span>
+              {session.agent && (
+                <span
+                  className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 truncate max-w-[88px]"
+                  title={session.external_session_id ? `${session.agent} (${session.external_session_id})` : session.agent}
+                >
+                  {session.agent}
+                </span>
+              )}
             </div>
             <div className="text-xs text-slate-400 dark:text-slate-500 flex items-center gap-1 mt-0.5">
               <Clock size={10} />

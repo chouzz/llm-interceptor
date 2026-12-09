@@ -12,12 +12,16 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import json
 import re
-from collections.abc import Mapping
+import threading
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from lli.config import MaskingConfig, SessionConfig, SessionRuleConfig
 
@@ -44,6 +48,296 @@ BUILTIN_SESSION_RULES: tuple[SessionRuleConfig, ...] = (
 
 _NON_SLUG_RE = re.compile(r"[^a-z0-9-]+")
 _MULTI_DASH_RE = re.compile(r"-{2,}")
+_SYSTEM_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
+
+
+def _elapsed_seconds(now: datetime, earlier: datetime) -> float:
+    """Compute elapsed seconds safely across naive/aware datetimes."""
+    if now.tzinfo is not None and earlier.tzinfo is None:
+        earlier = earlier.replace(tzinfo=now.tzinfo)
+    elif now.tzinfo is None and earlier.tzinfo is not None:
+        earlier = earlier.replace(tzinfo=None)
+    return (now - earlier).total_seconds()
+
+
+def _normalize_for_hash(value: Any) -> Any:
+    """Normalize message content while stripping volatile reminders and cache markers."""
+    if isinstance(value, str):
+        return _SYSTEM_REMINDER_RE.sub("", value).strip()
+    if isinstance(value, list):
+        items: list[Any] = []
+        for item in value:
+            norm = _normalize_for_hash(item)
+            if isinstance(norm, dict) and norm.get("type") == "text" and norm.get("text") == "":
+                continue
+            items.append(norm)
+        return items
+    if isinstance(value, dict):
+        return {
+            str(k): _normalize_for_hash(v)
+            for k, v in value.items()
+            if k != "cache_control"
+        }
+    return value
+
+
+def _hash_item(obj: Any) -> str:
+    raw = json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def extract_conversation_hashes(body: Any, url: str = "") -> list[str]:
+    """Extract ordered normalized message hashes across OpenAI, Anthropic, Responses, and Gemini."""
+    if not isinstance(body, dict):
+        return []
+
+    messages = body.get("messages")
+    if isinstance(messages, list):
+        hashes: list[str] = []
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            role = str(msg.get("role") or "").lower()
+            if role in ("system", "developer"):
+                continue
+            normalized: dict[str, Any] = {
+                "role": role,
+                "content": _normalize_for_hash(msg.get("content")),
+            }
+            for extra_key in ("tool_calls", "tool_call_id", "name"):
+                if msg.get(extra_key) is not None:
+                    normalized[extra_key] = _normalize_for_hash(msg[extra_key])
+            hashes.append(_hash_item(normalized))
+        return hashes
+
+    url_lower = url.lower()
+    if "input" in body and "/embeddings" not in url_lower:
+        inp = body.get("input")
+        is_responses_url = "/responses" in url_lower
+        has_responses_keys = any(
+            k in body for k in ("instructions", "previous_response_id", "max_output_tokens")
+        )
+        has_structured_items = isinstance(inp, list) and any(
+            isinstance(item, dict) and ("role" in item or "type" in item) for item in inp
+        )
+        if is_responses_url or has_responses_keys or has_structured_items:
+            if isinstance(inp, str):
+                text = _normalize_for_hash(inp)
+                return [_hash_item({"type": "input_text", "text": text})] if text else []
+            if isinstance(inp, list):
+                hashes = []
+                for item in inp:
+                    if isinstance(item, dict):
+                        role = str(item.get("role") or "").lower()
+                        if role in ("system", "developer"):
+                            continue
+                        hashes.append(_hash_item(_normalize_for_hash(item)))
+                    elif isinstance(item, str):
+                        text = _normalize_for_hash(item)
+                        if text:
+                            hashes.append(_hash_item(text))
+                return hashes
+
+    inner = (
+        body["request"]
+        if isinstance(body.get("request"), dict) and "contents" in body["request"]
+        else body
+    )
+    contents = inner.get("contents")
+    if isinstance(contents, list):
+        hashes = []
+        for item in contents:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "user").lower()
+            hashes.append(
+                _hash_item({"role": role, "parts": _normalize_for_hash(item.get("parts"))})
+            )
+        return hashes
+
+    return []
+
+
+class ResponseChainTracker:
+    """Bounded LRU tracker linking OpenAI Responses API previous_response_id chains."""
+
+    def __init__(self, max_entries: int = 2048) -> None:
+        self._max_entries = max_entries
+        self._lock = threading.Lock()
+        self._by_response_id: OrderedDict[str, ResolvedSession] = OrderedDict()
+
+    def record_response(self, response_body: Any, resolved: ResolvedSession) -> None:
+        """Record a response ID -> ResolvedSession mapping for subsequent turn chaining."""
+        if not isinstance(response_body, dict):
+            return
+        resp_id = response_body.get("id")
+        if not isinstance(resp_id, str) or not resp_id.strip():
+            return
+        is_responses_payload = (
+            response_body.get("object") == "response"
+            or resp_id.startswith("resp_")
+            or isinstance(response_body.get("output"), list)
+        )
+        if not is_responses_payload:
+            return
+        key = resp_id.strip()
+        with self._lock:
+            self._by_response_id[key] = resolved
+            self._by_response_id.move_to_end(key)
+            while len(self._by_response_id) > self._max_entries:
+                self._by_response_id.popitem(last=False)
+
+    def lookup(self, body: Any) -> ResolvedSession | None:
+        """Look up a prior session from a request's previous_response_id."""
+        if not isinstance(body, dict):
+            return None
+        prev_id = body.get("previous_response_id")
+        if not isinstance(prev_id, str) or not prev_id.strip():
+            return None
+        key = prev_id.strip()
+        with self._lock:
+            resolved = self._by_response_id.get(key)
+            if resolved is None:
+                return None
+            self._by_response_id.move_to_end(key)
+            return ResolvedSession(
+                canonical_key=resolved.canonical_key,
+                external_session_id=resolved.external_session_id,
+                agent=resolved.agent,
+                rule=resolved.rule,
+                match_source="body:previous_response_id",
+                is_explicit=resolved.is_explicit,
+                allow_rollover=resolved.allow_rollover,
+            )
+
+
+@dataclass
+class _PrefixEntry:
+    bucket_key: tuple[str, str]
+    last_hashes: list[str]
+    last_activity_at: datetime
+    resolved: ResolvedSession
+    in_flight: int = 0
+
+
+class ConversationPrefixTracker:
+    """Match multi-turn chat conversations by normalized message prefix within (host, UA)."""
+
+    def __init__(
+        self,
+        idle_seconds: int = 180,
+        *,
+        max_entries: int = 2048,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._idle_seconds = max(1, idle_seconds)
+        self._max_entries = max_entries
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[str, _PrefixEntry] = OrderedDict()
+
+    def resolve_or_create(
+        self,
+        host: str,
+        ua_family: str,
+        agent: str,
+        body: Any,
+        *,
+        url: str = "",
+    ) -> ResolvedSession | None:
+        """Return matching conversation session or create a new one; None if no messages found."""
+        hashes = extract_conversation_hashes(body, url=url)
+        if not hashes:
+            return None
+
+        now = self._clock()
+        bucket_key = (host, ua_family)
+
+        with self._lock:
+            expired_keys = [
+                key
+                for key, entry in self._entries.items()
+                if entry.in_flight == 0
+                and _elapsed_seconds(now, entry.last_activity_at) >= self._idle_seconds
+            ]
+            for key in expired_keys:
+                self._entries.pop(key, None)
+
+            best_entry: _PrefixEntry | None = None
+            best_score: tuple[int, datetime] | None = None
+            for entry in self._entries.values():
+                if entry.bucket_key != bucket_key:
+                    continue
+                prev_len = len(entry.last_hashes)
+                if prev_len <= len(hashes) and hashes[:prev_len] == entry.last_hashes:
+                    score = (prev_len, entry.last_activity_at)
+                    if best_score is None or score > best_score:
+                        best_score = score
+                        best_entry = entry
+
+            if best_entry is not None:
+                best_entry.last_hashes = hashes
+                if _elapsed_seconds(now, best_entry.last_activity_at) > 0:
+                    best_entry.last_activity_at = now
+                self._entries.move_to_end(best_entry.resolved.canonical_key)
+                return best_entry.resolved
+
+            canonical_key = f"fallback:prefix:{host}:{ua_family}:{uuid4().hex[:12]}"
+            resolved = ResolvedSession(
+                canonical_key=canonical_key,
+                external_session_id=None,
+                agent=agent,
+                rule="fallback:conversation_prefix",
+                match_source=f"fallback:conversation_prefix:{host}",
+                is_explicit=False,
+                allow_rollover=True,
+            )
+            self._entries[canonical_key] = _PrefixEntry(
+                bucket_key=bucket_key,
+                last_hashes=hashes,
+                last_activity_at=now,
+                resolved=resolved,
+            )
+            while len(self._entries) > self._max_entries:
+                evict_key = next(
+                    (k for k, e in self._entries.items() if e.in_flight == 0),
+                    None,
+                )
+                if evict_key is not None:
+                    self._entries.pop(evict_key, None)
+                else:
+                    self._entries.popitem(last=False)
+            return resolved
+
+    def begin_request(self, canonical_key: str, *, at: datetime | None = None) -> None:
+        """Mark an active request in flight and refresh activity for its prefix entry."""
+        ts = at or self._clock()
+        with self._lock:
+            entry = self._entries.get(canonical_key)
+            if entry is None:
+                return
+            entry.in_flight += 1
+            if _elapsed_seconds(ts, entry.last_activity_at) > 0:
+                entry.last_activity_at = ts
+            self._entries.move_to_end(canonical_key)
+
+    def end_request(
+        self,
+        canonical_key: str,
+        *,
+        at: datetime | None = None,
+        refresh_activity: bool = True,
+    ) -> None:
+        """Finish an in-flight request and optionally refresh prefix entry activity."""
+        ts = at or self._clock()
+        with self._lock:
+            entry = self._entries.get(canonical_key)
+            if entry is None:
+                return
+            entry.in_flight = max(0, entry.in_flight - 1)
+            if refresh_activity and _elapsed_seconds(ts, entry.last_activity_at) > 0:
+                entry.last_activity_at = ts
+            self._entries.move_to_end(canonical_key)
 
 
 @dataclass(frozen=True)
@@ -219,13 +513,49 @@ class SessionResolver:
         self,
         config: SessionConfig | None = None,
         masking_config: MaskingConfig | None = None,
+        *,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.config = config or SessionConfig()
         self.masking_config = masking_config
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
         rules: list[SessionRuleConfig] = list(self.config.rules)
         if self.config.enable_builtin_rules:
             rules.extend(BUILTIN_SESSION_RULES)
         self._compiled_rules = [_CompiledRule(rule) for rule in rules]
+        self._response_chains = ResponseChainTracker()
+        self._prefix_tracker = ConversationPrefixTracker(
+            idle_seconds=self.config.fallback_idle_seconds,
+            clock=self._clock,
+        )
+
+    def begin_request(
+        self, resolved: ResolvedSession | None, *, at: datetime | None = None
+    ) -> None:
+        """Mark a resolved session request as in-flight so prefix entries stay alive."""
+        if resolved is not None:
+            self._prefix_tracker.begin_request(resolved.canonical_key, at=at)
+
+    def record_response(
+        self,
+        response_body: Any,
+        resolved: ResolvedSession | None,
+        *,
+        at: datetime | None = None,
+    ) -> None:
+        """Record response metadata and refresh prefix tracker lifetime on completion."""
+        if resolved is not None:
+            self._response_chains.record_response(response_body, resolved)
+            self._prefix_tracker.end_request(resolved.canonical_key, at=at)
+
+    def abort_request(
+        self, resolved: ResolvedSession | None, *, at: datetime | None = None
+    ) -> None:
+        """Release in-flight tracking when a request fails before response completion."""
+        if resolved is not None:
+            self._prefix_tracker.end_request(
+                resolved.canonical_key, at=at, refresh_activity=False
+            )
 
     def resolve(
         self,
@@ -284,7 +614,12 @@ class SessionResolver:
                     allow_rollover=False,
                 )
 
-        # 3. Fallback handling
+        # 3. OpenAI Responses API previous_response_id chaining
+        chained = self._response_chains.lookup(body)
+        if chained is not None:
+            return chained
+
+        # 4. Fallback handling
         fallback = self.config.fallback
         if fallback == "ignore":
             return None
@@ -301,11 +636,19 @@ class SessionResolver:
 
         host = _extract_host(url)
         ua_family = _extract_ua_family(norm_headers)
-        agent_raw = ua_family or host
+        agent_slug = sanitize_slug(ua_family or host)
+
+        if fallback == "conversation_prefix":
+            prefix_session = self._prefix_tracker.resolve_or_create(
+                host, ua_family, agent_slug, body, url=url
+            )
+            if prefix_session is not None:
+                return prefix_session
+
         return ResolvedSession(
             canonical_key=f"fallback:idle:{host}:{ua_family}",
             external_session_id=None,
-            agent=sanitize_slug(agent_raw),
+            agent=agent_slug,
             rule="fallback:idle_window",
             match_source=f"fallback:idle_window:{host}",
             is_explicit=False,

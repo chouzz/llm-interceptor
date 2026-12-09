@@ -86,10 +86,11 @@ mode = "auto"
 idle_timeout_seconds = 300
 
 # Fallback strategy when no rule/header matches:
+# - "conversation_prefix": match multi-turn message lineage within (host, user-agent), falling back to idle_window for non-chat traffic
 # - "idle_window": group by (host, user-agent) and split after fallback_idle_seconds
 # - "unassigned": group all unmatched requests into one unassigned bucket
 # - "ignore": do not materialize unmatched requests into session directories
-fallback = "idle_window"
+fallback = "conversation_prefix"
 fallback_idle_seconds = 180
 
 # Enable built-in agent rules (currently Claude Code)

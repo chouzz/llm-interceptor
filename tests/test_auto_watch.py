@@ -562,6 +562,200 @@ class TestAutoSessionManager:
         finally:
             mgr.shutdown()
 
+    def test_interleaved_snapengine_prefix_end_to_end(self, tmp_path: Path) -> None:
+        clock = FakeClock()
+        cfg = SessionConfig(fallback="conversation_prefix", fallback_idle_seconds=180)
+        mgr = AutoSessionManager(
+            output_dir=tmp_path,
+            session_config=cfg,
+            clock=clock,
+            reaper_interval=60.0,
+        )
+        mgr.initialize()
+        try:
+            config = LLIConfig(session=cfg, filter=FilterConfig(include_patterns=[r".*"]))
+            addon = WatchAddon(config, mgr, URLFilter(config.filter))
+            url = "https://snapengine.example.com/api/v2/chat/completions"
+            headers_base = {"User-Agent": "gw/JS 6.34.0"}
+
+            fa1 = _make_flow(
+                url,
+                {**headers_base, "X-snap-traceid": "trace-a1"},
+                {"messages": [{"role": "user", "content": "topic alpha"}]},
+            )
+            fb1 = _make_flow(
+                url,
+                {**headers_base, "X-snap-traceid": "trace-b1"},
+                {"messages": [{"role": "user", "content": "topic beta"}]},
+            )
+            fa2 = _make_flow(
+                url,
+                {**headers_base, "X-snap-traceid": "trace-a2"},
+                {
+                    "messages": [
+                        {"role": "user", "content": "topic alpha"},
+                        {"role": "assistant", "content": "ans alpha"},
+                        {"role": "user", "content": "follow up alpha"},
+                    ]
+                },
+            )
+            for flow in (fa1, fb1, fa2):
+                addon.request(flow)
+                addon.response(flow)
+            mgr.flush()
+
+            sessions = mgr.store.list_sessions()
+            assert len(sessions) == 2
+            counts = sorted(
+                len(mgr.store.get_session_exchanges(str(s["id"]))) for s in sessions
+            )
+            assert counts == [1, 2]
+        finally:
+            mgr.shutdown()
+
+    def test_responses_previous_response_id_end_to_end(self, tmp_path: Path) -> None:
+        clock = FakeClock()
+        cfg = SessionConfig(fallback="conversation_prefix", fallback_idle_seconds=180)
+        mgr = AutoSessionManager(
+            output_dir=tmp_path,
+            session_config=cfg,
+            clock=clock,
+            reaper_interval=60.0,
+        )
+        mgr.initialize()
+        try:
+            config = LLIConfig(session=cfg, filter=FilterConfig(include_patterns=[r".*"]))
+            addon = WatchAddon(config, mgr, URLFilter(config.filter))
+            url = "https://api.openai.com/v1/responses"
+            headers = {"User-Agent": "codex/1.0"}
+
+            f1 = _make_flow(
+                url,
+                headers,
+                {"input": [{"role": "user", "content": "start task"}]},
+                resp_content=b'{"id":"resp_turn1_xyz","object":"response","output":[]}',
+            )
+            addon.request(f1)
+            addon.response(f1)
+
+            f2 = _make_flow(
+                url,
+                headers,
+                {"previous_response_id": "resp_turn1_xyz", "input": "continue"},
+                resp_content=b'{"id":"resp_turn2_xyz","object":"response","output":[]}',
+            )
+            addon.request(f2)
+            addon.response(f2)
+            mgr.flush()
+
+            sessions = mgr.store.list_sessions()
+            assert len(sessions) == 1
+            sid = str(sessions[0]["id"])
+            assert sessions[0]["rule"] == "fallback:conversation_prefix"
+            exchanges = mgr.store.get_session_exchanges(sid)
+            assert len(exchanges) == 2
+            for seq_id in ("001", "002"):
+                pair = mgr.store.get_exchange_payload(sid, seq_id)
+                assert pair is not None and pair[1] is not None and pair[2] is not None
+        finally:
+            mgr.shutdown()
+
+    def test_long_running_reply_and_flow_error_with_conversation_prefix(
+        self, tmp_path: Path
+    ) -> None:
+        clock = FakeClock()
+        cfg = SessionConfig(
+            fallback="conversation_prefix",
+            fallback_idle_seconds=180,
+            idle_timeout_seconds=180,
+        )
+        mgr = AutoSessionManager(
+            output_dir=tmp_path,
+            session_config=cfg,
+            clock=clock,
+            reaper_interval=60.0,
+        )
+        mgr.initialize()
+        try:
+            config = LLIConfig(session=cfg, filter=FilterConfig(include_patterns=[r".*"]))
+            addon = WatchAddon(config, mgr, URLFilter(config.filter))
+            url = "https://snapengine.example.com/api/v2/chat/completions"
+            headers = {"User-Agent": "gw/JS 6.34.0"}
+
+            # Turn 1 starts at t=0 and replies slowly after 240s (>180s window)
+            f1 = _make_flow(
+                url,
+                headers,
+                {"messages": [{"role": "user", "content": "step 1"}]},
+            )
+            addon.request(f1)
+            clock.advance(240)
+            addon.response(f1)
+
+            # Turn 2 arrives 10s after Turn 1 finishes (t=250s) -> same session
+            clock.advance(10)
+            f2 = _make_flow(
+                url,
+                headers,
+                {
+                    "messages": [
+                        {"role": "user", "content": "step 1"},
+                        {"role": "assistant", "content": "done"},
+                        {"role": "user", "content": "step 2"},
+                    ]
+                },
+            )
+            addon.request(f2)
+            addon.response(f2)
+
+            # Turn 3 errors after 10s (t=260s) -> releases in_flight in prefix tracker too
+            clock.advance(10)
+            f3 = _make_flow(
+                url,
+                headers,
+                {
+                    "messages": [
+                        {"role": "user", "content": "step 1"},
+                        {"role": "assistant", "content": "done"},
+                        {"role": "user", "content": "step 2"},
+                        {"role": "assistant", "content": "ok"},
+                        {"role": "user", "content": "step 3"},
+                    ]
+                },
+            )
+            addon.request(f3)
+            addon.error(f3)
+
+            # After another 240s (t=500s > 180s), prefix tracker allows idle rollover
+            clock.advance(240)
+            f4 = _make_flow(
+                url,
+                headers,
+                {
+                    "messages": [
+                        {"role": "user", "content": "step 1"},
+                        {"role": "assistant", "content": "done"},
+                        {"role": "user", "content": "step 2"},
+                        {"role": "assistant", "content": "ok"},
+                        {"role": "user", "content": "step 3"},
+                        {"role": "assistant", "content": "recovered"},
+                        {"role": "user", "content": "step 4"},
+                    ]
+                },
+            )
+            addon.request(f4)
+            addon.response(f4)
+            mgr.flush()
+
+            sessions = mgr.store.list_sessions()
+            assert len(sessions) == 2
+            counts = sorted(
+                len(mgr.store.get_session_exchanges(str(s["id"]))) for s in sessions
+            )
+            assert counts == [1, 3]
+        finally:
+            mgr.shutdown()
+
     def test_concurrent_resume_acquires_exclusive_ownership_without_mixing_pairs(
         self, tmp_path: Path
     ) -> None:
@@ -754,7 +948,6 @@ class TestAutoSessionManager:
         finally:
             monkeypatch.undo()
             mgr.shutdown()
-
 
 class TestWatchCLISessionOptions:
     """Test CLI watch flags and config output for session mode."""
