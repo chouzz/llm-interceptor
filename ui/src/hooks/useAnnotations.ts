@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import type { AnnotationData } from '../types';
 import { debounce } from '../utils/ui';
 
@@ -6,20 +6,47 @@ export function useAnnotations(options: { apiBase: string }) {
   const { apiBase } = options;
 
   const [annotations, setAnnotations] = useState<Record<string, AnnotationData>>({});
+  const loadedSessionsRef = useRef<Set<string>>(new Set());
+  const latestSessionNotesRef = useRef<Record<string, string>>({});
+  const inFlightFetchesRef = useRef<Map<string, Promise<AnnotationData | null>>>(new Map());
 
-  const fetchAnnotations = async (sessionId: string) => {
-    try {
-      const res = await fetch(`${apiBase}/api/sessions/${sessionId}/annotations`);
-      if (res.ok) {
-        const data = (await res.json()) as AnnotationData;
-        setAnnotations((prev) => ({ ...prev, [sessionId]: data }));
-        return data;
-      }
-    } catch (error) {
-      console.error('Failed to fetch annotations', error);
-    }
-    return { session_note: '', requests: {} } satisfies AnnotationData;
-  };
+  const fetchAnnotationsRaw = useCallback(
+    async (sessionId: string): Promise<AnnotationData | null> => {
+      const existingFetch = inFlightFetchesRef.current.get(sessionId);
+      if (existingFetch) return existingFetch;
+
+      const promise = (async () => {
+        try {
+          const res = await fetch(`${apiBase}/api/sessions/${sessionId}/annotations`);
+          if (res.ok) {
+            const data = (await res.json()) as AnnotationData;
+            loadedSessionsRef.current.add(sessionId);
+            const draftNote = latestSessionNotesRef.current[sessionId];
+            const merged = draftNote !== undefined ? { ...data, session_note: draftNote } : data;
+            setAnnotations((prev) => ({ ...prev, [sessionId]: merged }));
+            return merged;
+          }
+        } catch (error) {
+          console.error('Failed to fetch annotations', error);
+        } finally {
+          inFlightFetchesRef.current.delete(sessionId);
+        }
+        return null;
+      })();
+
+      inFlightFetchesRef.current.set(sessionId, promise);
+      return promise;
+    },
+    [apiBase]
+  );
+
+  const fetchAnnotations = useCallback(
+    async (sessionId: string) => {
+      const data = await fetchAnnotationsRaw(sessionId);
+      return data ?? ({ session_note: '', requests: {} } satisfies AnnotationData);
+    },
+    [fetchAnnotationsRaw]
+  );
 
   // Batch fetch annotations for multiple sessions
   const fetchAllAnnotations = useCallback(
@@ -77,21 +104,27 @@ export function useAnnotations(options: { apiBase: string }) {
   );
 
   const ensureLoaded = async (sessionId: string) => {
-    if (annotations[sessionId]) return annotations[sessionId];
+    if (loadedSessionsRef.current.has(sessionId) && annotations[sessionId]) {
+      return annotations[sessionId];
+    }
     return await fetchAnnotations(sessionId);
   };
 
   const updateSessionNote = (sessionId: string, note: string) => {
-    const existing = annotations[sessionId];
-    const current = existing || { session_note: '', requests: {} };
+    latestSessionNotesRef.current[sessionId] = note;
+    const current = annotations[sessionId] || { session_note: '', requests: {} };
     const updated = { ...current, session_note: note };
     setAnnotations((prev) => ({ ...prev, [sessionId]: updated }));
-    if (existing) {
+
+    if (loadedSessionsRef.current.has(sessionId)) {
       debouncedSaveAnnotations(sessionId, updated);
       return;
     }
-    void fetchAnnotations(sessionId).then((loaded) => {
-      const merged = { ...loaded, session_note: note };
+
+    void fetchAnnotationsRaw(sessionId).then((loaded) => {
+      if (!loaded) return;
+      const latestNote = latestSessionNotesRef.current[sessionId] ?? note;
+      const merged = { ...loaded, session_note: latestNote };
       setAnnotations((prev) => ({ ...prev, [sessionId]: merged }));
       debouncedSaveAnnotations(sessionId, merged);
     });
