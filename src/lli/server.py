@@ -132,6 +132,7 @@ class SessionSummary(BaseModel):
     external_session_id: str | None = None
     status: str | None = None
     capture_mode: str | None = None
+    session_note: str = ""
 
 
 class ExchangeSummary(BaseModel):
@@ -238,6 +239,7 @@ def _row_to_session_summary(row: dict[str, Any]) -> SessionSummary:
         ),
         status=row.get("status") if isinstance(row.get("status"), str) else None,
         capture_mode=row.get("capture_mode") if isinstance(row.get("capture_mode"), str) else None,
+        session_note=row.get("note") if isinstance(row.get("note"), str) else "",
     )
 
 

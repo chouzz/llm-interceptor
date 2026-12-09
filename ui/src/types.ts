@@ -13,6 +13,7 @@ export interface SessionSummary {
   external_session_id?: string | null;
   status?: 'active' | 'closed' | string | null;
   capture_mode?: 'auto' | 'manual' | string | null;
+  session_note?: string;
 }
 
 export interface AnnotationData {
