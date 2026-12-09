@@ -259,7 +259,11 @@ const normalizeUsageMetrics = (rawUsage: unknown) => {
 
   const inputFinal = input ?? total ?? 0;
   const outputFinal = output ?? 0;
-  const totalFinal = total ?? (inputFinal + outputFinal);
+  // Anthropic omits total_tokens and excludes cache tokens from input_tokens.
+  const anthropicCacheRead = safeNumber(rawUsage.cache_read_input_tokens) ?? 0;
+  const anthropicCacheWrite = safeNumber(rawUsage.cache_creation_input_tokens) ?? 0;
+  const totalFinal =
+    total ?? (inputFinal + outputFinal + anthropicCacheRead + anthropicCacheWrite);
 
   return {
     input_tokens: inputFinal,

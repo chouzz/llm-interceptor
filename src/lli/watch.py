@@ -152,7 +152,7 @@ class WatchManager:
         with self._store_lock:
             if self._store is None:
                 self._store = TraceStore(self.db_path)
-        self._logger.info("Initialized watch mode, database at %s", self.db_path)
+        self._logger.info("Initialized trace store at %s", self.db_path)
 
     def shutdown(self) -> None:
         """Clean up resources."""
@@ -160,7 +160,7 @@ class WatchManager:
             if self._store is not None:
                 self._store.close()
                 self._store = None
-        self._logger.info("Watch mode shutdown complete")
+        self._logger.info("Trace store shutdown complete")
 
     def record_request(
         self,

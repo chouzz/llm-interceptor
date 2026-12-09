@@ -572,7 +572,13 @@ def normalize_usage_metrics(raw_usage: object) -> UsageMetrics | None:
 
     input_final = input_tokens if input_tokens is not None else total_tokens or 0
     output_final = output_tokens if output_tokens is not None else 0
-    total_final = total_tokens if total_tokens is not None else input_final + output_final
+    if total_tokens is not None:
+        total_final = total_tokens
+    else:
+        # Anthropic omits total_tokens and excludes cache tokens from input_tokens.
+        cache_read = _safe_number(raw_usage.get("cache_read_input_tokens")) or 0
+        cache_write = _safe_number(raw_usage.get("cache_creation_input_tokens")) or 0
+        total_final = input_final + output_final + cache_read + cache_write
     return UsageMetrics(
         input_tokens=input_final,
         output_tokens=output_final,

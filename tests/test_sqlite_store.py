@@ -200,13 +200,14 @@ class TestTraceStoreSchemaAndBasics:
             assert session["request_count"] == 3
             assert session["failed_count"] == 0
             assert session["total_latency_ms"] == 700.0
-            assert session["total_tokens"] == 150 + 55 + 45
+            assert session["total_tokens"] == 180 + 55 + 45
             assert session["duration_ms"] == 7000
 
             exchanges = store.get_session_exchanges(sid)
             assert [e["sequence_id"] for e in exchanges] == ["001", "002", "003"]
 
             assert exchanges[0]["provider"] == "anthropic"
+            assert exchanges[0]["total_tokens"] == 180
             assert exchanges[0]["client_session_id"] == "126a9410-d031-4d97-bb40-d3cccef40ceb"
             assert exchanges[0]["cache_read_tokens"] == 20
             assert exchanges[0]["cache_write_tokens"] == 10
@@ -1122,3 +1123,93 @@ class TestGreptileReviewRegressions:
         )
         assert r3.exit_code == 0, r3.output
         assert not (cli_out / "run_meta.json").exists()
+
+
+def test_normalize_usage_metrics_includes_anthropic_cache_tokens() -> None:
+    from lli.metadata import normalize_usage_metrics
+
+    # Anthropic omits total_tokens and excludes cache tokens from input_tokens
+    ant = normalize_usage_metrics(
+        {
+            "input_tokens": 100,
+            "output_tokens": 40,
+            "cache_read_input_tokens": 64,
+            "cache_creation_input_tokens": 16,
+        }
+    )
+    assert ant is not None
+    assert ant.input_tokens == 100
+    assert ant.output_tokens == 40
+    assert ant.total_tokens == 220
+
+    # OpenAI / Gemini already include cached tokens in total_tokens / totalTokenCount
+    oai = normalize_usage_metrics(
+        {
+            "prompt_tokens": 100,
+            "completion_tokens": 40,
+            "total_tokens": 140,
+            "prompt_tokens_details": {"cached_tokens": 64},
+        }
+    )
+    assert oai is not None
+    assert oai.total_tokens == 140
+
+
+def test_watch_manager_neutral_trace_store_logs(tmp_path: Path, capsys) -> None:
+    from lli.watch import WatchManager
+
+    mgr = WatchManager(db_path=tmp_path / "lli.db")
+    mgr.initialize()
+    mgr.shutdown()
+
+    err = capsys.readouterr().err
+    assert "Initialized trace store at" in err
+    assert "Trace store shutdown complete" in err
+    assert "watch mode" not in err.lower()
+
+
+def test_v2_migration_backfills_anthropic_cache_tokens(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "legacy_v1.db"
+    store = TraceStore(db_path)
+    store.close()
+
+    # Simulate a v1 database with an Anthropic exchange whose total_tokens omitted cache tokens
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO sessions (
+                id, started_at, status, request_count, total_tokens, created_at, updated_at
+            )
+            VALUES ('sess-v1', '2026-12-08T12:00:00Z', 'completed', 1, 140, 1.0, 1.0)
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO exchanges (
+                id, session_id, sequence_num, sequence_id, timestamp, provider,
+                input_tokens, output_tokens, total_tokens,
+                cache_read_tokens, cache_write_tokens, created_at
+            )
+            VALUES ('ex-1', 'sess-v1', 1, '001', '2026-12-08T12:00:00Z', 'anthropic',
+                    100, 40, 140, 64, 16, 1.0)
+            """
+        )
+        conn.execute("PRAGMA user_version = 1")
+        conn.commit()
+    finally:
+        conn.close()
+
+    migrated = TraceStore(db_path)
+    try:
+        sess = migrated.get_session("sess-v1")
+        assert sess is not None
+        assert sess["total_tokens"] == 220
+
+        exchanges = migrated.get_session_exchanges("sess-v1")
+        assert len(exchanges) == 1
+        assert exchanges[0]["total_tokens"] == 220
+    finally:
+        migrated.close()
