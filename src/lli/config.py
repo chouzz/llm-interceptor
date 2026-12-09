@@ -159,10 +159,11 @@ def load_config(config_path: str | Path | None = None) -> LLIConfig:
 
     Priority:
     1. Explicit config path
-    2. ./lli.toml or ./lli.yaml
-    3. ~/.config/lli/config.toml or config.yaml
-    4. Environment variables
-    5. Defaults
+    2. ./lli.toml, ./lli.yaml, or ./lli.yml
+    3. ~/.lli/config.toml, ~/.lli/config.yaml, or ~/.lli/config.yml
+    4. $XDG_CONFIG_HOME/lli/config.{toml,yaml,yml} (~/.config/lli/)
+    5. Environment variables
+    6. Defaults
 
     Args:
         config_path: Optional explicit path to config file
@@ -176,11 +177,20 @@ def load_config(config_path: str | Path | None = None) -> LLIConfig:
     search_paths: list[Path] = []
 
     if config_path:
-        search_paths.append(Path(config_path))
+        search_paths.append(Path(config_path).expanduser())
     else:
         # Current directory
         search_paths.extend([Path("lli.toml"), Path("lli.yaml"), Path("lli.yml")])
-        # User config directory
+        # Unified user LLI directory (~/.lli/)
+        lli_dir = get_default_lli_dir()
+        search_paths.extend(
+            [
+                lli_dir / "config.toml",
+                lli_dir / "config.yaml",
+                lli_dir / "config.yml",
+            ]
+        )
+        # Legacy XDG user config directory
         config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
         search_paths.extend(
             [
@@ -295,39 +305,16 @@ def get_cert_info() -> dict[str, Any]:
     }
 
 
+def get_default_lli_dir() -> Path:
+    """Return the unified per-user LLI directory (`~/.lli`)."""
+    return Path.home() / ".lli"
+
+
 def get_default_trace_dir() -> Path:
     """
-    Get the default directory for trace logs.
+    Get the default directory for trace storage (`~/.lli`).
 
-    Priority:
-    1. ./traces (if it exists)
-    2. OS-specific standard directories:
-       - Windows: %LOCALAPPDATA%\\llm-interceptor\traces
-       - macOS: ~/Library/Logs/llm-interceptor
-       - Linux: ~/.cache/llm-interceptor
+    Returns ~/.lli on all platforms so default database files live at ~/.lli/lli.db
+    regardless of the current working directory.
     """
-    # 1. Check if we are in the project root or current dir has traces/
-    local_traces = Path.cwd() / "traces"
-    if local_traces.is_dir():
-        return local_traces
-
-    # 2. OS-specific standard directories
-    if sys.platform == "win32":
-        # Windows: C:\Users\<User>\AppData\Local\llm-interceptor\traces
-        app_data = os.environ.get("LOCALAPPDATA")
-        if app_data:
-            base = Path(app_data)
-        else:
-            base = Path.home() / "AppData" / "Local"
-        return base / "llm-interceptor" / "traces"
-    elif sys.platform == "darwin":
-        # macOS: ~/Library/Logs/llm-interceptor
-        return Path.home() / "Library" / "Logs" / "llm-interceptor"
-    else:
-        # Linux: ~/.cache/llm-interceptor
-        cache_home = os.environ.get("XDG_CACHE_HOME")
-        if cache_home:
-            base = Path(cache_home)
-        else:
-            base = Path.home() / ".cache"
-        return base / "llm-interceptor"
+    return get_default_lli_dir()

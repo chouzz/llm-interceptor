@@ -1,5 +1,5 @@
 # LLM Interceptor Configuration
-# Copy this file to lli.toml and customize as needed
+# Copy this file to ./lli.toml or ~/.lli/config.toml and customize as needed
 
 [proxy]
 # Proxy server binding address
@@ -58,8 +58,8 @@ sensitive_body_fields = []
 mask_pattern = "***MASKED***"
 
 [storage]
-# SQLite database path (default: <traces_dir>/lli.db). Also set via LLI_DB_PATH.
-# db_path = "./traces/lli.db"
+# SQLite database path (default: ~/.lli/lli.db). Also set via LLI_DB_PATH.
+# db_path = "./custom/lli.db"
 
 # Persist raw SSE chunks into the raw_chunks table (default: false to save disk space).
 # Also set via LLI_SAVE_RAW_CHUNKS=true or CLI flag --save-raw-chunks.

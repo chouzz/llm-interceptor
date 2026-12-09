@@ -65,7 +65,7 @@ Manual watch mode uses a three-state machine:
 
 ## 4. SQLite Storage (`lli.db`)
 
-All capture modes (`lli watch` auto/manual and `lli run`) write directly to a single SQLite database (`<output-dir>/lli.db`, default `./traces/lli.db` if `./traces` exists or the OS trace directory).
+All capture modes (`lli watch` auto/manual and `lli run`) write directly to a single SQLite database (`~/.lli/lli.db` by default, or `<output-dir>/lli.db` when `--output-dir` / `-o` is passed).
 
 ### Concurrency & Durability
 
@@ -96,7 +96,7 @@ When `storage.capture_idle = true` (or `LLI_CAPTURE_IDLE=true`):
 
 ### Importing Legacy Session Directories (`lli import`)
 
-Migrate legacy `session_*` JSON folders (from older versions of LLI or from `lli export` / `lli resplit`) into SQLite:
+Migrate legacy `session_*` JSON folders (from older versions of LLI or from `lli export` / `lli resplit`) into SQLite (`~/.lli/lli.db` by default):
 
 ```bash
 lli import ./traces

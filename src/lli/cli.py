@@ -512,7 +512,7 @@ def stats(ctx: click.Context, target: str | None) -> None:
     if target is None:
         target_path = resolve_db_path(get_default_trace_dir(), config.storage.db_path)
     else:
-        target_path = Path(target)
+        target_path = Path(target).expanduser()
         if target_path.is_dir():
             target_path = resolve_db_path(target_path)
 
@@ -593,7 +593,7 @@ def stats(ctx: click.Context, target: str | None) -> None:
     "output_dir",
     type=click.Path(),
     default=None,
-    help="Traces directory containing lli.db (default: ./traces or OS logs dir)",
+    help="Traces directory containing lli.db (default: ~/.lli)",
 )
 @click.option(
     "--overwrite",
@@ -624,12 +624,13 @@ def import_traces(
     setup_logger("INFO")
     config = load_config(ctx.obj.get("config_path"))
 
+    expanded_output_dir = Path(output_dir).expanduser() if output_dir is not None else None
     source_path = (
-        Path(source)
+        Path(source).expanduser()
         if source is not None
-        else (Path(output_dir) if output_dir is not None else get_default_trace_dir())
+        else (expanded_output_dir if expanded_output_dir is not None else get_default_trace_dir())
     )
-    target_db = resolve_db_path(output_dir, db_path or config.storage.db_path)
+    target_db = resolve_db_path(expanded_output_dir, db_path or config.storage.db_path)
 
     console.print(f"[cyan]Importing:[/] {source_path} → {target_db}")
 
@@ -677,7 +678,7 @@ def import_traces(
     "--traces-dir",
     type=click.Path(),
     default=None,
-    help="Traces directory containing lli.db",
+    help="Traces directory containing lli.db (default: ~/.lli)",
 )
 @click.option(
     "--overwrite",
@@ -711,7 +712,11 @@ def export(
 
     store = TraceStore(target_db)
     try:
-        res = store.export_session_to_dir(session_id, output_dir, overwrite=overwrite)
+        res = store.export_session_to_dir(
+            session_id,
+            Path(output_dir).expanduser(),
+            overwrite=overwrite,
+        )
     except KeyError:
         console.print(f"[red]Error:[/] Session not found: {session_id}")
         sys.exit(1)
@@ -748,7 +753,7 @@ def export(
     "-o",
     "output_dir",
     type=click.Path(),
-    help="Root output directory (default: ./traces or OS-specific logs dir)",
+    help="Root output directory (default: ~/.lli)",
 )
 @click.option(
     "--include",
@@ -962,6 +967,8 @@ def watch(
     # Determine output directory
     if output_dir is None:
         output_dir = str(get_default_trace_dir())
+    else:
+        output_dir = str(Path(output_dir).expanduser())
 
     # Setup logging
     setup_logger(config.logging.level, config.logging.log_file)
@@ -1092,7 +1099,7 @@ def watch(
     "output_root",
     type=click.Path(),
     default=None,
-    help="Traces root for session output (default: same as lli watch)",
+    help="Traces root directory for lli.db (default: ~/.lli)",
 )
 @click.option(
     "--include",
@@ -1246,7 +1253,7 @@ def run(
     "output_dir",
     type=click.Path(),
     default=None,
-    help="Traces directory to serve (default: ./traces or OS-specific logs dir)",
+    help="Traces directory to serve (default: ~/.lli)",
 )
 @click.option(
     "--db",
@@ -1283,6 +1290,8 @@ def serve(
 
     if output_dir is None:
         output_dir = str(get_default_trace_dir())
+    else:
+        output_dir = str(Path(output_dir).expanduser())
 
     if _is_port_in_use(host, port):
         ui_url = f"http://{reachable_host_for_listen_host(host)}:{port}"
@@ -1346,6 +1355,14 @@ def _count_legacy_session_dirs(traces_dir: Path) -> int:
         return 0
 
 
+def _safe_resolve(path: Path) -> Path:
+    """Resolve a path for comparison, falling back cleanly on OS errors."""
+    try:
+        return path.resolve()
+    except OSError:
+        return path
+
+
 def _warn_legacy_sessions_if_empty(traces_dir: Path, store: TraceStore) -> None:
     """Warn when SQLite has no sessions while legacy JSON session folders exist."""
     try:
@@ -1354,18 +1371,30 @@ def _warn_legacy_sessions_if_empty(traces_dir: Path, store: TraceStore) -> None:
     except Exception:
         return
 
-    count = _count_legacy_session_dirs(traces_dir)
-    if count > 0:
-        folder_word = "folder" if count == 1 else "folders"
-        import_cmd = escape(_format_import_command(traces_dir, store.db_path))
-        traces_str = escape(str(traces_dir))
-        db_str = escape(str(store.db_path))
-        console.print(
-            f"[yellow]⚠ Found {count} legacy JSON session {folder_word} in {traces_str}, "
-            f"while SQLite database {db_str} has no sessions yet.[/]\n"
-            f"  Migrate existing sessions with: [bold]{import_cmd}[/]\n",
-            soft_wrap=True,
-        )
+    candidates: list[Path] = [traces_dir]
+    default_dir = get_default_trace_dir()
+    if _safe_resolve(traces_dir) == _safe_resolve(default_dir):
+        try:
+            cwd_traces = Path.cwd() / "traces"
+            if cwd_traces.is_dir() and _safe_resolve(cwd_traces) != _safe_resolve(traces_dir):
+                candidates.append(cwd_traces)
+        except OSError:
+            pass
+
+    for legacy_dir in candidates:
+        count = _count_legacy_session_dirs(legacy_dir)
+        if count > 0:
+            folder_word = "folder" if count == 1 else "folders"
+            import_cmd = escape(_format_import_command(legacy_dir, store.db_path))
+            traces_str = escape(str(legacy_dir))
+            db_str = escape(str(store.db_path))
+            console.print(
+                f"[yellow]⚠ Found {count} legacy JSON session {folder_word} in {traces_str}, "
+                f"while SQLite database {db_str} has no sessions yet.[/]\n"
+                f"  Migrate existing sessions with: [bold]{import_cmd}[/]\n",
+                soft_wrap=True,
+            )
+            return
 
 
 def _parse_session_header_option(spec: str) -> SessionRuleConfig:

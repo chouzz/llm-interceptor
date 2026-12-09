@@ -145,8 +145,8 @@ def resolve_db_path(
     if db_path is not None:
         raw = str(db_path).strip()
         if raw:
-            return Path(raw)
-    base = Path(output_dir) if output_dir is not None else get_default_trace_dir()
+            return Path(raw).expanduser()
+    base = Path(output_dir).expanduser() if output_dir is not None else get_default_trace_dir()
     return base / DEFAULT_DB_FILENAME
 
 

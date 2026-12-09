@@ -93,6 +93,8 @@ class TestWatchFallbackOption:
         strategy: str,
     ) -> None:
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg_config"))
         monkeypatch.delenv("LLI_DB_PATH", raising=False)
         monkeypatch.delenv("LLI_SESSION_MODE", raising=False)
 
@@ -203,6 +205,8 @@ class TestLegacyMigrationHints:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg_config"))
         monkeypatch.delenv("LLI_DB_PATH", raising=False)
         monkeypatch.setattr("lli.cli._is_port_in_use", lambda host, port: False)
         monkeypatch.setattr(lli.server, "run_server", lambda provider, host, port: None)
@@ -279,6 +283,8 @@ class TestLegacyMigrationHints:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg_config"))
         monkeypatch.delenv("LLI_DB_PATH", raising=False)
         monkeypatch.delenv("LLI_SESSION_MODE", raising=False)
         _mock_watch_runtime(monkeypatch)
