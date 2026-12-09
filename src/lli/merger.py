@@ -1351,6 +1351,8 @@ def merge_single_exchange(
 
     if headers and not response.get("headers"):
         response["headers"] = headers
+    if meta.get("timestamp") and not response.get("timestamp"):
+        response["timestamp"] = meta["timestamp"]
     return response
 
 

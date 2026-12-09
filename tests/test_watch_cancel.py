@@ -1,4 +1,4 @@
-import json
+from __future__ import annotations
 
 from lli.watch import WatchManager, WatchState
 
@@ -22,15 +22,16 @@ def test_cancel_recording_transitions_to_idle(tmp_path) -> None:
         assert mgr.current_session is None
         assert mgr.next_session_id == 2
 
-        # Cancel marker should be present in global log
-        log_text = mgr.global_log_path.read_text(encoding="utf-8")
-        assert '"_meta_type":"session_cancelled"' in log_text
+        # Cancelled session is hidden from normal UI queries
+        assert mgr.store.list_sessions() == []
+        assert mgr.store.get_session(session.session_id) is None
 
-        # Ensure the log is valid JSONL (at least for the cancel marker line)
-        cancel_lines = [
-            ln for ln in log_text.splitlines() if '"_meta_type":"session_cancelled"' in ln
-        ]
-        assert len(cancel_lines) == 1
-        json.loads(cancel_lines[0])
+        # But preserved in SQLite for audit with status='cancelled'
+        stored = mgr.store.get_session(session.session_id, include_cancelled=True)
+        assert stored is not None
+        assert stored["status"] == "cancelled"
+        exchanges = mgr.store.get_session_exchanges(session.session_id)
+        assert len(exchanges) == 1
+        assert exchanges[0]["id"] == "req_1"
     finally:
         mgr.shutdown()

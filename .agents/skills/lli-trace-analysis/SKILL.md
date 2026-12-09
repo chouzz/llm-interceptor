@@ -7,18 +7,18 @@ compatibility: opencode
 
 # LLI Trace Analysis
 
-Analyze (and optionally capture) LLM API traffic recorded by [LLM Interceptor](https://github.com/chouzz/llm-interceptor) (lli) — a proxy that sits between AI coding agents (Claude Code, Codex, OpenCode, ...) and their LLM APIs and writes every request/response pair to disk as plain JSON.
+Analyze (and optionally capture) LLM API traffic recorded by [LLM Interceptor](https://github.com/chouzz/llm-interceptor) (lli) — a proxy that sits between AI coding agents (Claude Code, Codex, OpenCode, ...) and their LLM APIs and stores every request/response pair in SQLite (`traces/lli.db`, with optional export to plain JSON files).
 
 ## When to use this skill
 
-- A `traces/` directory (or any dir) contains `session_*` folders, `NNN_request_*.json` / `NNN_response_*.json` pairs, `all_captured_*.jsonl`, `run_meta.json`, or `session_meta.json`
+- A `traces/` directory contains `lli.db` (SQLite), OR legacy `session_*` folders / `NNN_request_*.json` / `NNN_response_*.json` pairs / `all_captured_*.jsonl` / `run_meta.json` / `session_meta.json`
 - The user asks about token usage, latency, tool calls, models, prompts, or errors in captured agent traffic
 - The user wants to compare agents (e.g. "how many tokens did claude vs codex burn on this task?")
 - The user wants to record a new experiment: `lli run -- claude -p "..."` and then analyze it
 
 ## Prerequisites (load lazily — do not require upfront)
 
-1. **Analyzing existing traces → zero dependencies.** Traces are plain JSON files. Use the bundled `scripts/lli_report.py` (Python 3.9+, standard library only — it never imports the `lli` package). This works even when lli is not installed, e.g. when a colleague sent you a traces directory.
+1. **Analyzing existing traces → zero dependencies.** Both SQLite (`lli.db`) and legacy JSON traces are supported by the bundled `scripts/lli_report.py` (Python 3.9+, standard library only — it never imports the `lli` package). This works even when lli is not installed, e.g. when a colleague sent you `lli.db` or a traces directory.
 2. **Capturing new traffic → lli must be installed.** Check with `command -v lli`. If missing:
    ```bash
    uv tool install llm-interceptor   # or: pip install llm-interceptor
@@ -29,29 +29,26 @@ Analyze (and optionally capture) LLM API traffic recorded by [LLM Interceptor](h
 ## Artifact layout
 
 ```
-traces/                                       # default output dir (configurable via -o)
-├── all_captured_YYYYMMDD_HHMMSS_ffffff.jsonl # raw global log (ground truth, replayable)
-├── session_YYYYMMDD_HHMMSS_ffffff/           # one folder per capture session
-│   ├── session_meta.json                     # {session_id, started_at, ended_at}
-│   ├── run_meta.json                         # ONLY in `lli run` sessions:
-│   │                                         #   {command, label, exit_code, duration_seconds, ...}
-│   ├── 001_request_YYYY-MM-DD_HH-MM-SS.json
-│   ├── 001_response_YYYY-MM-DD_HH-MM-SS.json # pairs share the NNN index
-│   └── ...
+traces/
+└── lli.db                                    # SQLite database (WAL mode):
+                                              #   sessions, exchanges, exchange_payloads,
+                                              #   and optional raw_chunks (--save-raw-chunks)
 ```
 
-- `run_meta.json` present ⇒ this session came from `lli run` (read it for the wrapped command, label, exit code). Its `label` is the natural key when comparing experiments.
-- Request/response correlation: `request.id == response.request_id`, plus the shared `NNN` prefix. A request file with no response file is an **orphan request** (interrupted or in-flight when capture stopped).
-- Sessions are found under `traces/` by default; if the user gives a custom path, trust it. To enumerate run sessions programmatically: `ls traces/session_*/run_meta.json`.
+- Legacy JSON directories can be imported with `lli import ./traces`, and any SQLite session can be exported to classic JSON files (`session_meta.json`, `run_meta.json`, `001_request_*.json`, `001_response_*.json`) with `lli export <session_id> -o ./out`.
+- `sessions.source == 'run'` (or `run_meta.json` in legacy directories) ⇒ this session came from `lli run` (`label`, `command_json`, `exit_code`). `label` is the natural key when comparing experiments.
+- Request/response correlation: in SQLite, `exchanges` stores lightweight metadata (`id`, `session_id`, `sequence_id`, `model`, `provider`, `status_code`, `latency_ms`, `input_tokens`, `output_tokens`, `total_tokens`, `has_response`) and `exchange_payloads` holds `request_json` / `response_json` keyed by `exchange_id`. An exchange with `has_response = 0` is an **orphan request**.
+- Default traces path is `traces/lli.db` (or the OS trace dir); if the user gives a custom path, trust it.
 
 ## Core workflow
 
 ### Step 1 — Get the overview with the bundled script
 
 ```bash
-python3 <skill-dir>/scripts/lli_report.py traces/            # summarize every session
-python3 <skill-dir>/scripts/lli_report.py traces/session_X/  # per-exchange detail for one session
-python3 <skill-dir>/scripts/lli_report.py traces/ --format json   # machine-readable
+python3 <skill-dir>/scripts/lli_report.py traces/                        # reads traces/lli.db (or legacy dirs)
+python3 <skill-dir>/scripts/lli_report.py traces/lli.db --exchanges      # include per-exchange tables
+python3 <skill-dir>/scripts/lli_report.py traces/lli.db --session ID     # per-exchange detail for one session
+python3 <skill-dir>/scripts/lli_report.py traces/ --format json          # machine-readable
 ```
 
 It normalizes across all four API formats (Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, and Google Gemini) and reports: model (from the request or Gemini URL/response), input/output/cache tokens, latency, tool-call names, stop reason, and failed/orphan requests. Prefer this over hand-written jq for anything aggregate — it encodes the canonical usage normalization from lli's own UI backend.
@@ -68,10 +65,12 @@ Same concepts, different JSON shapes per provider. Quick decision tree (request 
 
 ### Step 3 — Extract precise fields
 
-Read `references/provider-formats.md` for the full per-format JSON path tables (tokens, tool calls, system prompts, stop reasons, streaming internals) with ready-made jq snippets. **Do not load whole request JSON files into context** — a single capture can carry the agent's entire system prompt (tens of KB). Use jq/python one-liners to project only the fields you need, e.g.:
+Read `references/provider-formats.md` for the full per-format JSON path tables (tokens, tool calls, system prompts, stop reasons, streaming internals) with ready-made jq snippets. **Do not load whole request JSON payloads into context** — a single capture can carry the agent's entire system prompt (tens of KB). Use `sqlite3` / `json_extract` or export a session first:
 
 ```bash
-jq -c '{model: .body.model, tools: [.body.tools[]?.name]}' traces/session_X/001_request_*.json
+sqlite3 traces/lli.db "SELECT id, label, request_count, total_tokens FROM sessions ORDER BY started_at DESC;"
+sqlite3 traces/lli.db "SELECT e.sequence_id, json_extract(p.request_json, '$.body.model') FROM exchanges e JOIN exchange_payloads p ON p.exchange_id = e.id WHERE e.session_id = 'SESSION_ID';"
+lli export SESSION_ID -o /tmp/exported && jq -c '{model: .body.model, tools: [.body.tools[]?.name]}' /tmp/exported/001_request_*.json
 ```
 
 ### Step 4 (optional) — Capture new experiments
@@ -82,9 +81,9 @@ lli run --label codex-a -- codex exec "review src/"
 ```
 
 - `lli` exits with the child's exit code → composes with scripts/CI
-- After the run, the session lands in `traces/session_*/` with `run_meta.json`; analyze it with Step 1
+- After the run, the session lands in `traces/lli.db`; analyze it with Step 1
 - Batch-compare agents on the same tasks by giving each run a distinct `--label`
-- Byte-level truth (per-chunk streaming, truncation) lives in the raw log `all_captured_*.jsonl` — see the reference for its record types
+- To persist per-chunk SSE events into the `raw_chunks` table, pass `--save-raw-chunks` (off by default)
 
 ## Pitfalls (bit regularly — read once)
 

@@ -1,15 +1,18 @@
 """Tests for the run wrapper (lli run)."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 import re
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from lli.config import LLIConfig
+from lli.db import DEFAULT_DB_FILENAME, TraceStore
 from lli.runner import (
     RunResult,
     build_child_env,
@@ -78,7 +81,7 @@ class TestWaitForDrain:
 
 
 class TestSessionIdFormat:
-    """Test collision-proof session/log naming in WatchManager."""
+    """Test collision-proof session/DB naming in WatchManager."""
 
     def test_session_id_contains_microseconds(self, tmp_path: Path) -> None:
         mgr = WatchManager(output_dir=tmp_path, port=0)
@@ -89,16 +92,15 @@ class TestSessionIdFormat:
         finally:
             mgr.shutdown()
 
-    def test_global_log_name_contains_microseconds(self, tmp_path: Path) -> None:
+    def test_default_db_path_uses_output_dir(self, tmp_path: Path) -> None:
         mgr = WatchManager(output_dir=tmp_path, port=0)
-        name = mgr.global_log_path.name
-        assert re.match(r"^all_captured_\d{8}_\d{6}_\d{6}\.jsonl$", name), name
+        assert mgr.db_path == tmp_path / DEFAULT_DB_FILENAME
 
 
 class TestRunWrappedCommand:
-    """Integration smoke tests (real proxy, no network traffic)."""
+    """Integration smoke tests (real proxy + SQLite, no network traffic)."""
 
-    def _run(self, tmp_path: Path, argv: list[str], label: str | None = None):
+    def _run(self, tmp_path: Path, argv: list[str], label: str | None = None) -> RunResult:
         return asyncio.run(
             run_wrapped_command(
                 argv,
@@ -117,23 +119,25 @@ class TestRunWrappedCommand:
         assert result.proxy_port > 0
         assert result.requests_captured == 0
 
-        # Session lives directly in the traces root, alongside watch sessions
-        assert result.session_dir.is_relative_to(tmp_path)
-        assert result.session_dir.parent == tmp_path
+        assert result.db_path == tmp_path / DEFAULT_DB_FILENAME
+        assert result.db_path.is_file()
         assert SESSION_ID_RE.match(result.session_id)
 
-        # Metadata lives inside the session directory
-        assert (result.session_dir / "session_meta.json").is_file()
-        assert (result.session_dir / "run_meta.json").is_file()
-
-        meta = json.loads(result.metadata_path.read_text(encoding="utf-8"))
-        assert meta["command"] == [sys.executable, "-c", "pass"]
-        assert meta["label"] == "smoke"
-        assert meta["exit_code"] == 0
-        assert meta["session_id"] == result.session_id
-        assert meta["requests_captured"] == 0
-        assert meta["proxy_port"] == result.proxy_port
-        assert meta["duration_seconds"] >= 0
+        store = TraceStore(result.db_path)
+        try:
+            row = store.get_session(result.session_id)
+            assert row is not None
+            assert row["source"] == "run"
+            assert row["capture_mode"] == "run"
+            assert row["status"] == "completed"
+            assert row["label"] == "smoke"
+            assert json.loads(row["command_json"]) == [sys.executable, "-c", "pass"]
+            assert row["exit_code"] == 0
+            assert row["request_count"] == 0
+            assert row["proxy_port"] == result.proxy_port
+            assert row["duration_ms"] >= 0
+        finally:
+            store.close()
 
     def test_exit_code_propagated(self, tmp_path: Path) -> None:
         result = self._run(tmp_path, [sys.executable, "-c", "import sys; sys.exit(3)"])
@@ -142,24 +146,31 @@ class TestRunWrappedCommand:
     def test_missing_command_exits_127(self, tmp_path: Path) -> None:
         result = self._run(tmp_path, ["lli-definitely-not-a-command-xyz"])
         assert result.exit_code == 127
-        # Session is still finalized for failed spawns
-        assert result.session_dir.is_dir()
+        store = TraceStore(result.db_path)
+        try:
+            row = store.get_session(result.session_id)
+            assert row is not None
+            assert row["exit_code"] == 127
+        finally:
+            store.close()
 
     def test_runs_are_isolated(self, tmp_path: Path) -> None:
         first = self._run(tmp_path, [sys.executable, "-c", "pass"])
         second = self._run(tmp_path, [sys.executable, "-c", "pass"])
-        assert first.session_dir != second.session_dir
         assert first.session_id != second.session_id
-        assert first.session_dir.is_relative_to(tmp_path)
-        assert second.session_dir.is_relative_to(tmp_path)
-        # Each run wrote its own metadata
-        assert first.metadata_path.is_file()
-        assert second.metadata_path.is_file()
+        assert first.db_path == second.db_path
+
+        store = TraceStore(first.db_path)
+        try:
+            assert store.get_session(first.session_id) is not None
+            assert store.get_session(second.session_id) is not None
+        finally:
+            store.close()
 
     def test_concurrent_runs_do_not_collide(self, tmp_path: Path) -> None:
-        """Two runs starting in the same second must not share sessions/logs."""
+        """Two runs starting in the same second share lli.db cleanly without lock errors."""
 
-        async def _two_runs():
+        async def _two_runs() -> tuple[RunResult, RunResult]:
             return await asyncio.gather(
                 run_wrapped_command(
                     [sys.executable, "-c", "pass"],
@@ -177,41 +188,48 @@ class TestRunWrappedCommand:
 
         first, second = asyncio.run(_two_runs())
 
-        # Distinct sessions, both directly under the shared root
         assert first.session_id != second.session_id
-        assert first.session_dir != second.session_dir
-        # Distinct global logs (one per run)
-        logs = list(tmp_path.glob("all_captured_*.jsonl"))
-        assert len(logs) == 2
-        # Both metas intact
-        for result in (first, second):
-            meta = json.loads(result.metadata_path.read_text(encoding="utf-8"))
-            assert meta["exit_code"] == 0
+        assert first.db_path == second.db_path == tmp_path / DEFAULT_DB_FILENAME
+
+        store = TraceStore(first.db_path)
+        try:
+            for res in (first, second):
+                row = store.get_session(res.session_id)
+                assert row is not None
+                assert row["exit_code"] == 0
+                assert row["source"] == "run"
+        finally:
+            store.close()
 
 
 class TestWriteRunMetadata:
-    """Test metadata serialization."""
+    """Test SQLite run metadata persistence."""
 
-    def test_writes_valid_json(self, tmp_path: Path) -> None:
-        session_dir = tmp_path / "session_20260101_120000_123456"
-        session_dir.mkdir()
-        result = RunResult(
-            command=["claude", "-p", "hi"],
-            label="demo",
-            session_id="session_20260101_120000_123456",
-            session_dir=session_dir,
-            exit_code=0,
-            started_at=datetime(2026, 1, 1, 12, 0, 0),
-            ended_at=datetime(2026, 1, 1, 12, 0, 5),
-            requests_captured=7,
-            proxy_port=45678,
-            drained=True,
-        )
-        path = write_run_metadata(result)
-        assert path == session_dir / "run_meta.json"
+    def test_writes_run_metadata_row(self, tmp_path: Path) -> None:
+        db_path = tmp_path / DEFAULT_DB_FILENAME
+        store = TraceStore(db_path)
+        try:
+            sid = "session_20260101_120000_123456"
+            store.create_session(sid, source="run", capture_mode="run", status="completed")
+            result = RunResult(
+                command=["claude", "-p", "hi"],
+                label="demo",
+                session_id=sid,
+                db_path=db_path,
+                exit_code=0,
+                started_at=datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc),
+                ended_at=datetime(2026, 1, 1, 12, 0, 5, tzinfo=timezone.utc),
+                requests_captured=7,
+                proxy_port=45678,
+                drained=True,
+            )
+            write_run_metadata(store, result)
 
-        meta = json.loads(path.read_text(encoding="utf-8"))
-        assert meta["command"] == ["claude", "-p", "hi"]
-        assert meta["label"] == "demo"
-        assert meta["requests_captured"] == 7
-        assert meta["duration_seconds"] == 5.0
+            row = store.get_session(sid)
+            assert row is not None
+            assert json.loads(row["command_json"]) == ["claude", "-p", "hi"]
+            assert row["label"] == "demo"
+            assert row["proxy_port"] == 45678
+            assert row["duration_ms"] == 5000
+        finally:
+            store.close()

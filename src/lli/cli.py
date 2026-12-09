@@ -23,6 +23,7 @@ from rich.table import Table
 
 from lli import __version__
 from lli.config import SessionRuleConfig, get_cert_info, get_default_trace_dir, load_config
+from lli.db import DEFAULT_DB_FILENAME, TraceStore, resolve_db_path
 from lli.net import detect_primary_ipv4, reachable_host_for_listen_host
 from lli.session_resolver import sanitize_slug
 
@@ -348,8 +349,10 @@ def _show_config(config_path: str | None) -> None:
 
     # Storage settings
     console.print("[bold]Storage:[/]")
-    console.print(f"  Output file: {config.storage.output_file}")
-    console.print(f"  Pretty JSON: {config.storage.pretty_json}")
+    default_db = get_default_trace_dir() / DEFAULT_DB_FILENAME
+    console.print(f"  Database path: {config.storage.db_path or default_db}")
+    console.print(f"  Save raw chunks: {config.storage.save_raw_chunks}")
+    console.print(f"  Capture idle traffic: {config.storage.capture_idle}")
     console.print()
 
     # Masking settings
@@ -375,20 +378,78 @@ def _show_config(config_path: str | None) -> None:
 
 
 @main.command()
-@click.argument("file", type=click.Path(exists=True))
-def stats(file: str) -> None:
+@click.argument("target", type=click.Path(exists=True), required=False, default=None)
+@click.pass_context
+def stats(ctx: click.Context, target: str | None) -> None:
     """
-    Display statistics for a captured trace file.
+    Display statistics for a SQLite trace database or legacy JSONL trace file.
 
-    Example:
+    Examples:
+
+        lli stats
+
+        lli stats ./traces/lli.db
 
         lli stats my_trace.jsonl
     """
     setup_logger("INFO")
+    config = load_config(ctx.obj.get("config_path") if ctx.obj else None)
 
-    counts = count_records(file)
+    if target is None:
+        target_path = resolve_db_path(get_default_trace_dir(), config.storage.db_path)
+    else:
+        target_path = Path(target)
+        if target_path.is_dir():
+            target_path = resolve_db_path(target_path)
 
-    table = Table(title=f"Statistics for {file}")
+    if not target_path.exists():
+        console.print(f"[red]Error:[/] Trace file not found: {target_path}")
+        sys.exit(1)
+
+    if target_path.suffix.lower() in {".db", ".sqlite", ".sqlite3"}:
+        store = TraceStore(target_path)
+        try:
+            summary = store.get_stats()
+        finally:
+            store.close()
+
+        size_kb = summary["db_bytes"] / 1024.0
+        size_str = f"{size_kb / 1024.0:.2f} MB" if size_kb >= 1024 else f"{size_kb:.1f} KB"
+
+        table = Table(title=f"SQLite Trace Statistics ({target_path})")
+        table.add_column("Metric", style="cyan")
+        table.add_column("Value", style="green", justify="right")
+
+        table.add_row("Database Size", size_str)
+        table.add_row(
+            "Sessions (Visible / Total)",
+            f"{summary['sessions_visible']} / {summary['sessions_total']}",
+        )
+        table.add_row("Cancelled Sessions", str(summary["sessions_cancelled"]))
+        table.add_row("Exchanges", str(summary["exchanges_total"]))
+        table.add_row("Failed Exchanges", str(summary["exchanges_failed"]))
+        table.add_row("Orphan Requests", str(summary["exchanges_orphan"]))
+        table.add_row("Input Tokens", f"{summary['input_tokens']:,}")
+        table.add_row("Output Tokens", f"{summary['output_tokens']:,}")
+        table.add_row("Total Tokens", f"{summary['total_tokens']:,}")
+        table.add_row("Total Latency", f"{summary['total_latency_ms']:.1f} ms")
+        table.add_row("Raw SSE Chunks", str(summary["raw_chunks_total"]))
+        console.print(table)
+
+        if summary["top_models"]:
+            model_table = Table(title="Top Models")
+            model_table.add_column("Model", style="cyan")
+            model_table.add_column("Exchanges", style="green", justify="right")
+            model_table.add_column("Total Tokens", style="magenta", justify="right")
+            for m in summary["top_models"]:
+                model_table.add_row(m["model"], str(m["count"]), f"{m['total_tokens']:,}")
+            console.print()
+            console.print(model_table)
+        return
+
+    counts = count_records(target_path)
+
+    table = Table(title=f"Statistics for {target_path}")
     table.add_column("Record Type", style="cyan")
     table.add_column("Count", style="green", justify="right")
 
@@ -401,6 +462,156 @@ def stats(file: str) -> None:
     table.add_row("[bold]Total[/]", f"[bold]{total}[/]")
 
     console.print(table)
+
+
+@main.command("import")
+@click.argument("source", type=click.Path(exists=True), required=False, default=None)
+@click.option(
+    "--db",
+    "db_path",
+    type=click.Path(),
+    default=None,
+    help="Target SQLite database path (default: <output-dir>/lli.db)",
+)
+@click.option(
+    "--output-dir",
+    "-o",
+    "output_dir",
+    type=click.Path(),
+    default=None,
+    help="Traces directory containing lli.db (default: ./traces or OS logs dir)",
+)
+@click.option(
+    "--overwrite",
+    is_flag=True,
+    default=False,
+    help="Overwrite sessions that already exist in SQLite",
+)
+@click.pass_context
+def import_traces(
+    ctx: click.Context,
+    source: str | None,
+    db_path: str | None,
+    output_dir: str | None,
+    overwrite: bool,
+) -> None:
+    """
+    Import legacy JSON session directories into SQLite (`lli.db`).
+
+    SOURCE can be either a traces root directory containing session folders
+    or a single session directory. Defaults to the configured traces directory.
+
+    Examples:
+
+        lli import ./traces
+
+        lli import ./traces/session_20260825_071449_354825 --overwrite
+    """
+    setup_logger("INFO")
+    config = load_config(ctx.obj.get("config_path"))
+
+    source_path = (
+        Path(source)
+        if source is not None
+        else (Path(output_dir) if output_dir is not None else get_default_trace_dir())
+    )
+    target_db = resolve_db_path(output_dir, db_path or config.storage.db_path)
+
+    console.print(f"[cyan]Importing:[/] {source_path} → {target_db}")
+
+    store = TraceStore(target_db)
+    try:
+        stats_res = store.import_legacy_path(source_path, overwrite=overwrite)
+    except Exception as exc:
+        console.print(f"[red]Import failed:[/] {exc}")
+        sys.exit(1)
+    finally:
+        store.close()
+
+    table = Table(title="Import Summary", show_header=False)
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="green", justify="right")
+    table.add_row("Sessions Imported", str(stats_res["sessions_imported"]))
+    table.add_row("Sessions Skipped", str(stats_res["sessions_skipped"]))
+    table.add_row("Exchanges Imported", str(stats_res["exchanges_imported"]))
+    table.add_row("Annotations Imported", str(stats_res["annotations_imported"]))
+    table.add_row("Errors", str(stats_res["errors"]))
+
+    console.print()
+    console.print(table)
+    console.print(f"\n[green]✓ Imported into:[/] {target_db}")
+
+
+@main.command()
+@click.argument("session_id")
+@click.option(
+    "--output-dir",
+    "-o",
+    "output_dir",
+    type=click.Path(),
+    required=True,
+    help="Destination directory for exported JSON files",
+)
+@click.option(
+    "--db",
+    "db_path",
+    type=click.Path(),
+    default=None,
+    help="Source SQLite database path (default: <traces-dir>/lli.db)",
+)
+@click.option(
+    "--traces-dir",
+    type=click.Path(),
+    default=None,
+    help="Traces directory containing lli.db",
+)
+@click.option(
+    "--overwrite",
+    is_flag=True,
+    default=False,
+    help="Replace previous export files if destination directory is not empty",
+)
+@click.pass_context
+def export(
+    ctx: click.Context,
+    session_id: str,
+    output_dir: str,
+    db_path: str | None,
+    traces_dir: str | None,
+    overwrite: bool,
+) -> None:
+    """
+    Export a session from SQLite back into classic JSON files.
+
+    Example:
+
+        lli export session_20260825_071449_354825 -o ./exported_session
+    """
+    setup_logger("INFO")
+    config = load_config(ctx.obj.get("config_path"))
+    target_db = resolve_db_path(traces_dir, db_path or config.storage.db_path)
+
+    if not target_db.exists():
+        console.print(f"[red]Error:[/] Database not found: {target_db}")
+        sys.exit(1)
+
+    store = TraceStore(target_db)
+    try:
+        res = store.export_session_to_dir(session_id, output_dir, overwrite=overwrite)
+    except KeyError:
+        console.print(f"[red]Error:[/] Session not found: {session_id}")
+        sys.exit(1)
+    except Exception as exc:
+        console.print(f"[red]Export failed:[/] {exc}")
+        sys.exit(1)
+    finally:
+        store.close()
+
+    console.print(
+        f"[green]✓ Exported[/] [cyan]{res['session_id']}[/] "
+        f"({res['request_files']} requests, {res['response_files']} responses) "
+        f"→ [cyan]{res['output_dir']}[/]"
+    )
 
 
 @main.command()
@@ -498,6 +709,19 @@ def stats(file: str) -> None:
     default=None,
     help="Idle timeout in seconds before closing an auto-captured session",
 )
+@click.option(
+    "--db",
+    "db_path",
+    type=click.Path(),
+    default=None,
+    help="SQLite database path (default: <output-dir>/lli.db)",
+)
+@click.option(
+    "--save-raw-chunks",
+    is_flag=True,
+    default=False,
+    help="Persist raw SSE chunks into SQLite (off by default)",
+)
 @click.pass_context
 def watch(
     ctx: click.Context,
@@ -515,12 +739,14 @@ def watch(
     manual_mode: bool,
     session_header: tuple[str, ...],
     idle_timeout: int | None,
+    db_path: str | None,
+    save_raw_chunks: bool,
 ) -> None:
     """
     Start watch mode for continuous session capture.
 
     By default, watch mode runs in automatic session-ID mode: incoming requests
-    are grouped into separate session directories using explicit session headers
+    are grouped into separate SQLite sessions using explicit session headers
     (e.g. X-Claude-Code-Session-Id), custom rules, or fallback grouping, with no
     manual keypresses required.
 
@@ -626,6 +852,9 @@ def watch(
             "  The certificate will be generated on first run.\n"
         )
 
+    effective_db_path = resolve_db_path(output_dir, db_path or config.storage.db_path)
+    effective_save_raw = save_raw_chunks or config.storage.save_raw_chunks
+
     # Create watch manager
     watch_manager: WatchManager | AutoSessionManager
     if effective_mode == "auto":
@@ -634,9 +863,21 @@ def watch(
             port=port,
             session_config=config.session,
             masking_config=config.masking,
+            db_path=effective_db_path,
+            save_raw_chunks=effective_save_raw,
+            capture_idle=config.storage.capture_idle,
         )
     else:
-        watch_manager = WatchManager(output_dir=output_dir, port=port)
+        watch_manager = WatchManager(
+            output_dir=output_dir,
+            port=port,
+            db_path=effective_db_path,
+            save_raw_chunks=effective_save_raw,
+            capture_idle=config.storage.capture_idle,
+        )
+
+    # Initialize watch manager before starting UI server so SQLite schema is ready
+    watch_manager.initialize()
 
     # Launch UI server if requested
     if ui:
@@ -675,14 +916,11 @@ def watch(
     _display_watch_banner(
         port,
         output_dir,
-        watch_manager.global_log_path,
+        watch_manager.db_path,
         config,
         lan=lan,
         mode=effective_mode,
     )
-
-    # Initialize watch manager
-    watch_manager.initialize()
 
     # State for controlling the event loop
     stop_event = threading.Event()
@@ -716,15 +954,15 @@ def watch(
         console.print("\n[cyan]Watch mode stopped.[/]")
     finally:
         stop_event.set()
+        sessions_count = 0
+        try:
+            sessions_count = watch_manager.store.get_stats()["sessions_visible"]
+        except Exception:
+            pass
         watch_manager.shutdown()
 
-        # Show summary
-        output_path = Path(output_dir)
-        if output_path.exists():
-            session_dirs = [d for d in output_path.iterdir() if d.is_dir() and "session" in d.name]
-            console.print(f"\n[green]Sessions captured:[/] {len(session_dirs)}")
-            console.print(f"[green]Output directory:[/] {output_path.absolute()}")
-            console.print(f"[green]Global log:[/] {watch_manager.global_log_path}")
+        console.print(f"\n[green]Sessions in DB:[/] {sessions_count}")
+        console.print(f"[green]Database:[/] {watch_manager.db_path.absolute()}")
 
 
 @main.command()
@@ -774,6 +1012,19 @@ def watch(
     is_flag=True,
     help="Enable debug mode with verbose logging",
 )
+@click.option(
+    "--db",
+    "db_path",
+    type=click.Path(),
+    default=None,
+    help="SQLite database path (default: <output-dir>/lli.db)",
+)
+@click.option(
+    "--save-raw-chunks",
+    is_flag=True,
+    default=False,
+    help="Persist raw SSE chunks into SQLite (off by default)",
+)
 @click.pass_context
 def run(
     ctx: click.Context,
@@ -785,24 +1036,16 @@ def run(
     drain_timeout: float,
     upstream_ca_cert: str | None,
     debug: bool,
+    db_path: str | None,
+    save_raw_chunks: bool,
 ) -> None:
     """
     Run a command with automatic LLM traffic capture (no keypresses needed).
 
     Starts an ephemeral capture proxy, spawns COMMAND with proxy and CA
     environment variables injected, and when the command exits: drains
-    in-flight responses, processes the session (merge + split into
-    per-exchange request/response JSON files), and writes run metadata.
-    Exits with the command's exit code.
-
-    The session lands directly in the traces directory alongside watch-mode
-    sessions (microsecond IDs keep concurrent runs collision-free), so it
-    appears in the web UI automatically:
-
-        <output-dir>/session_<timestamp>_<usec>/
-            session_meta.json
-            run_meta.json     # command, label, exit code, duration, ...
-            001_request_*.json / 001_response_*.json / ...
+    in-flight responses, persists the session and run metadata into SQLite
+    (`lli.db`), and exits with the command's exit code.
 
     Examples:
 
@@ -849,6 +1092,8 @@ def run(
                 config=config,
                 label=label,
                 output_root=output_root,
+                db_path=db_path,
+                save_raw_chunks=True if save_raw_chunks else None,
                 drain_timeout=drain_timeout,
             )
         )
@@ -862,8 +1107,7 @@ def run(
         f"[green]✔[/] Session [cyan]{result.session_id}[/] {status} "
         f"(exit code {result.exit_code}, {result.requests_captured} requests captured)"
     )
-    console.print(f"  Session: [cyan]{result.session_dir}[/]")
-    console.print(f"  Metadata: [cyan]{result.metadata_path}[/]")
+    console.print(f"  Database: [cyan]{result.db_path}[/]")
 
     sys.exit(result.exit_code)
 
@@ -891,16 +1135,26 @@ def run(
     default=None,
     help="Traces directory to serve (default: ./traces or OS-specific logs dir)",
 )
+@click.option(
+    "--db",
+    "db_path",
+    type=click.Path(),
+    default=None,
+    help="SQLite database path (default: <output-dir>/lli.db)",
+)
+@click.pass_context
 def serve(
+    ctx: click.Context,
     host: str,
     port: int,
     output_dir: str | None,
+    db_path: str | None,
 ) -> None:
     """
     Start the web UI as a standalone, long-running server.
 
     Serves all captured sessions (from `lli watch` and `lli run`) and picks
-    up new ones automatically as they are processed. Keep this running in
+    up new ones automatically as they are recorded. Keep this running in
     one terminal and capture from any other terminal.
 
     Examples:
@@ -912,6 +1166,7 @@ def serve(
     from lli.server import StaticTracesProvider, run_server
 
     setup_logger("INFO")
+    config = load_config(ctx.obj.get("config_path") if ctx.obj else None)
 
     if output_dir is None:
         output_dir = str(get_default_trace_dir())
@@ -926,13 +1181,14 @@ def serve(
         sys.exit(1)
 
     traces_dir = Path(output_dir)
-    provider = StaticTracesProvider(output_dir=traces_dir)
+    effective_db_path = resolve_db_path(traces_dir, db_path or config.storage.db_path)
+    provider = StaticTracesProvider(output_dir=traces_dir, db_path=effective_db_path)
 
     ui_url = f"http://{reachable_host_for_listen_host(host)}:{port}"
     console.print(
         Panel.fit(
             f"[bold cyan]LLI Web UI[/]\n[dim]Standalone session viewer[/]\n\n"
-            f"Serving traces from: [cyan]{traces_dir.absolute()}[/]\n"
+            f"Serving traces from: [cyan]{provider.db_path.absolute()}[/]\n"
             f"Analyze sessions at: [bold link={ui_url}]{ui_url}[/]\n\n"
             f"[dim]New sessions from `lli watch` / `lli run` appear automatically "
             "(Ctrl+C to stop).[/]",
@@ -944,6 +1200,8 @@ def serve(
         run_server(provider, host=host, port=port)
     except KeyboardInterrupt:
         console.print("\n[cyan]Web UI stopped.[/]")
+    finally:
+        provider.close()
 
 
 def _parse_session_header_option(spec: str) -> SessionRuleConfig:
@@ -969,7 +1227,7 @@ def _parse_session_header_option(spec: str) -> SessionRuleConfig:
 def _display_watch_banner(
     port: int,
     output_dir: str,
-    global_log_path: Path,
+    db_path: Path,
     config: LLIConfig,
     lan: bool = False,
     mode: str = "auto",
@@ -991,7 +1249,7 @@ def _display_watch_banner(
     console.print(f"  [cyan]Capture Mode:[/]  {mode}")
     console.print(f"  [cyan]Proxy Port:[/]    {port}")
     console.print(f"  [cyan]Output Dir:[/]    {output_dir}")
-    console.print(f"  [cyan]Global Log:[/]    {global_log_path}")
+    console.print(f"  [cyan]Database:[/]      {db_path}")
     if mode == "auto":
         console.print(
             f"  [cyan]Session Idle:[/]  {config.session.idle_timeout_seconds}s "
@@ -1100,7 +1358,7 @@ def _build_auto_status_renderable(watch_manager: AutoSessionManager) -> Panel:
     table = Table(show_header=True, header_style="bold cyan", box=None, padding=(0, 1))
     table.add_column("Status", width=8)
     table.add_column("Agent", style="magenta")
-    table.add_column("Session Dir", style="cyan")
+    table.add_column("Session ID", style="cyan")
     table.add_column("External ID", style="dim")
     table.add_column("Reqs", justify="right")
     table.add_column("InFlight", justify="right")
@@ -1220,8 +1478,10 @@ def _run_watch_loop(watch_manager: WatchManager, stop_event: threading.Event) ->
                     )
 
                     # Process the session
-                    session_dir = watch_manager.process_session(session)
-                    console.print(f"  [green]✔[/] Saved to [cyan]{session_dir}/[/]")
+                    db_target = watch_manager.process_session(session)
+                    console.print(
+                        f"  [green]✔[/] Saved session [cyan]{session_id}[/] to [cyan]{db_target}[/]"
+                    )
                     console.print()
 
             except RuntimeError as e:
@@ -1266,8 +1526,10 @@ def _run_watch_loop(watch_manager: WatchManager, stop_event: threading.Event) ->
                     )
 
                     # Process the session
-                    session_dir = watch_manager.process_session(session)
-                    console.print(f"  [green]✔[/] Saved to [cyan]{session_dir}/[/]")
+                    db_target = watch_manager.process_session(session)
+                    console.print(
+                        f"  [green]✔[/] Saved session [cyan]{session_id}[/] to [cyan]{db_target}[/]"
+                    )
                     console.print()
             except RuntimeError as e:
                 console.print(f"[red]Error processing session:[/] {e}")

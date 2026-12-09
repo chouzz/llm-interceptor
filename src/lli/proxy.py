@@ -75,6 +75,10 @@ class WatchAddon:
         """Return True only when bound to an AutoSessionManager instance."""
         return getattr(self.watch_manager, "is_auto_mode", False) is True
 
+    def _uses_sqlite(self) -> bool:
+        """Return True when bound to a SQLite-backed WatchManager."""
+        return getattr(self.watch_manager, "uses_sqlite", False) is True
+
     def request(self, flow: http.HTTPFlow) -> None:
         """Handle an outgoing request."""
         url = flow.request.pretty_url
@@ -120,23 +124,31 @@ class WatchAddon:
             "body": body,
         }
 
-        if self._is_auto_mode():
-            auto_mgr: AutoSessionManager = self.watch_manager  # type: ignore[assignment]
-            session_id, seq = auto_mgr.on_request(
-                url,
-                raw_headers,
-                raw_body,
-                record,
-                masking_config=self.masking_config,
-            )
-            self._request_sessions[flow_id] = session_id
-            self._request_seqs[flow_id] = seq
-        else:
-            manual_mgr: WatchManager = self.watch_manager  # type: ignore[assignment]
-            session_id = manual_mgr.current_session_id
-            self._request_sessions[flow_id] = session_id
-            manual_mgr.write_record(record, session_id=session_id)
-        self._logger.debug("Captured request %s to %s", request_id[:8], masked_url)
+        try:
+            if self._is_auto_mode():
+                auto_mgr: AutoSessionManager = self.watch_manager  # type: ignore[assignment]
+                session_id, seq = auto_mgr.on_request(
+                    url,
+                    raw_headers,
+                    raw_body,
+                    record,
+                    masking_config=self.masking_config,
+                )
+                self._request_sessions[flow_id] = session_id
+                self._request_seqs[flow_id] = seq
+            elif self._uses_sqlite():
+                manual_mgr: WatchManager = self.watch_manager  # type: ignore[assignment]
+                session_id = manual_mgr.current_session_id
+                self._request_sessions[flow_id] = session_id
+                manual_mgr.record_request(record, session_id=session_id)
+            else:
+                manual_mgr = self.watch_manager  # type: ignore[assignment]
+                session_id = manual_mgr.current_session_id
+                self._request_sessions[flow_id] = session_id
+                manual_mgr.write_record(record, session_id=session_id)
+            self._logger.debug("Captured request %s to %s", request_id[:8], masked_url)
+        except Exception as exc:
+            self._logger.error("Failed to record request %s: %s", request_id[:8], exc)
 
     def response(self, flow: http.HTTPFlow) -> None:
         """Handle a response."""
@@ -171,97 +183,129 @@ class WatchAddon:
         session_id = self._request_sessions.get(flow_id)
         seq = self._request_seqs.get(flow_id)
         is_auto = self._is_auto_mode()
+        uses_sqlite = self._uses_sqlite()
 
-        # Check if this is a streaming response
-        content_type = flow.response.headers.get("content-type", "")
-        is_streaming = "text/event-stream" in content_type
+        try:
+            # Check if this is a streaming response
+            content_type = flow.response.headers.get("content-type", "")
+            is_streaming = "text/event-stream" in content_type
 
-        self._logger.debug(
-            "Response received: %s %s (streaming=%s, content-type=%s)",
-            status_code,
-            masked_url,
-            is_streaming,
-            content_type,
-        )
+            self._logger.debug(
+                "Response received: %s %s (streaming=%s, content-type=%s)",
+                status_code,
+                masked_url,
+                is_streaming,
+                content_type,
+            )
 
-        if is_streaming:
-            # For streaming SSE responses, parse the complete body into chunks
-            sse_events = self._parse_sse_body(flow.response.content)
-            chunk_records: list[dict[str, Any]] = []
+            if is_streaming:
+                # For streaming SSE responses, parse the complete body into chunks
+                sse_events = self._parse_sse_body(flow.response.content)
+                chunk_records: list[dict[str, Any]] = []
 
-            # Build individual chunk records for each SSE event
-            for chunk_index, event_content in enumerate(sse_events):
-                chunk_record = {
-                    "type": "response_chunk",
+                # Build individual chunk records for each SSE event
+                for chunk_index, event_content in enumerate(sse_events):
+                    chunk_record = {
+                        "type": "response_chunk",
+                        "request_id": request_id,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "status_code": status_code,
+                        "chunk_index": chunk_index,
+                        "content": event_content,
+                    }
+                    chunk_records.append(chunk_record)
+                    if not is_auto and not uses_sqlite:
+                        manual_mgr: WatchManager = self.watch_manager  # type: ignore[assignment]
+                        manual_mgr.write_record(chunk_record, session_id=session_id)
+                    log_streaming_progress(request_id, chunk_index)
+
+                # Build meta record with chunk count
+                meta_record = {
+                    "type": "response_meta",
+                    "request_id": request_id,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "total_latency_ms": latency_ms,
+                    "status_code": status_code,
+                    "total_chunks": len(sse_events),
+                }
+                if is_auto:
+                    auto_mgr: AutoSessionManager = self.watch_manager  # type: ignore[assignment]
+                    resp_headers = self._mask_headers(dict(flow.response.headers))
+                    merged_resp = merge_single_exchange(
+                        request_id,
+                        chunk_records,
+                        meta_record,
+                        headers=resp_headers,
+                    )
+                    auto_mgr.on_response(
+                        session_id,
+                        seq,
+                        merged_resp,
+                        raw_chunks=chunk_records if auto_mgr.save_raw_chunks else None,
+                        is_streaming=True,
+                        chunk_count=len(sse_events),
+                    )
+                elif uses_sqlite:
+                    manual_mgr = self.watch_manager  # type: ignore[assignment]
+                    resp_headers = self._mask_headers(dict(flow.response.headers))
+                    merged_resp = merge_single_exchange(
+                        request_id,
+                        chunk_records,
+                        meta_record,
+                        headers=resp_headers,
+                    )
+                    manual_mgr.record_response(
+                        merged_resp,
+                        request_id=request_id,
+                        session_id=session_id,
+                        raw_chunks=chunk_records if manual_mgr.save_raw_chunks else None,
+                        is_streaming=True,
+                        chunk_count=len(sse_events),
+                    )
+                else:
+                    manual_mgr = self.watch_manager  # type: ignore[assignment]
+                    manual_mgr.write_record(meta_record, session_id=session_id)
+            else:
+                # Non-streaming response - capture complete body
+                headers = self._mask_headers(dict(flow.response.headers))
+                body = self._parse_body(
+                    flow.response.content, flow.response.headers.get("content-type")
+                )
+
+                record = {
+                    "type": "response",
                     "request_id": request_id,
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                     "status_code": status_code,
-                    "chunk_index": chunk_index,
-                    "content": event_content,
+                    "headers": headers,
+                    "body": body,
+                    "latency_ms": latency_ms,
                 }
-                chunk_records.append(chunk_record)
-                if not is_auto:
-                    manual_mgr: WatchManager = self.watch_manager  # type: ignore[assignment]
-                    manual_mgr.write_record(chunk_record, session_id=session_id)
-                log_streaming_progress(request_id, chunk_index)
-
-            # Build meta record with chunk count
-            meta_record = {
-                "type": "response_meta",
-                "request_id": request_id,
-                "total_latency_ms": latency_ms,
-                "status_code": status_code,
-                "total_chunks": len(sse_events),
-            }
-            if is_auto:
-                auto_mgr: AutoSessionManager = self.watch_manager  # type: ignore[assignment]
-                resp_headers = self._mask_headers(dict(flow.response.headers))
-                merged_resp = merge_single_exchange(
-                    request_id,
-                    chunk_records,
-                    meta_record,
-                    headers=resp_headers,
-                )
-                auto_mgr.on_response(
-                    session_id,
-                    seq,
-                    merged_resp,
-                    raw_records=[*chunk_records, meta_record],
-                )
-            else:
-                manual_mgr = self.watch_manager  # type: ignore[assignment]
-                manual_mgr.write_record(meta_record, session_id=session_id)
-        else:
-            # Non-streaming response - capture complete body
-            headers = self._mask_headers(dict(flow.response.headers))
-            body = self._parse_body(
-                flow.response.content, flow.response.headers.get("content-type")
-            )
-
-            record = {
-                "type": "response",
-                "request_id": request_id,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "status_code": status_code,
-                "headers": headers,
-                "body": body,
-                "latency_ms": latency_ms,
-            }
-            if is_auto:
-                auto_mgr = self.watch_manager  # type: ignore[assignment]
-                normalized_resp = normalize_non_streaming_response(record)
-                auto_mgr.on_response(
-                    session_id,
-                    seq,
-                    normalized_resp,
-                    raw_records=[record],
-                )
-            else:
-                manual_mgr = self.watch_manager  # type: ignore[assignment]
-                manual_mgr.write_record(record, session_id=session_id)
-
-        # Cleanup
-        self._cleanup_flow(flow_id)
+                if is_auto:
+                    auto_mgr = self.watch_manager  # type: ignore[assignment]
+                    normalized_resp = normalize_non_streaming_response(record)
+                    auto_mgr.on_response(
+                        session_id,
+                        seq,
+                        normalized_resp,
+                        is_streaming=False,
+                    )
+                elif uses_sqlite:
+                    manual_mgr = self.watch_manager  # type: ignore[assignment]
+                    normalized_resp = normalize_non_streaming_response(record)
+                    manual_mgr.record_response(
+                        normalized_resp,
+                        request_id=request_id,
+                        session_id=session_id,
+                        is_streaming=False,
+                    )
+                else:
+                    manual_mgr = self.watch_manager  # type: ignore[assignment]
+                    manual_mgr.write_record(record, session_id=session_id)
+        except Exception as exc:
+            self._logger.error("Failed to record response %s: %s", request_id[:8], exc)
+        finally:
+            self._cleanup_flow(flow_id)
 
     def error(self, flow: http.HTTPFlow) -> None:
         """Handle failed flows so auto-session in-flight counters stay balanced."""
