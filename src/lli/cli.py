@@ -18,12 +18,13 @@ from urllib.parse import urlparse
 
 import click
 from rich.live import Live
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from lli import __version__
 from lli.config import SessionRuleConfig, get_cert_info, get_default_trace_dir, load_config
-from lli.db import DEFAULT_DB_FILENAME, TraceStore, resolve_db_path
+from lli.db import DEFAULT_DB_FILENAME, TraceStore, _is_legacy_session_dir, resolve_db_path
 from lli.net import detect_primary_ipv4, reachable_host_for_listen_host
 from lli.session_resolver import sanitize_slug
 
@@ -272,6 +273,13 @@ def resplit(
         console.print()
         console.print(table)
         console.print(f"\n[green]✓ Sessions saved under:[/] {output_dir}/")
+        if stats["sessions_created"] > 0:
+            escaped_dir = escape(output_dir)
+            console.print(
+                f"[dim]Tip:[/] Run [bold]lli import {escaped_dir}[/] "
+                "to load resplit sessions into SQLite (`lli.db`) for the Web UI and `lli stats`.",
+                soft_wrap=True,
+            )
 
     except FileNotFoundError:
         console.print(f"[red]Error:[/] Input file not found: {input_file}")
@@ -804,6 +812,12 @@ def export(
     ),
 )
 @click.option(
+    "--fallback",
+    type=click.Choice(["conversation_prefix", "idle_window", "unassigned", "ignore"]),
+    default=None,
+    help="Override fallback grouping strategy in auto watch mode",
+)
+@click.option(
     "--idle-timeout",
     type=int,
     default=None,
@@ -838,6 +852,7 @@ def watch(
     auto_mode: bool,
     manual_mode: bool,
     session_header: tuple[str, ...],
+    fallback: str | None,
     idle_timeout: int | None,
     db_path: str | None,
     save_raw_chunks: bool,
@@ -891,6 +906,8 @@ def watch(
     if session_header:
         cli_rules = [_parse_session_header_option(spec) for spec in session_header]
         config.session.rules = [*cli_rules, *config.session.rules]
+    if fallback is not None:
+        config.session.fallback = fallback  # type: ignore[assignment]
     if idle_timeout is not None:
         config.session.idle_timeout_seconds = idle_timeout
 
@@ -978,6 +995,7 @@ def watch(
 
     # Initialize watch manager before starting UI server so SQLite schema is ready
     watch_manager.initialize()
+    _warn_legacy_sessions_if_empty(Path(output_dir), watch_manager.store)
 
     # Launch UI server if requested
     if ui:
@@ -1283,6 +1301,7 @@ def serve(
     traces_dir = Path(output_dir)
     effective_db_path = resolve_db_path(traces_dir, db_path or config.storage.db_path)
     provider = StaticTracesProvider(output_dir=traces_dir, db_path=effective_db_path)
+    _warn_legacy_sessions_if_empty(traces_dir, provider.store)
 
     ui_url = f"http://{reachable_host_for_listen_host(host)}:{port}"
     console.print(
@@ -1302,6 +1321,27 @@ def serve(
         console.print("\n[cyan]Web UI stopped.[/]")
     finally:
         provider.close()
+
+
+def _count_legacy_session_dirs(traces_dir: Path) -> int:
+    """Count legacy JSON session subdirectories inside *traces_dir*."""
+    if not traces_dir.is_dir():
+        return 0
+    return sum(1 for p in traces_dir.iterdir() if p.is_dir() and _is_legacy_session_dir(p))
+
+
+def _warn_legacy_sessions_if_empty(traces_dir: Path, store: TraceStore) -> None:
+    """Warn when SQLite has no sessions while legacy JSON session folders exist."""
+    if not store.has_sessions() and (count := _count_legacy_session_dirs(traces_dir)) > 0:
+        folder_word = "folder" if count == 1 else "folders"
+        traces_str = escape(str(traces_dir))
+        db_str = escape(str(store.db_path))
+        console.print(
+            f"[yellow]⚠ Found {count} legacy JSON session {folder_word} in {traces_str}, "
+            f"while SQLite database {db_str} has no sessions yet.[/]\n"
+            f"  Migrate existing sessions with: [bold]lli import {traces_str}[/]\n",
+            soft_wrap=True,
+        )
 
 
 def _parse_session_header_option(spec: str) -> SessionRuleConfig:
