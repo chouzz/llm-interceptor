@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 export const Tooltip: React.FC<{ text: string; children: React.ReactNode }> = ({
   text,
@@ -22,14 +23,17 @@ export const Tooltip: React.FC<{ text: string; children: React.ReactNode }> = ({
       className="relative"
     >
       {children}
-      {show && text && (
-        <div
-          className="fixed z-50 max-w-md p-2 text-xs bg-slate-900 dark:bg-slate-700 text-white rounded-md shadow-lg whitespace-pre-wrap break-words"
-          style={{ left: position.x, top: position.y }}
-        >
-          {text}
-        </div>
-      )}
+      {show &&
+        text &&
+        createPortal(
+          <div
+            className="fixed z-50 pointer-events-none max-w-md p-2 text-xs bg-slate-900 dark:bg-slate-700 text-white rounded-md shadow-lg whitespace-pre-wrap break-words"
+            style={{ left: position.x, top: position.y }}
+          >
+            {text}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
