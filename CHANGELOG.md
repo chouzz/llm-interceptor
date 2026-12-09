@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-09
+
+### Fixed
+
+- **Legacy trace import discovery** - `lli import` now scans legacy default trace directories and supports hyphenated session timestamps (#127)
+- **Web UI sidebar session notes** - Included `session_note` in `/api/sessions` so sidebar notes render immediately without waiting for session details (#128)
+- **Web UI tooltip layering & favicon** - Portaled hover tooltips to `document.body` to avoid divider overlap (#129) and resized/renamed `cci-icon.png` to `lli-icon.png` for the favicon (#130)
+- **Trace-store log wording & Anthropic cache token totals** - Replaced hardcoded `watch mode` wording in `WatchManager` logs with neutral trace-store messages, included Anthropic `cache_read_input_tokens` and `cache_creation_input_tokens` in `total_tokens` across backend and UI, and added a SQLite v2 migration to backfill existing Anthropic sessions (#131)
+
 ## [3.0.0] - 2026-12-09
 
 ### Breaking Changes
