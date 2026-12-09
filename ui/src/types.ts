@@ -22,6 +22,7 @@ export interface AnnotationData {
 
 export interface WatchStatus {
   output_dir: string;
+  is_default_output_dir?: boolean;
   has_sessions: boolean;
   active: boolean;
   session_id: string | null;

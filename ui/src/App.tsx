@@ -88,6 +88,7 @@ const App: React.FC = () => {
           isLoadingList={isLoadingList}
           onToggleTheme={toggleTheme}
           outputDir={watchStatus?.output_dir ?? null}
+          isDefaultOutputDir={watchStatus?.is_default_output_dir ?? false}
           isRecording={watchStatus?.active ?? false}
           recordingSessionId={watchStatus?.session_id ?? null}
           watchMode={watchStatus?.mode ?? null}
