@@ -12,6 +12,7 @@ import lli.server
 from lli.cli import _warn_legacy_sessions_if_empty, console, main
 from lli.config import get_default_lli_dir, get_default_trace_dir, load_config
 from lli.db import TraceStore, resolve_db_path
+from lli.metadata import parse_session_timestamp
 from lli.server import StaticTracesProvider
 from lli.watch import AutoSessionManager, WatchManager
 
@@ -238,9 +239,12 @@ class TestDefaultHomeLliDir:
             legacy_root = tmp_path / "xdg_cache" / "llm-interceptor"
 
         session_id = "session_2026-04-20_18-09-07"
+        assert parse_session_timestamp(session_id) is not None
+        assert parse_session_timestamp("session_2026-04-20_18-09-07_abc") is not None
+
         session_dir = legacy_root / session_id
         session_dir.mkdir(parents=True, exist_ok=True)
-        (session_dir / "001_request_2026-04-20_18-09-07.json").write_text(
+        (session_dir / "001_request.json").write_text(
             json.dumps(
                 {
                     "url": "https://api.openai.com/v1/chat/completions",
