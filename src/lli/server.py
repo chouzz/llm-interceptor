@@ -97,6 +97,11 @@ class StaticTracesProvider:
         """Return the underlying SQLite TraceStore."""
         return self._store
 
+    @property
+    def watch_mode(self) -> str:
+        """Report auto mode so standalone serve matches default watch empty state."""
+        return "auto"
+
     def close(self) -> None:
         """Close any resources held by the provider."""
         self._store.close()
@@ -352,6 +357,10 @@ def create_app(traces: TracesSource) -> FastAPI:
         _validate_session_id(session_id)
         if state.traces.store.get_session(session_id) is None:
             raise HTTPException(status_code=404, detail="Session not found")
+
+        forget = getattr(state.traces, "forget_session", None)
+        if callable(forget):
+            forget(session_id)
 
         if not state.traces.store.delete_session(session_id):
             raise HTTPException(status_code=404, detail="Session not found")

@@ -184,6 +184,7 @@ class WatchAddon:
         seq = self._request_seqs.get(flow_id)
         is_auto = self._is_auto_mode()
         uses_sqlite = self._uses_sqlite()
+        response_handed_off = False
 
         try:
             # Check if this is a streaming response
@@ -245,6 +246,7 @@ class WatchAddon:
                         is_streaming=True,
                         chunk_count=len(sse_events),
                     )
+                    response_handed_off = True
                 elif uses_sqlite:
                     manual_mgr = self.watch_manager  # type: ignore[assignment]
                     resp_headers = self._mask_headers(dict(flow.response.headers))
@@ -290,6 +292,7 @@ class WatchAddon:
                         normalized_resp,
                         is_streaming=False,
                     )
+                    response_handed_off = True
                 elif uses_sqlite:
                     manual_mgr = self.watch_manager  # type: ignore[assignment]
                     normalized_resp = normalize_non_streaming_response(record)
@@ -304,6 +307,16 @@ class WatchAddon:
                     manual_mgr.write_record(record, session_id=session_id)
         except Exception as exc:
             self._logger.error("Failed to record response %s: %s", request_id[:8], exc)
+            if is_auto and not response_handed_off:
+                auto_mgr = self.watch_manager  # type: ignore[assignment]
+                try:
+                    auto_mgr.on_flow_error(session_id)
+                except Exception as cleanup_exc:
+                    self._logger.error(
+                        "Failed to release in-flight state for %s: %s",
+                        request_id[:8],
+                        cleanup_exc,
+                    )
         finally:
             self._cleanup_flow(flow_id)
 

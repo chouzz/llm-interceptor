@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from lli.server import create_app
+from lli.server import StaticTracesProvider, create_app
 from lli.watch import AutoSessionManager, WatchManager
 
 
@@ -23,6 +23,7 @@ def test_api_status_reports_output_dir_and_no_sessions(tmp_path: Path) -> None:
         assert payload["has_sessions"] is False
         assert payload["active"] is False
         assert payload["session_id"] is None
+        assert payload["mode"] == "manual"
     finally:
         watch_manager.shutdown()
 
@@ -97,3 +98,23 @@ def test_api_status_reports_auto_mode_and_active_sessions(tmp_path: Path) -> Non
         assert payload["has_sessions"] is True
     finally:
         auto_mgr.shutdown()
+
+
+def test_api_status_static_provider_reports_auto_mode(tmp_path: Path) -> None:
+    provider = StaticTracesProvider(output_dir=tmp_path)
+    try:
+        app = create_app(provider)
+        client = TestClient(app)
+
+        res = client.get("/api/status")
+        assert res.status_code == 200
+        payload = res.json()
+
+        assert payload["output_dir"] == str(tmp_path)
+        assert payload["has_sessions"] is False
+        assert payload["active"] is False
+        assert payload["session_id"] is None
+        assert payload["active_sessions"] == []
+        assert payload["mode"] == "auto"
+    finally:
+        provider.close()

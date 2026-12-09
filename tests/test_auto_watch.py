@@ -404,6 +404,95 @@ class TestAutoSessionManager:
         finally:
             mgr.shutdown()
 
+    @pytest.mark.parametrize("streaming", [True, False])
+    def test_response_parse_exception_releases_inflight_and_allows_idle_reap(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        streaming: bool,
+    ) -> None:
+        clock = FakeClock()
+        cfg = SessionConfig(
+            fallback="conversation_prefix",
+            fallback_idle_seconds=30,
+            idle_timeout_seconds=60,
+        )
+        mgr = AutoSessionManager(
+            output_dir=tmp_path,
+            session_config=cfg,
+            clock=clock,
+            reaper_interval=60.0,
+        )
+        mgr.initialize()
+        try:
+            config = LLIConfig(session=cfg, filter=FilterConfig(include_patterns=[r".*"]))
+            addon = WatchAddon(config, mgr, URLFilter(config.filter))
+            url = "https://api.openai.com/v1/chat/completions"
+            headers = {"User-Agent": "gw/JS 6.34.0"}
+            body = {"messages": [{"role": "user", "content": "parse fail turn"}]}
+
+            flow = _make_flow(
+                url,
+                headers,
+                body,
+                resp_headers=(
+                    {"Content-Type": "text/event-stream"}
+                    if streaming
+                    else {"Content-Type": "application/json"}
+                ),
+                resp_content=b'data: {"id":"1"}\n\n' if streaming else b'{"id":"1"}',
+            )
+            addon.request(flow)
+
+            assert len(mgr.active_session_ids) == 1
+            sid = mgr.active_session_ids[0]
+            state = mgr._sessions_by_id[sid]
+            prefix_entry = mgr.resolver._prefix_tracker._entries[state.canonical_key]
+            assert state.in_flight == 1
+            assert prefix_entry.in_flight == 1
+
+            def _raise(*_args: object, **_kwargs: object) -> object:
+                raise RuntimeError("simulated parse/merge failure")
+
+            if streaming:
+                monkeypatch.setattr(addon, "_parse_sse_body", _raise)
+            else:
+                monkeypatch.setattr("lli.proxy.normalize_non_streaming_response", _raise)
+
+            addon.response(flow)
+
+            assert state.in_flight == 0
+            assert prefix_entry.in_flight == 0
+            assert addon.in_flight_count() == 0
+
+            # Still below fallback_idle_seconds -> stays active
+            clock.advance(20)
+            assert mgr.reap_idle_sessions() == []
+
+            # Past fallback_idle_seconds -> closes cleanly and allows prefix rollover
+            clock.advance(20)
+            assert mgr.reap_idle_sessions() == [sid]
+            mgr.flush()
+            assert mgr.active_session_ids == []
+
+            follow_up = _make_flow(
+                url,
+                headers,
+                {
+                    "messages": [
+                        {"role": "user", "content": "parse fail turn"},
+                        {"role": "assistant", "content": "recovered"},
+                        {"role": "user", "content": "next turn"},
+                    ]
+                },
+            )
+            addon.request(follow_up)
+            addon.response(follow_up)
+            mgr.flush()
+            assert len(mgr.store.list_sessions()) == 2
+        finally:
+            mgr.shutdown()
+
     def test_magic_mock_watch_manager_stays_on_legacy_path(self) -> None:
         mock_mgr = MagicMock()
         mock_mgr.current_session_id = "manual-sess"
@@ -606,9 +695,7 @@ class TestAutoSessionManager:
 
             sessions = mgr.store.list_sessions()
             assert len(sessions) == 2
-            counts = sorted(
-                len(mgr.store.get_session_exchanges(str(s["id"]))) for s in sessions
-            )
+            counts = sorted(len(mgr.store.get_session_exchanges(str(s["id"]))) for s in sessions)
             assert counts == [1, 2]
         finally:
             mgr.shutdown()
@@ -749,9 +836,7 @@ class TestAutoSessionManager:
 
             sessions = mgr.store.list_sessions()
             assert len(sessions) == 2
-            counts = sorted(
-                len(mgr.store.get_session_exchanges(str(s["id"]))) for s in sessions
-            )
+            counts = sorted(len(mgr.store.get_session_exchanges(str(s["id"]))) for s in sessions)
             assert counts == [1, 3]
         finally:
             mgr.shutdown()
@@ -948,6 +1033,7 @@ class TestAutoSessionManager:
         finally:
             monkeypatch.undo()
             mgr.shutdown()
+
 
 class TestWatchCLISessionOptions:
     """Test CLI watch flags and config output for session mode."""

@@ -893,6 +893,25 @@ class AutoSessionManager:
             resolved_to_abort = state.resolved
         self.resolver.abort_request(resolved_to_abort)
 
+    def forget_session(self, session_id: str) -> None:
+        """Evict a deleted session from memory, flush queued writes, and clear resolver state."""
+        canonical_key: str | None = None
+        with self._lock:
+            state = self._sessions_by_id.pop(session_id, None)
+            if state is not None:
+                canonical_key = state.canonical_key
+                if self._sessions_by_key.get(state.canonical_key) is state:
+                    self._sessions_by_key.pop(state.canonical_key, None)
+
+        self.flush(timeout=5.0)
+
+        with self._lock:
+            lock = self._session_locks.pop(session_id, None)
+        if lock is not None:
+            lock.release()
+        if canonical_key is not None:
+            self.resolver.forget_canonical_key(canonical_key)
+
     def reap_idle_sessions(self) -> list[str]:
         """Soft-close active sessions whose idle period has elapsed with no in-flight flows."""
         if self._store is None:

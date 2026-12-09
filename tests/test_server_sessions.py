@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from lli.config import SessionConfig
 from lli.server import (
     StaticTracesProvider,
     _is_gemini_request,
@@ -14,7 +16,7 @@ from lli.server import (
     _validate_session_id,
     create_app,
 )
-from lli.watch import WatchManager
+from lli.watch import AutoSessionManager, WatchManager
 
 
 def _write_json(path: Path, payload: dict[str, object]) -> None:
@@ -873,3 +875,189 @@ def test_api_uuid_session_active_annotations_and_delete(tmp_path: Path) -> None:
         assert client.get(f"/api/sessions/{uuid_sid}").status_code == 404
     finally:
         watch_manager.shutdown()
+
+
+def test_delete_active_auto_session_flushes_writes_and_restarts_at_001(tmp_path: Path) -> None:
+    mgr = AutoSessionManager(output_dir=tmp_path, reaper_interval=60.0)
+    mgr.initialize()
+    try:
+        app = create_app(mgr)
+        client = TestClient(app)
+
+        headers = {"X-Claude-Code-Session-Id": "delete-explicit-uuid"}
+        url = "https://api.anthropic.com/v1/messages"
+
+        sid1, seq1 = mgr.on_request(
+            url,
+            headers,
+            {"model": "claude-sonnet-4-5", "messages": [{"role": "user", "content": "first"}]},
+            {
+                "type": "request",
+                "id": "req-del-1",
+                "timestamp": "2026-12-08T12:00:00Z",
+                "method": "POST",
+                "url": url,
+                "body": {
+                    "model": "claude-sonnet-4-5",
+                    "messages": [{"role": "user", "content": "first"}],
+                },
+            },
+        )
+        assert sid1 is not None and seq1 == 1
+
+        # Queue a slow background task ahead of on_response so delete must flush it first
+        mgr._enqueue_task(time.sleep, 0.05)
+        mgr.on_response(
+            sid1,
+            seq1,
+            {
+                "type": "response",
+                "request_id": "req-del-1",
+                "timestamp": "2026-12-08T12:00:01Z",
+                "status_code": 200,
+                "latency_ms": 50.0,
+                "body": {"content": [{"type": "text", "text": "old reply"}]},
+            },
+        )
+
+        del_res = client.delete(f"/api/sessions/{sid1}")
+        assert del_res.status_code == 200
+        assert del_res.json() == {"ok": True}
+
+        mgr.flush()
+        assert client.get("/api/sessions").json() == []
+        assert mgr.store.get_session(sid1) is None
+        assert mgr.active_session_ids == []
+
+        # Next request for the same session ID must start fresh at 001 (not resurrect at 002)
+        sid2, seq2 = mgr.on_request(
+            url,
+            headers,
+            {"model": "claude-sonnet-4-5", "messages": [{"role": "user", "content": "second"}]},
+            {
+                "type": "request",
+                "id": "req-del-2",
+                "timestamp": "2026-12-08T12:00:02Z",
+                "method": "POST",
+                "url": url,
+                "body": {
+                    "model": "claude-sonnet-4-5",
+                    "messages": [{"role": "user", "content": "second"}],
+                },
+            },
+        )
+        assert sid2 is not None and seq2 == 1
+        mgr.on_response(
+            sid2,
+            seq2,
+            {
+                "type": "response",
+                "request_id": "req-del-2",
+                "timestamp": "2026-12-08T12:00:03Z",
+                "status_code": 200,
+                "latency_ms": 40.0,
+                "body": {"content": [{"type": "text", "text": "fresh reply"}]},
+            },
+        )
+        mgr.flush()
+
+        sessions = client.get("/api/sessions").json()
+        assert len(sessions) == 1
+        assert sessions[0]["request_count"] == 1
+        exchanges = client.get(f"/api/sessions/{sid2}").json()["exchanges"]
+        assert [ex["sequence_id"] for ex in exchanges] == ["001"]
+        detail = client.get(f"/api/sessions/{sid2}/exchanges/001").json()
+        assert detail["pair"]["request"]["body"]["messages"][0]["content"] == "second"
+    finally:
+        mgr.shutdown()
+
+
+def test_delete_auto_session_clears_response_chain_and_prefix_state(tmp_path: Path) -> None:
+    cfg = SessionConfig(fallback="conversation_prefix", fallback_idle_seconds=180)
+    mgr = AutoSessionManager(output_dir=tmp_path, session_config=cfg, reaper_interval=60.0)
+    mgr.initialize()
+    try:
+        app = create_app(mgr)
+        client = TestClient(app)
+
+        url = "https://api.openai.com/v1/responses"
+        headers = {"User-Agent": "codex/1.0"}
+        turn1_body = {"input": [{"role": "user", "content": "start task"}]}
+        sid1, seq1 = mgr.on_request(
+            url,
+            headers,
+            turn1_body,
+            {
+                "type": "request",
+                "id": "req-chain-1",
+                "timestamp": "2026-12-08T12:00:00Z",
+                "method": "POST",
+                "url": url,
+                "body": turn1_body,
+            },
+        )
+        assert sid1 is not None and seq1 == 1
+        mgr.on_response(
+            sid1,
+            seq1,
+            {
+                "type": "response",
+                "request_id": "req-chain-1",
+                "timestamp": "2026-12-08T12:00:01Z",
+                "status_code": 200,
+                "latency_ms": 20.0,
+                "body": {"id": "resp_deleted_1", "object": "response", "output": []},
+            },
+        )
+        mgr.flush()
+
+        del_res = client.delete(f"/api/sessions/{sid1}")
+        assert del_res.status_code == 200
+        assert client.get("/api/sessions").json() == []
+
+        # A follow-up referencing the deleted previous_response_id AND matching the old prefix
+        # must start a brand new session at sequence 001 instead of resurrecting sid1.
+        turn2_body = {
+            "previous_response_id": "resp_deleted_1",
+            "input": [
+                {"role": "user", "content": "start task"},
+                {"role": "assistant", "content": "old answer"},
+                {"role": "user", "content": "next step"},
+            ],
+        }
+        sid2, seq2 = mgr.on_request(
+            url,
+            headers,
+            turn2_body,
+            {
+                "type": "request",
+                "id": "req-chain-2",
+                "timestamp": "2026-12-08T12:00:02Z",
+                "method": "POST",
+                "url": url,
+                "body": turn2_body,
+            },
+        )
+        assert sid2 is not None and sid2 != sid1 and seq2 == 1
+        mgr.on_response(
+            sid2,
+            seq2,
+            {
+                "type": "response",
+                "request_id": "req-chain-2",
+                "timestamp": "2026-12-08T12:00:03Z",
+                "status_code": 200,
+                "latency_ms": 20.0,
+                "body": {"id": "resp_fresh_1", "object": "response", "output": []},
+            },
+        )
+        mgr.flush()
+
+        sessions = client.get("/api/sessions").json()
+        assert len(sessions) == 1
+        assert sessions[0]["id"] == sid2
+        assert mgr.store.get_session(sid1) is None
+        exchanges = client.get(f"/api/sessions/{sid2}").json()["exchanges"]
+        assert [ex["sequence_id"] for ex in exchanges] == ["001"]
+    finally:
+        mgr.shutdown()
