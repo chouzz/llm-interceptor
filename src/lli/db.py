@@ -32,7 +32,7 @@ from lli.metadata import (
 )
 
 DEFAULT_DB_FILENAME = "lli.db"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _DDL_STATEMENTS: tuple[str, ...] = (
     """
@@ -301,9 +301,13 @@ class TraceStore:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     v_row = conn.execute("PRAGMA user_version").fetchone()
-                    if (int(v_row[0]) if v_row else 0) < SCHEMA_VERSION:
+                    db_version = int(v_row[0]) if v_row else 0
+                    if db_version < 1:
                         for stmt in _DDL_STATEMENTS:
                             conn.execute(stmt)
+                    if db_version < 2:
+                        self._migrate_v2_anthropic_total_tokens(conn)
+                    if db_version < SCHEMA_VERSION:
                         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                     conn.execute("COMMIT")
                 except Exception:
@@ -312,6 +316,38 @@ class TraceStore:
                     raise
             finally:
                 conn.close()
+
+    @staticmethod
+    def _migrate_v2_anthropic_total_tokens(conn: sqlite3.Connection) -> None:
+        """Backfill Anthropic cache tokens into saved exchange and session total_tokens."""
+        cursor = conn.execute(
+            """
+            UPDATE exchanges
+            SET total_tokens = COALESCE(input_tokens, 0)
+                             + COALESCE(output_tokens, 0)
+                             + COALESCE(cache_read_tokens, 0)
+                             + COALESCE(cache_write_tokens, 0)
+            WHERE provider = 'anthropic'
+              AND total_tokens = COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)
+              AND (COALESCE(cache_read_tokens, 0) > 0 OR COALESCE(cache_write_tokens, 0) > 0)
+            """
+        )
+        if cursor.rowcount > 0:
+            conn.execute(
+                """
+                UPDATE sessions
+                SET total_tokens = COALESCE(
+                    (SELECT SUM(COALESCE(e.total_tokens, 0))
+                     FROM exchanges e
+                     WHERE e.session_id = sessions.id),
+                    0
+                )
+                WHERE id IN (
+                    SELECT DISTINCT session_id FROM exchanges
+                    WHERE provider = 'anthropic' AND session_id IS NOT NULL
+                )
+                """
+            )
 
     @contextmanager
     def _connection(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:

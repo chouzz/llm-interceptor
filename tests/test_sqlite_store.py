@@ -1166,3 +1166,50 @@ def test_watch_manager_neutral_trace_store_logs(tmp_path: Path, capsys) -> None:
     assert "Initialized trace store at" in err
     assert "Trace store shutdown complete" in err
     assert "watch mode" not in err.lower()
+
+
+def test_v2_migration_backfills_anthropic_cache_tokens(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "legacy_v1.db"
+    store = TraceStore(db_path)
+    store.close()
+
+    # Simulate a v1 database with an Anthropic exchange whose total_tokens omitted cache tokens
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO sessions (
+                id, started_at, status, request_count, total_tokens, created_at, updated_at
+            )
+            VALUES ('sess-v1', '2026-12-08T12:00:00Z', 'completed', 1, 140, 1.0, 1.0)
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO exchanges (
+                id, session_id, sequence_num, sequence_id, timestamp, provider,
+                input_tokens, output_tokens, total_tokens,
+                cache_read_tokens, cache_write_tokens, created_at
+            )
+            VALUES ('ex-1', 'sess-v1', 1, '001', '2026-12-08T12:00:00Z', 'anthropic',
+                    100, 40, 140, 64, 16, 1.0)
+            """
+        )
+        conn.execute("PRAGMA user_version = 1")
+        conn.commit()
+    finally:
+        conn.close()
+
+    migrated = TraceStore(db_path)
+    try:
+        sess = migrated.get_session("sess-v1")
+        assert sess is not None
+        assert sess["total_tokens"] == 220
+
+        exchanges = migrated.get_session_exchanges("sess-v1")
+        assert len(exchanges) == 1
+        assert exchanges[0]["total_tokens"] == 220
+    finally:
+        migrated.close()
