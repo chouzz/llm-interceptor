@@ -11,7 +11,10 @@ from typing import Any
 
 from pydantic import BaseModel
 
-SESSION_ID_TIMESTAMP_RE = re.compile(r"^session_(\d{8}_\d{6})(?:_[a-zA-Z0-9][a-zA-Z0-9_-]{0,63})?$")
+SESSION_ID_TIMESTAMP_RE = re.compile(
+    r"^session_(\d{8}_\d{6}|\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})"
+    r"(?:_[a-zA-Z0-9][a-zA-Z0-9_-]{0,63})?$"
+)
 SPLIT_FILE_TIMESTAMP_RE = re.compile(
     r"^\d+_(?:request|response)_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})\.json$"
 )
@@ -71,8 +74,10 @@ def parse_session_timestamp(session_id: str) -> datetime | None:
     if not match:
         return None
 
+    raw_ts = match.group(1)
+    fmt = "%Y-%m-%d_%H-%M-%S" if "-" in raw_ts else "%Y%m%d_%H%M%S"
     try:
-        return datetime.strptime(match.group(1), "%Y%m%d_%H%M%S")
+        return datetime.strptime(raw_ts, fmt)
     except ValueError:
         return None
 

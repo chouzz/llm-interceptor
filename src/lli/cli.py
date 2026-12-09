@@ -26,7 +26,13 @@ from rich.table import Table
 from rich.text import Text
 
 from lli import __version__
-from lli.config import SessionRuleConfig, get_cert_info, get_default_trace_dir, load_config
+from lli.config import (
+    SessionRuleConfig,
+    get_cert_info,
+    get_default_trace_dir,
+    get_legacy_trace_dirs,
+    load_config,
+)
 from lli.db import DEFAULT_DB_FILENAME, TraceStore, _is_legacy_session_dir, resolve_db_path
 from lli.net import detect_primary_ipv4, reachable_host_for_listen_host
 from lli.session_resolver import sanitize_slug
@@ -613,9 +619,12 @@ def import_traces(
     Import legacy JSON session directories into SQLite (`lli.db`).
 
     SOURCE can be either a traces root directory containing session folders
-    or a single session directory. Defaults to the configured traces directory.
+    or a single session directory. When omitted, scans legacy default trace
+    locations (`./traces`, the pre-v3.0.0 OS trace directory, and `~/.lli`).
 
     Examples:
+
+        lli import
 
         lli import ./traces
 
@@ -625,23 +634,54 @@ def import_traces(
     config = load_config(ctx.obj.get("config_path"))
 
     expanded_output_dir = Path(output_dir).expanduser() if output_dir is not None else None
-    source_path = (
-        Path(source).expanduser()
-        if source is not None
-        else (expanded_output_dir if expanded_output_dir is not None else get_default_trace_dir())
-    )
     target_db = resolve_db_path(expanded_output_dir, db_path or config.storage.db_path)
 
-    console.print(f"[cyan]Importing:[/] {source_path} → {target_db}")
+    checked_candidates: list[Path] = []
+    if source is not None:
+        source_paths = [Path(source).expanduser()]
+    elif expanded_output_dir is not None:
+        source_paths = [expanded_output_dir]
+    else:
+        raw_candidates = [*get_legacy_trace_dirs(), get_default_trace_dir()]
+        seen: set[Path] = set()
+        for candidate in raw_candidates:
+            resolved = _safe_resolve(candidate)
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            checked_candidates.append(candidate)
+        source_paths = [
+            p for p in checked_candidates if p.is_dir() and _count_legacy_session_dirs(p) > 0
+        ]
 
-    store = TraceStore(target_db)
-    try:
-        stats_res = store.import_legacy_path(source_path, overwrite=overwrite)
-    except Exception as exc:
-        console.print(f"[red]Import failed:[/] {exc}")
-        sys.exit(1)
-    finally:
-        store.close()
+    stats_res = {
+        "sessions_imported": 0,
+        "sessions_skipped": 0,
+        "exchanges_imported": 0,
+        "annotations_imported": 0,
+        "errors": 0,
+    }
+
+    if not source_paths:
+        checked_display = ", ".join(escape(str(p)) for p in checked_candidates)
+        console.print(
+            f"[yellow]No legacy JSON session folders found in:[/] {checked_display}\n"
+            "Pass an explicit directory with [bold]lli import <path>[/] "
+            "if your sessions are stored elsewhere."
+        )
+    else:
+        store = TraceStore(target_db)
+        try:
+            for src in source_paths:
+                console.print(f"[cyan]Importing:[/] {src} → {target_db}")
+                res = store.import_legacy_path(src, overwrite=overwrite)
+                for key in stats_res:
+                    stats_res[key] += res[key]
+        except Exception as exc:
+            console.print(f"[red]Import failed:[/] {exc}")
+            sys.exit(1)
+        finally:
+            store.close()
 
     table = Table(title="Import Summary", show_header=False)
     table.add_column("Metric", style="cyan")
@@ -654,7 +694,8 @@ def import_traces(
 
     console.print()
     console.print(table)
-    console.print(f"\n[green]✓ Imported into:[/] {target_db}")
+    if source_paths:
+        console.print(f"\n[green]✓ Imported into:[/] {target_db}")
 
 
 @main.command()
@@ -1374,12 +1415,15 @@ def _warn_legacy_sessions_if_empty(traces_dir: Path, store: TraceStore) -> None:
     candidates: list[Path] = [traces_dir]
     default_dir = get_default_trace_dir()
     if _safe_resolve(traces_dir) == _safe_resolve(default_dir):
-        try:
-            cwd_traces = Path.cwd() / "traces"
-            if cwd_traces.is_dir() and _safe_resolve(cwd_traces) != _safe_resolve(traces_dir):
-                candidates.append(cwd_traces)
-        except OSError:
-            pass
+        seen = {_safe_resolve(traces_dir)}
+        for legacy_candidate in get_legacy_trace_dirs():
+            try:
+                resolved = _safe_resolve(legacy_candidate)
+                if legacy_candidate.is_dir() and resolved not in seen:
+                    seen.add(resolved)
+                    candidates.append(legacy_candidate)
+            except OSError:
+                pass
 
     for legacy_dir in candidates:
         count = _count_legacy_session_dirs(legacy_dir)
