@@ -237,7 +237,17 @@ def test_api_sessions_keep_stable_timestamp_when_directory_is_renamed(
         assert len(first_payload) == 1
         assert first_payload[0]["id"] == "renamed-by-user"
         assert first_payload[0]["timestamp"].startswith("2026-01-01T12:00:00")
+        assert first_payload[0]["session_note"] == "note"
         assert second_payload[0]["timestamp"] == first_payload[0]["timestamp"]
+
+        put_res = client.put(
+            "/api/sessions/renamed-by-user/annotations",
+            json={"session_note": "updated note", "requests": {"001": "req note"}},
+        )
+        assert put_res.status_code == 200
+        refreshed = client.get("/api/sessions")
+        assert refreshed.status_code == 200
+        assert refreshed.json()[0]["session_note"] == "updated note"
     finally:
         watch_manager.shutdown()
 

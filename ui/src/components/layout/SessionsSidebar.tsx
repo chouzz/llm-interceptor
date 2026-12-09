@@ -64,7 +64,7 @@ export const SessionsSidebar: React.FC<{
     const orderedSessions = isNewestFirst ? [...sessionList].reverse() : sessionList;
 
     return orderedSessions.map((session) => {
-      const sessionNote = annotations[session.id]?.session_note || '';
+      const sessionNote = annotations[session.id]?.session_note ?? session.session_note ?? '';
       const hasNote = sessionNote.length > 0;
       const isEditing = editingSessionNote === session.id;
       const isSelected = selectedSessionId === session.id;

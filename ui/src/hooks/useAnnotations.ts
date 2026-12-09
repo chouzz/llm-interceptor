@@ -82,10 +82,19 @@ export function useAnnotations(options: { apiBase: string }) {
   };
 
   const updateSessionNote = (sessionId: string, note: string) => {
-    const current = annotations[sessionId] || { session_note: '', requests: {} };
+    const existing = annotations[sessionId];
+    const current = existing || { session_note: '', requests: {} };
     const updated = { ...current, session_note: note };
     setAnnotations((prev) => ({ ...prev, [sessionId]: updated }));
-    debouncedSaveAnnotations(sessionId, updated);
+    if (existing) {
+      debouncedSaveAnnotations(sessionId, updated);
+      return;
+    }
+    void fetchAnnotations(sessionId).then((loaded) => {
+      const merged = { ...loaded, session_note: note };
+      setAnnotations((prev) => ({ ...prev, [sessionId]: merged }));
+      debouncedSaveAnnotations(sessionId, merged);
+    });
   };
 
   const updateRequestNote = (sessionId: string, sequenceId: string, note: string) => {
