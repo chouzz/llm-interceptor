@@ -1,40 +1,37 @@
 """
 Watch mode for LLM Interceptor.
 
-Provides continuous capture with session management:
-- IDLE: Monitor traffic without session assignment
-- RECORDING: Capture traffic with session ID injection
-- PROCESSING: Extract, merge, and split session data
+Provides continuous capture with SQLite storage:
+- WatchManager: legacy manual mode (IDLE / RECORDING / PROCESSING) and `lli run`
+- AutoSessionManager: automatic session-ID-based concurrent capture
 """
 
 from __future__ import annotations
 
+import errno
 import functools
-import json
+import hashlib
 import os
 import queue
-import re
+import sqlite3
 import sys
 import tempfile
 import threading
-import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal, TextIO
-from uuid import uuid4
+from typing import Any, Literal
 
 from lli.config import MaskingConfig, SessionConfig, get_default_trace_dir
+from lli.db import TraceStore, resolve_db_path
 from lli.logger import get_logger
 from lli.session_resolver import ResolvedSession, SessionResolver, make_session_dir_name
 
-SESSION_METADATA_FILE = "session_meta.json"
-
 
 class WatchState(Enum):
-    """State machine states for watch mode."""
+    """State machine states for manual watch mode."""
 
     IDLE = "IDLE"
     RECORDING = "RECORDING"
@@ -43,206 +40,69 @@ class WatchState(Enum):
 
 @dataclass
 class SessionContext:
-    """
-    Metadata for a recording session.
-
-    Tracks the session ID, timestamps, and file offsets
-    for extracting session data from the global log.
-    """
+    """Metadata for an active recording session."""
 
     session_id: str
     start_time: datetime
-    start_offset: int = 0
-    end_offset: int = 0
     end_time: datetime | None = None
     request_count: int = 0
 
-    @property
-    def directory_name(self) -> str:
-        """Generate directory name for this session."""
-        return self.session_id
+
+def _parse_meta_datetime(raw: Any) -> datetime | None:
+    """Parse an ISO datetime string stored in SQLite."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    try:
+        return datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
 
 
-class GlobalLogger:
-    """
-    Thread-safe global log writer with offset tracking.
-
-    Writes all captured traffic to a single JSONL file,
-    providing methods to:
-    - Write records with session ID injection
-    - Track file position (byte offset)
-    - Extract segments between two offsets
-    """
-
-    def __init__(self, filepath: str | Path):
-        """
-        Initialize the global logger.
-
-        Args:
-            filepath: Path to the global JSONL log file
-        """
-        self.filepath = Path(filepath)
-        self._file: TextIO | None = None
-        self._lock = threading.Lock()
-        self._logger = get_logger()
-
-        # Ensure parent directory exists
-        self.filepath.parent.mkdir(parents=True, exist_ok=True)
-
-    def open(self) -> None:
-        """Open the log file for appending."""
-        if self._file is None:
-            self._file = open(self.filepath, "a", encoding="utf-8")
-            self._logger.debug("Opened global log: %s", self.filepath)
-
-    def close(self) -> None:
-        """Close the log file."""
-        if self._file:
-            self._file.flush()
-            self._file.close()
-            self._file = None
-            self._logger.debug("Closed global log: %s", self.filepath)
-
-    def __enter__(self) -> GlobalLogger:
-        """Context manager entry."""
-        self.open()
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        """Context manager exit."""
-        self.close()
-
-    def write_record(self, data: dict[str, Any]) -> None:
-        """
-        Write a record to the global log.
-
-        The record is immediately flushed to disk for durability.
-
-        Args:
-            data: Dictionary to write as JSON line
-        """
-        with self._lock:
-            if self._file is None:
-                raise RuntimeError("GlobalLogger not opened. Call open() first.")
-
-            json_line = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-            self._file.write(json_line + "\n")
-            self._file.flush()
-
-    def get_current_offset(self) -> int:
-        """
-        Get the current file position (byte offset).
-
-        Returns:
-            Current byte position at end of file
-        """
-        with self._lock:
-            if self._file is None:
-                raise RuntimeError("GlobalLogger not opened. Call open() first.")
-            return self._file.tell()
-
-    def extract_segment(
-        self,
-        start_offset: int,
-        end_offset: int,
-        dest_path: str | Path,
-        filter_control_frames: bool = True,
-    ) -> int:
-        """
-        Extract data between two offsets to a destination file.
-
-        Uses file seek operations for efficient extraction without
-        loading the entire log into memory.
-
-        Args:
-            start_offset: Starting byte position
-            end_offset: Ending byte position
-            dest_path: Path to write extracted data
-            filter_control_frames: If True, skip control frames (_meta_type)
-
-        Returns:
-            Number of data records extracted
-        """
-        dest_path = Path(dest_path)
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-
-        record_count = 0
-
-        with (
-            open(self.filepath, encoding="utf-8") as src,
-            open(dest_path, "w", encoding="utf-8") as dst,
-        ):
-            src.seek(start_offset)
-            current_pos = start_offset
-
-            while current_pos < end_offset:
-                line = src.readline()
-                if not line:
-                    break
-
-                current_pos = src.tell()
-
-                # Skip empty lines
-                line = line.strip()
-                if not line:
-                    continue
-
-                # Filter control frames if requested
-                if filter_control_frames and "_meta_type" in line:
-                    continue
-
-                # Write data line to destination
-                dst.write(line + "\n")
-                record_count += 1
-
-        self._logger.info(
-            "Extracted %d records from offset %d-%d to %s",
-            record_count,
-            start_offset,
-            end_offset,
-            dest_path,
-        )
-
-        return record_count
+def _elapsed_seconds(now: datetime, earlier: datetime) -> float:
+    """Compute elapsed seconds safely across naive/aware datetimes."""
+    if now.tzinfo is not None and earlier.tzinfo is None:
+        earlier = earlier.replace(tzinfo=now.tzinfo)
+    elif now.tzinfo is None and earlier.tzinfo is not None:
+        earlier = earlier.replace(tzinfo=None)
+    return (now - earlier).total_seconds()
 
 
 class WatchManager:
     """
-    Main controller for watch mode operation.
+    Main controller for manual watch mode and `lli run` capture.
 
-    Manages the state machine and coordinates:
-    - Session lifecycle (start/stop recording)
-    - Global logger operations
-    - Session data extraction and processing
+    Manages the IDLE/RECORDING/PROCESSING state machine and persists
+    captured sessions and exchanges into SQLite via TraceStore.
     """
 
-    def __init__(self, output_dir: str | Path | None = None, port: int = 9090):
-        """
-        Initialize the watch manager.
-
-        Args:
-            output_dir: Root directory for all output files (default: auto-detected)
-            port: Proxy server port
-        """
+    def __init__(
+        self,
+        output_dir: str | Path | None = None,
+        port: int = 9090,
+        *,
+        db_path: str | Path | None = None,
+        save_raw_chunks: bool = False,
+        capture_idle: bool = False,
+    ) -> None:
+        """Initialize the watch manager."""
         self.output_dir = Path(output_dir) if output_dir else get_default_trace_dir()
         self.port = port
+        self.db_path = resolve_db_path(self.output_dir, db_path)
+        self.save_raw_chunks = save_raw_chunks
+        self.capture_idle = capture_idle
         self._logger = get_logger()
         self.is_auto_mode = False
+        self.uses_sqlite = True
 
-        # State management
         self._state = WatchState.IDLE
         self._state_lock = threading.Lock()
         self._current_session: SessionContext | None = None
         self._session_seq = 1
 
-        # Global log setup
-        # Microsecond suffix keeps files distinct when multiple capture
-        # processes (e.g. concurrent `lli run`) share the same output root.
-        self._global_log_name = f"all_captured_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.jsonl"
-        self._global_log_path = self.output_dir / self._global_log_name
-        self._global_logger: GlobalLogger | None = None
+        self._store_lock = threading.Lock()
+        self._store: TraceStore | None = None
 
-        # Ensure output directory exists
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
     @property
@@ -275,111 +135,128 @@ class WatchManager:
         return [session.session_id] if session else []
 
     @property
-    def global_log_path(self) -> Path:
-        """Path to the global log file."""
-        return self._global_log_path
-
-    @property
     def next_session_id(self) -> int:
         """Next session sequence number."""
         return self._session_seq
 
+    @property
+    def store(self) -> TraceStore:
+        """Return the active TraceStore, lazily opening it if accessed before initialize()."""
+        with self._store_lock:
+            if self._store is None:
+                self._store = TraceStore(self.db_path)
+            return self._store
+
     def initialize(self) -> None:
-        """Initialize the global logger."""
-        self._global_logger = GlobalLogger(self._global_log_path)
-        self._global_logger.open()
-        self._logger.info("Initialized watch mode, logging to %s", self._global_log_path)
+        """Initialize the SQLite trace store."""
+        with self._store_lock:
+            if self._store is None:
+                self._store = TraceStore(self.db_path)
+        self._logger.info("Initialized watch mode, database at %s", self.db_path)
 
     def shutdown(self) -> None:
         """Clean up resources."""
-        if self._global_logger:
-            self._global_logger.close()
-            self._global_logger = None
+        with self._store_lock:
+            if self._store is not None:
+                self._store.close()
+                self._store = None
         self._logger.info("Watch mode shutdown complete")
 
-    def write_record(self, record: dict[str, Any], session_id: str | None = None) -> None:
-        """
-        Write a record to the global log with session ID injection.
-
-        Args:
-            record: Record data to write
-            session_id: Optional session ID to override the current one.
-                      Used for responses to requests that started in a previous session.
-        """
-        if not self._global_logger:
+    def record_request(
+        self,
+        record: dict[str, Any],
+        session_id: str | None = None,
+    ) -> tuple[str, str] | None:
+        """Persist an intercepted request record to SQLite."""
+        if self._store is None:
             raise RuntimeError("WatchManager not initialized. Call initialize() first.")
 
-        # Inject session ID: use provided one, or current one, or None
-        if session_id is None:
-            session_id = self.current_session_id
+        target_session_id = session_id if session_id is not None else self.current_session_id
+        if target_session_id is None and not self.capture_idle:
+            return None
 
-        # Maintain per-session request count (for watch-mode status output).
-        # Only count actual request records for the currently active recording session.
-        if record.get("type") == "request":
+        if target_session_id is not None:
             with self._state_lock:
                 if (
                     self._state == WatchState.RECORDING
                     and self._current_session is not None
-                    and session_id == self._current_session.session_id
+                    and target_session_id == self._current_session.session_id
                 ):
                     self._current_session.request_count += 1
 
-        record_with_session = {"_session_id": session_id, **record}
+        return self._store.record_request(record, session_id=target_session_id)
 
-        self._global_logger.write_record(record_with_session)
+    def record_response(
+        self,
+        record: dict[str, Any],
+        *,
+        request_id: str,
+        session_id: str | None = None,
+        raw_chunks: list[dict[str, Any]] | None = None,
+        is_streaming: bool = False,
+        chunk_count: int | None = None,
+    ) -> None:
+        """Persist an intercepted response record to SQLite."""
+        if self._store is None:
+            raise RuntimeError("WatchManager not initialized. Call initialize() first.")
 
-    def start_recording(self) -> SessionContext:
+        if session_id is None and not self.capture_idle:
+            return
+
+        self._store.record_response(
+            record,
+            request_id=request_id,
+            session_id=session_id,
+            raw_chunks=raw_chunks if self.save_raw_chunks else None,
+            is_streaming=is_streaming,
+            chunk_count=chunk_count,
+        )
+
+    def write_record(self, record: dict[str, Any], session_id: str | None = None) -> None:
+        """Compatibility wrapper routing request/response dicts to SQLite."""
+        record_type = record.get("type")
+        if record_type == "request":
+            self.record_request(record, session_id=session_id)
+        elif record_type == "response":
+            req_id = str(record.get("request_id") or "")
+            self.record_response(record, request_id=req_id, session_id=session_id)
+
+    def start_recording(self, *, source: str = "watch") -> SessionContext:
         """
         Start a new recording session.
 
         Transitions from IDLE to RECORDING state.
-
-        Returns:
-            The newly created SessionContext
-
-        Raises:
-            RuntimeError: If not in IDLE state
         """
         with self._state_lock:
             if self._state != WatchState.IDLE:
                 raise RuntimeError(f"Cannot start recording from {self._state} state")
 
-            if not self._global_logger:
+            if self._store is None:
                 raise RuntimeError("WatchManager not initialized")
 
-            # Generate session ID (timestamp-based for easy identification).
-            # A microsecond suffix makes IDs collision-proof even when several
-            # capture processes record into the same output directory
-            # concurrently (session directories are only created at processing
-            # time, so a plain-second timestamp could collide).
             def _candidate_id(moment: datetime) -> str:
                 return f"session_{moment.strftime('%Y%m%d_%H%M%S')}_{moment.microsecond:06d}"
 
-            timestamp = datetime.now()
-            session_id = _candidate_id(timestamp)
-
-            while (self.output_dir / session_id).exists():
-                from datetime import timedelta
-
-                timestamp += timedelta(microseconds=1)
+            timestamp = datetime.now(timezone.utc)
+            capture_mode = "run" if source == "run" else "manual"
+            while True:
                 session_id = _candidate_id(timestamp)
+                if self._store.session_exists(session_id):
+                    timestamp += timedelta(microseconds=1)
+                    continue
+                try:
+                    self._store.create_session(
+                        session_id,
+                        source=source,
+                        capture_mode=capture_mode,
+                        status="recording",
+                        started_at=timestamp.isoformat(),
+                    )
+                    break
+                except sqlite3.IntegrityError:
+                    timestamp += timedelta(microseconds=1)
 
-            # Write start marker
-            start_marker = {
-                "_meta_type": "session_start",
-                "session_id": session_id,
-                "timestamp": timestamp.isoformat(),
-            }
-            self._global_logger.write_record(start_marker)
-
-            # Record offset AFTER the start marker
-            start_offset = self._global_logger.get_current_offset()
-
-            # Create session context
-            session = SessionContext(
-                session_id=session_id, start_time=timestamp, start_offset=start_offset
-            )
-
+            session = SessionContext(session_id=session_id, start_time=timestamp)
             self._current_session = session
             self._state = WatchState.RECORDING
 
@@ -387,210 +264,121 @@ class WatchManager:
             return session
 
     def stop_recording(self) -> SessionContext:
-        """
-        Stop the current recording session.
-
-        Transitions from RECORDING to PROCESSING state.
-
-        Returns:
-            The completed SessionContext with end offset
-
-        Raises:
-            RuntimeError: If not in RECORDING state
-        """
+        """Stop the current recording session (RECORDING -> PROCESSING)."""
         with self._state_lock:
             if self._state != WatchState.RECORDING:
                 raise RuntimeError(f"Cannot stop recording from {self._state} state")
 
-            if not self._global_logger or not self._current_session:
+            if self._store is None or self._current_session is None:
                 raise RuntimeError("Invalid state: no active session")
 
             session = self._current_session
-
-            # Record end offset BEFORE the end marker
-            session.end_offset = self._global_logger.get_current_offset()
-            session.end_time = datetime.now()
-
-            # Write end marker
-            end_marker = {
-                "_meta_type": "session_end",
-                "session_id": session.session_id,
-                "timestamp": session.end_time.isoformat(),
-            }
-            self._global_logger.write_record(end_marker)
-
+            session.end_time = datetime.now(timezone.utc)
             self._state = WatchState.PROCESSING
 
-            self._logger.info(
-                "Stopped recording session: %s (offset %d-%d)",
-                session.session_id,
-                session.start_offset,
-                session.end_offset,
-            )
+            self._logger.info("Stopped recording session: %s", session.session_id)
             return session
 
     def cancel_recording(self) -> SessionContext:
-        """
-        Cancel the current recording session without processing.
-
-        Transitions from RECORDING back to IDLE state, clears the current
-        session, and advances the session counter.
-
-        Note:
-            Captured traffic remains in the global log, but no session directory
-            is created and no merge/split processing is performed.
-
-        Returns:
-            The cancelled SessionContext with end offset/time set.
-
-        Raises:
-            RuntimeError: If not in RECORDING state
-        """
+        """Cancel the current recording session (RECORDING -> IDLE)."""
         with self._state_lock:
             if self._state != WatchState.RECORDING:
                 raise RuntimeError(f"Cannot cancel recording from {self._state} state")
 
-            if not self._global_logger or not self._current_session:
+            if self._store is None or self._current_session is None:
                 raise RuntimeError("Invalid state: no active session")
 
             session = self._current_session
+            session.end_time = datetime.now(timezone.utc)
+            self._store.cancel_session(session.session_id, ended_at=session.end_time.isoformat())
 
-            # Record end offset/time at moment of cancellation
-            session.end_offset = self._global_logger.get_current_offset()
-            session.end_time = datetime.now()
-
-            # Write cancel marker
-            cancel_marker = {
-                "_meta_type": "session_cancelled",
-                "session_id": session.session_id,
-                "timestamp": session.end_time.isoformat(),
-            }
-            self._global_logger.write_record(cancel_marker)
-
-            # Transition back to IDLE without processing
             self._current_session = None
             self._session_seq += 1
             self._state = WatchState.IDLE
 
-            self._logger.info(
-                "Cancelled recording session: %s (offset %d-%d)",
-                session.session_id,
-                session.start_offset,
-                session.end_offset,
-            )
+            self._logger.info("Cancelled recording session: %s", session.session_id)
             return session
 
     def process_session(self, session: SessionContext) -> Path:
-        """
-        Process a completed session.
-
-        Extracts session data, runs merge and split operations.
-        Split output files are placed directly in the session directory.
-        Transitions from PROCESSING to IDLE state.
-
-        Args:
-            session: The session to process
-
-        Returns:
-            Path to the session output directory
-
-        Raises:
-            RuntimeError: If not in PROCESSING state
-        """
+        """Finalize a completed session in SQLite and return the database path."""
         with self._state_lock:
             if self._state != WatchState.PROCESSING:
                 raise RuntimeError(f"Cannot process session from {self._state} state")
 
-        if not self._global_logger:
+        if self._store is None:
             raise RuntimeError("WatchManager not initialized")
 
-        # Create session directory
-        session_dir = self.output_dir / session.directory_name
-        session_dir.mkdir(parents=True, exist_ok=True)
-        metadata_path = session_dir / SESSION_METADATA_FILE
-        metadata_path.write_text(
-            json.dumps(
-                {
-                    "session_id": session.session_id,
-                    "started_at": session.start_time.isoformat(),
-                    "ended_at": session.end_time.isoformat() if session.end_time else None,
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
+        end_iso = session.end_time.isoformat() if session.end_time else None
+        self._store.finish_session(session.session_id, ended_at=end_iso, status="completed")
 
-        # Use temporary files for intermediate processing
-        with tempfile.TemporaryDirectory() as temp_dir:
-            temp_path = Path(temp_dir)
-            raw_path = temp_path / "raw.jsonl"
-            merged_path = temp_path / "merged.jsonl"
-
-            # Extract raw data to temp file
-            record_count = self._global_logger.extract_segment(
-                session.start_offset, session.end_offset, raw_path, filter_control_frames=True
-            )
-
-            self._logger.info(
-                "Extracted %d records for session %s", record_count, session.session_id
-            )
-
-            # Run merge and split if records exist
-            if record_count > 0:
-                from lli.merger import merge_streams
-
-                try:
-                    merge_stats = merge_streams(
-                        raw_path, merged_path, session_id=session.session_id
-                    )
-                    self._logger.info(
-                        "Merged %d requests (%d streaming, %d non-streaming)",
-                        merge_stats["total_requests"],
-                        merge_stats["streaming_requests"],
-                        merge_stats["non_streaming_requests"],
-                    )
-
-                    # Run split - output directly to session directory
-                    from lli.splitter import split_records
-
-                    split_stats = split_records(merged_path, session_dir)
-                    self._logger.info(
-                        "Split into %d request files, %d response files",
-                        split_stats["request_files"],
-                        split_stats["response_files"],
-                    )
-                except Exception as e:
-                    self._logger.error("Error processing session: %s", e)
-
-        # Transition back to IDLE
         with self._state_lock:
             self._current_session = None
             self._session_seq += 1
             self._state = WatchState.IDLE
 
         self._logger.info("Session %s processing complete", session.session_id)
-        return session_dir
-
-    def get_session_dir(self, session: SessionContext) -> Path:
-        """Get the output directory path for a session."""
-        return self.output_dir / session.directory_name
+        return self.db_path
 
 
-_SPLIT_SEQ_RE = re.compile(r"^(\d+)_(request|response)_")
+_IN_PROCESS_LOCK_GUARD = threading.Lock()
+_IN_PROCESS_SESSION_LOCKS: set[tuple[str, str]] = set()
+_MAX_SESSION_CLAIM_ATTEMPTS = 10_000
 
 
-class _SessionDirLock:
-    """Cross-process non-blocking advisory file lock for a session directory."""
+def _lock_root_dir() -> Path:
+    """Return a user-scoped directory under temp for session lock files."""
+    getuid = getattr(os, "getuid", None)
+    if callable(getuid):
+        return Path(tempfile.gettempdir()) / f"lli-session-locks-{getuid()}"
+    return Path(tempfile.gettempdir()) / "lli-session-locks"
 
-    def __init__(self, file_obj: Any) -> None:
+
+def _is_lock_busy_oserror(exc: OSError) -> bool:
+    """Return True only when an OS lock syscall failed due to active contention."""
+    if isinstance(exc, BlockingIOError):
+        return True
+    busy_errnos = {errno.EAGAIN, errno.EACCES}
+    for attr in ("EWOULDBLOCK", "EDEADLK"):
+        val = getattr(errno, attr, None)
+        if isinstance(val, int):
+            busy_errnos.add(val)
+    return exc.errno in busy_errnos
+
+
+class _SessionOwnershipLock:
+    """In-process and cross-process exclusive ownership lock for an auto session."""
+
+    def __init__(self, file_obj: Any, lock_key: tuple[str, str]) -> None:
         self._file: Any = file_obj
+        self._lock_key: tuple[str, str] | None = lock_key
 
     @classmethod
-    def try_acquire(cls, lock_path: Path) -> _SessionDirLock | None:
-        """Attempt to acquire an exclusive non-blocking lock on lock_path."""
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        fh = open(lock_path, "a+b")
+    def try_acquire(cls, db_path: Path, session_id: str) -> _SessionOwnershipLock | None:
+        """Attempt to acquire exclusive non-blocking ownership of (db_path, session_id)."""
+        db_resolved = str(db_path.resolve())
+        lock_key = (db_resolved, session_id)
+        with _IN_PROCESS_LOCK_GUARD:
+            if lock_key in _IN_PROCESS_SESSION_LOCKS:
+                return None
+            _IN_PROCESS_SESSION_LOCKS.add(lock_key)
+
+        db_digest = hashlib.sha256(db_resolved.encode("utf-8")).hexdigest()[:16]
+        sid_digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:24]
+        lock_path = _lock_root_dir() / db_digest / f"{sid_digest}.lock"
+        fh: Any = None
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(lock_path, "a+b")
+        except Exception:
+            if fh is not None:
+                try:
+                    fh.close()
+                except OSError:
+                    pass
+            with _IN_PROCESS_LOCK_GUARD:
+                _IN_PROCESS_SESSION_LOCKS.discard(lock_key)
+            raise
+
         try:
             if sys.platform == "win32":
                 import msvcrt
@@ -605,118 +393,49 @@ class _SessionDirLock:
                 import fcntl
 
                 fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return cls(fh)
-        except OSError:
-            fh.close()
-            return None
+            return cls(fh, lock_key)
+        except OSError as exc:
+            try:
+                fh.close()
+            except OSError:
+                pass
+            with _IN_PROCESS_LOCK_GUARD:
+                _IN_PROCESS_SESSION_LOCKS.discard(lock_key)
+            if _is_lock_busy_oserror(exc):
+                return None
+            raise
 
     def release(self) -> None:
-        """Release the advisory lock and close the underlying handle."""
-        if self._file is None:
-            return
-        try:
-            if sys.platform == "win32":
-                import msvcrt
+        """Release both OS and in-process ownership locks."""
+        fh = self._file
+        lock_key = self._lock_key
+        self._file = None
+        self._lock_key = None
+        if fh is not None:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
 
+                    try:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+                else:
+                    import fcntl
+
+                    try:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+            finally:
                 try:
-                    self._file.seek(0)
-                    msvcrt.locking(self._file.fileno(), msvcrt.LK_UNLCK, 1)
+                    fh.close()
                 except OSError:
                     pass
-            else:
-                import fcntl
-
-                try:
-                    fcntl.flock(self._file.fileno(), fcntl.LOCK_UN)
-                except OSError:
-                    pass
-        finally:
-            try:
-                self._file.close()
-            except OSError:
-                pass
-            self._file = None
-
-
-def _scan_session_dir_counters(session_dir: Path) -> tuple[int, int]:
-    """Return (max_seq, request_count) from split JSON files inside session_dir."""
-    max_seq = 0
-    req_count = 0
-    if not session_dir.exists():
-        return 0, 0
-    for json_file in session_dir.glob("*.json"):
-        match = _SPLIT_SEQ_RE.match(json_file.name)
-        if not match:
-            continue
-        seq_num = int(match.group(1))
-        if seq_num > max_seq:
-            max_seq = seq_num
-        if match.group(2) == "request":
-            req_count += 1
-    return max_seq, req_count
-
-
-def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    """Atomically write JSON to disk, retrying transient Windows file-lock errors."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.parent / f".{path.name}.{uuid4().hex[:8]}.tmp"
-    try:
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-            f.flush()
-        for attempt in range(5):
-            try:
-                os.replace(tmp_path, path)
-                return
-            except PermissionError:
-                if attempt == 4:
-                    raise
-                time.sleep(0.01)
-    finally:
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
-
-
-def _format_record_filename(seq: int, record_type: str, timestamp: Any) -> str:
-    """Format split exchange filename matching RecordSplitter convention."""
-    ts_str: str | None = None
-    if isinstance(timestamp, str):
-        ts = timestamp.rstrip("Z").replace("+00:00", "")
-        if ts.endswith("Z"):
-            ts = ts[:-1]
-        try:
-            ts_str = datetime.fromisoformat(ts).strftime("%Y-%m-%d_%H-%M-%S")
-        except ValueError:
-            ts_str = None
-    elif isinstance(timestamp, datetime):
-        ts_str = timestamp.strftime("%Y-%m-%d_%H-%M-%S")
-
-    if ts_str is None:
-        ts_str = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
-    return f"{seq:03d}_{record_type}_{ts_str}.json"
-
-
-def _parse_meta_datetime(raw: Any) -> datetime | None:
-    """Parse an ISO datetime string from session_meta.json."""
-    if not isinstance(raw, str) or not raw:
-        return None
-    normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
-    try:
-        return datetime.fromisoformat(normalized)
-    except ValueError:
-        return None
-
-
-def _elapsed_seconds(now: datetime, earlier: datetime) -> float:
-    """Compute elapsed seconds safely across naive/aware datetimes."""
-    if now.tzinfo is not None and earlier.tzinfo is None:
-        earlier = earlier.replace(tzinfo=now.tzinfo)
-    elif now.tzinfo is None and earlier.tzinfo is not None:
-        earlier = earlier.replace(tzinfo=None)
-    return (now - earlier).total_seconds()
+        if lock_key is not None:
+            with _IN_PROCESS_LOCK_GUARD:
+                _IN_PROCESS_SESSION_LOCKS.discard(lock_key)
 
 
 @dataclass
@@ -730,7 +449,6 @@ class AutoSessionState:
     rule: str
     match_source: str
     is_explicit: bool
-    session_dir: Path
     started_at: datetime
     last_activity_at: datetime
     allow_rollover: bool = False
@@ -742,7 +460,7 @@ class AutoSessionState:
     resolved: ResolvedSession | None = None
 
     def to_meta_dict(self) -> dict[str, Any]:
-        """Serialize session state into session_meta.json payload."""
+        """Serialize session state into a metadata dictionary for SQLite upsert."""
         return {
             "session_id": self.session_id,
             "canonical_key": self.canonical_key,
@@ -764,8 +482,8 @@ class AutoSessionManager:
 
     Routes requests to logical sessions using SessionResolver, assigns
     per-session sequence numbers at request start (preserving order across
-    concurrent/out-of-order responses), logs raw records to GlobalLogger,
-    and materializes split JSON files asynchronously via a background writer.
+    concurrent/out-of-order responses), and persists records asynchronously
+    to SQLite via a sequential background writer thread.
     """
 
     def __init__(
@@ -773,16 +491,23 @@ class AutoSessionManager:
         output_dir: str | Path | None = None,
         port: int = 9090,
         session_config: SessionConfig | None = None,
-        masking_config: MaskingConfig | None = None,
         *,
+        masking_config: MaskingConfig | None = None,
+        db_path: str | Path | None = None,
+        save_raw_chunks: bool = False,
+        capture_idle: bool = False,
         clock: Callable[[], datetime] | None = None,
         reaper_interval: float | None = None,
     ) -> None:
         self.output_dir = Path(output_dir) if output_dir else get_default_trace_dir()
         self.port = port
+        self.db_path = resolve_db_path(self.output_dir, db_path)
+        self.save_raw_chunks = save_raw_chunks
+        self.capture_idle = capture_idle
         self.session_config = session_config or SessionConfig()
         self.masking_config = masking_config
         self.is_auto_mode = True
+        self.uses_sqlite = True
         self._now = clock or (lambda: datetime.now(timezone.utc))
         self.resolver = SessionResolver(
             self.session_config,
@@ -794,11 +519,10 @@ class AutoSessionManager:
         self._lock = threading.Lock()
         self._sessions_by_key: dict[str, AutoSessionState] = {}
         self._sessions_by_id: dict[str, AutoSessionState] = {}
-        self._session_locks: dict[str, _SessionDirLock] = {}
+        self._session_locks: dict[str, _SessionOwnershipLock] = {}
 
-        self._global_log_name = f"all_captured_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.jsonl"
-        self._global_log_path = self.output_dir / self._global_log_name
-        self._global_logger: GlobalLogger | None = None
+        self._store_lock = threading.Lock()
+        self._store: TraceStore | None = None
 
         self._write_queue: queue.Queue[Callable[[], None] | None] = queue.Queue()
         self._writer_thread: threading.Thread | None = None
@@ -821,9 +545,12 @@ class AutoSessionManager:
         return "auto"
 
     @property
-    def global_log_path(self) -> Path:
-        """Path to the global log file."""
-        return self._global_log_path
+    def store(self) -> TraceStore:
+        """Return the active TraceStore, lazily opening it if accessed before initialize()."""
+        with self._store_lock:
+            if self._store is None:
+                self._store = TraceStore(self.db_path)
+            return self._store
 
     @property
     def active_session_ids(self) -> list[str]:
@@ -850,10 +577,11 @@ class AutoSessionManager:
             )
 
     def initialize(self) -> None:
-        """Open global logger, load existing sessions for resume, and start background threads."""
+        """Open SQLite store, load existing explicit sessions for resume, and start threads."""
         self._stop_event.clear()
-        self._global_logger = GlobalLogger(self._global_log_path)
-        self._global_logger.open()
+        with self._store_lock:
+            if self._store is None:
+                self._store = TraceStore(self.db_path)
         self._load_existing_explicit_sessions()
 
         self._writer_thread = threading.Thread(
@@ -869,54 +597,35 @@ class AutoSessionManager:
             daemon=True,
         )
         self._reaper_thread.start()
-        self._logger.info("Initialized auto watch mode, logging to %s", self._global_log_path)
+        self._logger.info("Initialized auto watch mode, database at %s", self.db_path)
 
     def _load_existing_explicit_sessions(self) -> None:
-        """Scan output_dir for prior auto sessions with explicit IDs so restarts resume cleanly."""
-        if not self.output_dir.exists():
+        """Load prior resumable auto sessions from SQLite so restarts resume cleanly."""
+        if self._store is None:
             return
 
         now = self._now()
-        for entry_dir in sorted(self.output_dir.iterdir()):
-            if not entry_dir.is_dir() or not entry_dir.name.startswith("session_"):
-                continue
-            meta_path = entry_dir / SESSION_METADATA_FILE
-            if not meta_path.exists():
-                continue
-            try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
-                self._logger.debug("Skipping unreadable metadata %s: %s", meta_path, exc)
-                continue
-
-            if not isinstance(meta, dict) or meta.get("capture_mode") != "auto":
-                continue
-
-            ext_id = meta.get("external_session_id")
-            canonical_key = meta.get("canonical_key")
-            if not isinstance(canonical_key, str) or not canonical_key:
-                continue
-            has_ext_id = isinstance(ext_id, str) and bool(ext_id)
-            if not has_ext_id and canonical_key != "fallback:unassigned":
-                continue
-
-            session_id = str(meta.get("session_id") or entry_dir.name)
-            max_seq, req_count = _scan_session_dir_counters(entry_dir)
-
-            started_at = _parse_meta_datetime(meta.get("started_at")) or now
-            last_activity = _parse_meta_datetime(meta.get("last_activity_at")) or started_at
-            ended_at = _parse_meta_datetime(meta.get("ended_at"))
+        for row in self._store.load_resumable_auto_sessions():
+            session_id = str(row["id"])
+            canonical_key = str(row["canonical_key"])
+            raw_ext_id = row.get("external_session_id")
+            has_ext_id = isinstance(raw_ext_id, str) and bool(raw_ext_id)
+            ext_id = raw_ext_id if has_ext_id else None
+            started_at = _parse_meta_datetime(row.get("started_at")) or now
+            last_activity = _parse_meta_datetime(row.get("last_activity_at")) or started_at
+            ended_at = _parse_meta_datetime(row.get("ended_at"))
+            max_seq = int(row.get("max_seq") or 0)
+            req_count = int(row.get("exchange_count") or 0)
 
             state = AutoSessionState(
                 session_id=session_id,
                 canonical_key=canonical_key,
-                external_session_id=ext_id if has_ext_id else None,
-                agent=str(meta.get("agent") or "auto"),
-                rule=str(meta.get("rule") or "unknown"),
-                match_source=str(meta.get("match_source") or "unknown"),
+                external_session_id=ext_id,
+                agent=str(row.get("agent") or "auto"),
+                rule=str(row.get("rule") or "unknown"),
+                match_source=str(row.get("match_source") or "unknown"),
                 is_explicit=has_ext_id,
                 allow_rollover=False,
-                session_dir=entry_dir,
                 started_at=started_at,
                 last_activity_at=last_activity,
                 ended_at=ended_at,
@@ -928,12 +637,12 @@ class AutoSessionManager:
             self._sessions_by_key[canonical_key] = state
             self._sessions_by_id[session_id] = state
 
-    def _enqueue_json(self, path: Path, payload: dict[str, Any]) -> None:
-        """Queue an atomic JSON write onto the sequential background writer."""
-        self._write_queue.put(functools.partial(_atomic_write_json, path, payload))
+    def _enqueue_task(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
+        """Queue a SQLite write task onto the sequential background writer."""
+        self._write_queue.put(functools.partial(fn, *args, **kwargs))
 
     def _writer_loop(self) -> None:
-        """Drain queued file-write tasks sequentially."""
+        """Drain queued SQLite write tasks sequentially."""
         while True:
             task = self._write_queue.get()
             try:
@@ -953,27 +662,45 @@ class AutoSessionManager:
             except Exception as exc:
                 self._logger.error("Idle session reaper error: %s", exc)
 
-    def _allocate_and_lock_session_locked(
-        self, now: datetime, agent: str, canonical_key: str
-    ) -> tuple[str, Path]:
-        """Atomically create and lock a unique session directory under self._lock."""
+    def _claim_new_session_id_locked(
+        self,
+        now: datetime,
+        agent: str,
+        canonical_key: str,
+        external_session_id: str | None,
+        rule: str,
+        match_source: str,
+    ) -> str:
+        """Generate and atomically claim a unique session ID in SQLite."""
+        assert self._store is not None
         base_id = make_session_dir_name(now, agent, canonical_key)
-        candidate = base_id
-        suffix = 2
-        while True:
-            if candidate not in self._sessions_by_id:
-                session_dir = self.output_dir / candidate
-                try:
-                    session_dir.mkdir(parents=True, exist_ok=False)
-                except FileExistsError:
-                    pass
-                else:
-                    lock = _SessionDirLock.try_acquire(session_dir / ".writer.lock")
-                    if lock is not None:
-                        self._session_locks[candidate] = lock
-                        return candidate, session_dir
-            candidate = f"{base_id}_{suffix}"
-            suffix += 1
+        now_iso = now.isoformat()
+        for attempt in range(_MAX_SESSION_CLAIM_ATTEMPTS):
+            candidate = base_id if attempt == 0 else f"{base_id}_{attempt + 1}"
+            if candidate in self._sessions_by_id:
+                continue
+            lock = _SessionOwnershipLock.try_acquire(self.db_path, candidate)
+            if lock is None:
+                continue
+            claimed = self._store.try_claim_auto_session(
+                candidate,
+                canonical_key=canonical_key,
+                external_session_id=external_session_id,
+                agent=agent,
+                rule=rule,
+                match_source=match_source,
+                status="active",
+                started_at=now_iso,
+                last_activity_at=now_iso,
+            )
+            if claimed:
+                self._session_locks[candidate] = lock
+                return candidate
+            lock.release()
+        raise RuntimeError(
+            f"Unable to claim a unique session ID for {base_id} "
+            f"after {_MAX_SESSION_CLAIM_ATTEMPTS} attempts"
+        )
 
     def on_request(
         self,
@@ -984,15 +711,19 @@ class AutoSessionManager:
         *,
         masking_config: MaskingConfig | None = None,
     ) -> tuple[str | None, int | None]:
-        """Resolve a request's session, assign sequence ID, log globally, and enqueue write."""
-        if not self._global_logger:
+        """Resolve a request's session, assign sequence number, and enqueue SQLite write."""
+        if self._store is None:
             raise RuntimeError("AutoSessionManager not initialized. Call initialize() first.")
 
-        resolved = self.resolver.resolve(
-            url, raw_headers, body, masking_config=masking_config
-        )
+        store = self._store
+        resolved = self.resolver.resolve(url, raw_headers, body, masking_config=masking_config)
         if resolved is None:
-            self._global_logger.write_record({"_session_id": None, **request_record})
+            if self.capture_idle:
+                self._enqueue_task(
+                    store.record_request,
+                    dict(request_record),
+                    session_id=None,
+                )
             return None, None
 
         now = self._now()
@@ -1000,38 +731,46 @@ class AutoSessionManager:
             state = self._sessions_by_key.get(resolved.canonical_key)
             if (
                 state is not None
-                and resolved.allow_rollover
+                and (resolved.allow_rollover or state.allow_rollover)
                 and state.in_flight == 0
                 and _elapsed_seconds(now, state.last_activity_at)
                 >= self.session_config.fallback_idle_seconds
             ):
                 state.status = "closed"
                 state.ended_at = state.last_activity_at
-                closed_meta = state.to_meta_dict()
-                closed_meta_path = state.session_dir / SESSION_METADATA_FILE
-                self._enqueue_json(closed_meta_path, closed_meta)
+                self._enqueue_task(
+                    store.update_session_lifecycle,
+                    state.session_id,
+                    status="closed",
+                    ended_at=state.ended_at.isoformat(),
+                )
                 self._sessions_by_key.pop(resolved.canonical_key, None)
                 state = None
 
             if state is not None and state.session_id not in self._session_locks:
-                lock = _SessionDirLock.try_acquire(state.session_dir / ".writer.lock")
+                lock = _SessionOwnershipLock.try_acquire(self.db_path, state.session_id)
                 if lock is None:
                     self._logger.warning(
-                        "Session %s is locked by another watch process; "
-                        "allocating separate session directory",
+                        "Session %s is owned by another active watch manager; "
+                        "allocating a separate session",
                         state.session_id,
                     )
                     self._sessions_by_key.pop(resolved.canonical_key, None)
                     state = None
                 else:
                     self._session_locks[state.session_id] = lock
-                    max_seq, req_count = _scan_session_dir_counters(state.session_dir)
+                    max_seq, req_count = store.get_session_sequence_counters(state.session_id)
                     state.next_seq = max(state.next_seq, max_seq + 1)
                     state.request_count = max(state.request_count, req_count)
 
             if state is None:
-                session_id, session_dir = self._allocate_and_lock_session_locked(
-                    now, resolved.agent, resolved.canonical_key
+                session_id = self._claim_new_session_id_locked(
+                    now,
+                    resolved.agent,
+                    resolved.canonical_key,
+                    resolved.external_session_id,
+                    resolved.rule,
+                    resolved.match_source,
                 )
                 state = AutoSessionState(
                     session_id=session_id,
@@ -1042,7 +781,6 @@ class AutoSessionManager:
                     match_source=resolved.match_source,
                     is_explicit=resolved.is_explicit,
                     allow_rollover=resolved.allow_rollover,
-                    session_dir=session_dir,
                     started_at=now,
                     last_activity_at=now,
                     resolved=resolved,
@@ -1062,19 +800,18 @@ class AutoSessionManager:
                 state.last_activity_at = now
 
             session_id = state.session_id
-            session_dir = state.session_dir
             meta_dict = state.to_meta_dict()
-
-            req_filename = _format_record_filename(seq, "request", request_record.get("timestamp"))
-            req_path = session_dir / req_filename
-            meta_path = session_dir / SESSION_METADATA_FILE
             req_payload = {"_session_id": session_id, **request_record}
 
-            self._enqueue_json(req_path, req_payload)
-            self._enqueue_json(meta_path, meta_dict)
+            self._enqueue_task(
+                store.record_request,
+                req_payload,
+                session_id=session_id,
+                sequence_num=seq,
+                auto_session_meta=meta_dict,
+            )
 
         self.resolver.begin_request(resolved, at=now)
-        self._global_logger.write_record(req_payload)
         return session_id, seq
 
     def on_response(
@@ -1083,16 +820,27 @@ class AutoSessionManager:
         seq: int | None,
         merged_response: dict[str, Any],
         *,
-        raw_records: list[dict[str, Any]],
+        raw_chunks: list[dict[str, Any]] | None = None,
+        is_streaming: bool = False,
+        chunk_count: int = 0,
     ) -> None:
-        """Log raw response records globally and enqueue materialized response JSON."""
-        if not self._global_logger:
+        """Enqueue SQLite update for a completed response."""
+        if self._store is None:
             raise RuntimeError("AutoSessionManager not initialized. Call initialize() first.")
 
-        for raw in raw_records:
-            self._global_logger.write_record({"_session_id": session_id, **raw})
-
+        store = self._store
+        req_id = str(merged_response.get("request_id") or "")
         if session_id is None or seq is None:
+            if self.capture_idle:
+                self._enqueue_task(
+                    store.record_response,
+                    dict(merged_response),
+                    request_id=req_id,
+                    session_id=None,
+                    raw_chunks=raw_chunks if self.save_raw_chunks else None,
+                    is_streaming=is_streaming,
+                    chunk_count=chunk_count,
+                )
             return
 
         now = self._now()
@@ -1104,7 +852,6 @@ class AutoSessionManager:
             state.in_flight = max(0, state.in_flight - 1)
             if _elapsed_seconds(now, state.last_activity_at) > 0:
                 state.last_activity_at = now
-            meta_dict = state.to_meta_dict()
             resolved_for_chain = state.resolved or ResolvedSession(
                 canonical_key=state.canonical_key,
                 external_session_id=state.external_session_id,
@@ -1114,16 +861,22 @@ class AutoSessionManager:
                 is_explicit=state.is_explicit,
                 allow_rollover=state.allow_rollover,
             )
-
-            resp_filename = _format_record_filename(
-                seq, "response", merged_response.get("timestamp")
+            lifecycle = {
+                "status": state.status,
+                "last_activity_at": state.last_activity_at.isoformat(),
+                "ended_at": state.ended_at.isoformat() if state.ended_at else None,
+            }
+            self._enqueue_task(
+                store.record_response,
+                dict(merged_response),
+                request_id=req_id,
+                session_id=session_id,
+                sequence_num=seq,
+                raw_chunks=raw_chunks if self.save_raw_chunks else None,
+                is_streaming=is_streaming,
+                chunk_count=chunk_count,
+                auto_lifecycle=lifecycle,
             )
-            resp_path = state.session_dir / resp_filename
-            meta_path = state.session_dir / SESSION_METADATA_FILE
-            resp_payload = dict(merged_response)
-
-            self._enqueue_json(resp_path, resp_payload)
-            self._enqueue_json(meta_path, meta_dict)
 
         self.resolver.record_response(merged_response.get("body"), resolved_for_chain, at=now)
 
@@ -1142,33 +895,37 @@ class AutoSessionManager:
 
     def reap_idle_sessions(self) -> list[str]:
         """Soft-close active sessions whose idle period has elapsed with no in-flight flows."""
+        if self._store is None:
+            return []
+
+        store = self._store
         now = self._now()
         closed: list[str] = []
         with self._lock:
             for state in list(self._sessions_by_id.values()):
                 if state.status != "active" or state.in_flight > 0:
                     continue
-                if state.allow_rollover:
-                    timeout = self.session_config.fallback_idle_seconds
-                else:
+                if state.is_explicit:
                     timeout = self.session_config.idle_timeout_seconds
                     if timeout <= 0:
                         continue
+                else:
+                    timeout = self.session_config.fallback_idle_seconds
 
                 if _elapsed_seconds(now, state.last_activity_at) < timeout:
                     continue
 
                 state.status = "closed"
                 state.ended_at = now
-                if (
-                    state.allow_rollover
-                    and self._sessions_by_key.get(state.canonical_key) is state
-                ):
+                if state.allow_rollover and self._sessions_by_key.get(state.canonical_key) is state:
                     self._sessions_by_key.pop(state.canonical_key, None)
 
-                meta_dict = state.to_meta_dict()
-                meta_path = state.session_dir / SESSION_METADATA_FILE
-                self._enqueue_json(meta_path, meta_dict)
+                self._enqueue_task(
+                    store.update_session_lifecycle,
+                    state.session_id,
+                    status="closed",
+                    ended_at=now.isoformat(),
+                )
                 closed.append(state.session_id)
         return closed
 
@@ -1191,7 +948,9 @@ class AutoSessionManager:
         return snapshots
 
     def flush(self, timeout: float = 10.0) -> None:
-        """Wait until all queued file writes complete or timeout expires."""
+        """Wait until all queued SQLite writes complete or timeout expires."""
+        import time
+
         deadline = time.monotonic() + timeout
         cond = self._write_queue.all_tasks_done
         with cond:
@@ -1203,21 +962,26 @@ class AutoSessionManager:
                 cond.wait(timeout=remaining)
 
     def shutdown(self) -> None:
-        """Stop reaper, finalize active session metadata, flush writer, and close global log."""
+        """Stop reaper, mark active sessions closed, flush writer, and close store."""
         self._stop_event.set()
         if self._reaper_thread is not None and self._reaper_thread.is_alive():
             self._reaper_thread.join(timeout=2.0)
         self._reaper_thread = None
 
         now = self._now()
-        with self._lock:
-            for state in self._sessions_by_id.values():
-                if state.status == "active":
-                    state.status = "closed"
-                    state.ended_at = now
-                    meta_dict = state.to_meta_dict()
-                    meta_path = state.session_dir / SESSION_METADATA_FILE
-                    self._enqueue_json(meta_path, meta_dict)
+        if self._store is not None:
+            store = self._store
+            with self._lock:
+                for state in self._sessions_by_id.values():
+                    if state.status == "active":
+                        state.status = "closed"
+                        state.ended_at = now
+                        self._enqueue_task(
+                            store.update_session_lifecycle,
+                            state.session_id,
+                            status="closed",
+                            ended_at=now.isoformat(),
+                        )
 
         if self._writer_thread is not None:
             self._write_queue.put(None)
@@ -1230,7 +994,8 @@ class AutoSessionManager:
         for lock in locks:
             lock.release()
 
-        if self._global_logger:
-            self._global_logger.close()
-            self._global_logger = None
+        with self._store_lock:
+            if self._store is not None:
+                self._store.close()
+                self._store = None
         self._logger.info("Auto watch mode shutdown complete")

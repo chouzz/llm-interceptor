@@ -68,6 +68,9 @@ venv.bak/
 
 # Project specific
 *.jsonl
+lli.db
+lli.db-wal
+lli.db-shm
 lli.toml
 lli.yaml
 lli.yml

@@ -210,42 +210,31 @@ How it works:
    `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`) already injected — Claude Code,
    Codex, and curl work out of the box
 3. When the command exits, waits for in-flight streaming responses to drain,
-   then automatically processes the session (merge + split into per-exchange
-   request/response JSON) and writes `run_meta.json`
+   merges streaming SSE chunks in memory, and saves the session, exchanges,
+   and run metadata into SQLite (`traces/lli.db`)
 4. Exits with the command's own exit code, so it composes with scripts and CI
 
-Each run's session lands directly in the traces directory alongside
-watch-mode sessions (microsecond IDs keep concurrent runs collision-free),
-so it shows up in the web UI automatically:
+Each run's session lands directly in the shared SQLite database alongside
+watch-mode sessions (WAL mode + microsecond IDs keep concurrent runs
+collision-free), so it shows up in the web UI immediately:
 
 ```
 traces/
-├── all_captured_20260101_120000_123456.jsonl   # raw records for this run (replayable)
-└── session_20260101_120000_123456/             # this run's session
-    ├── session_meta.json
-    ├── run_meta.json                           # command, label, exit code, duration, ...
-    ├── 001_request_2026-01-01_12-00-00.json
-    ├── 001_response_2026-01-01_12-00-00.json
-    └── ...
+└── lli.db          # SQLite database: sessions, exchanges, exchange_payloads
 ```
 
-`--label` is recorded in `run_meta.json` (not in directory names), so run
-sessions are easy to find programmatically:
+`--label` is stored on the `sessions` row, making cross-agent comparisons easy
+via SQL or `lli export`:
 
 ```bash
-ls traces/session_*/run_meta.json
+sqlite3 traces/lli.db "SELECT id, label, exit_code, request_count, total_tokens FROM sessions;"
+lli export <session_id> -o ./exported_session   # export back to classic JSON files anytime
 ```
-
-This makes it easy to batch-analyze how different agents (Claude Code, Codex,
-...) solve the same tasks — every exchange, tool call, and token count lands
-in plain JSON files ready for scripting:
 
 ```bash
 for task in "fix the login bug" "add dark mode" "write tests for api.py"; do
   lli run --label "claude-$task" -- claude -p "$task"
 done
-# Then inspect traces/session_*/00N_{request,response}_*.json
-# (run sessions are the ones containing run_meta.json)
 ```
 
 > **Note:** the mitmproxy CA file (`~/.mitmproxy/mitmproxy-ca-cert.pem`) must
@@ -365,26 +354,18 @@ Configure your application:
 
 ### Output Structure
 
-```text
-./traces/                                    # Root output directory
-├── all_captured_20251203_220000.jsonl       # Global log (all traffic)
-│
-├── 01_session_20251203_223010/              # Session 01 folder
-│   ├── raw.jsonl                            # Clean session data
-│   ├── merged.jsonl                         # Merged conversations
-│   └── split_output/                        # Individual files
-│       ├── 001_request_2025-12-03_22-30-10.json
-│       └── 001_response_2025-12-03_22-30-10.json
-│
-├── 02_session_20251203_224500/              # Session 02 folder
-└── ...
-```
+All sessions and request/response pairs are persisted in SQLite (`<traces_dir>/lli.db`, default `./traces/lli.db`):
+
+- `sessions`: session lifecycle (`active` / `closed` / `completed` / `cancelled`), `agent`, `external_session_id`, `label`, `command_json`, `exit_code`, token/latency aggregates, and session notes
+- `exchanges`: lightweight per-call metadata (`sequence_id`, `provider`, `model`, `status_code`, `latency_ms`, normalized tokens, `tool_names_json`, `system_prompt_key`, `client_session_id`, notes)
+- `exchange_payloads`: full UTF-8 JSON request/response payloads (split 1:1 from `exchanges` so list queries stay fast)
+- `raw_chunks`: optional SSE chunk table (populated only when `--save-raw-chunks` or `storage.save_raw_chunks = true` is enabled)
 
 ## 📋 CLI Reference
 
 ### `lli watch`
 
-Start watch mode for continuous session capture (recommended).
+Start watch mode for continuous session capture (defaults to automatic session-ID grouping; pass `--manual` for the legacy interactive Enter-to-start/stop mode).
 
 ```bash
 lli watch [OPTIONS]
@@ -392,9 +373,14 @@ lli watch [OPTIONS]
 Options:
   -p, --port INTEGER           Proxy server port (default: 9090)
   -o, --output-dir, --log-dir PATH  Root output directory (default: ./traces or OS log dir)
+  --db PATH                    SQLite database path (default: <output-dir>/lli.db)
+  --save-raw-chunks            Persist raw SSE chunks into SQLite (off by default)
+  --auto / --manual            Automatic session-ID mode (default) vs interactive Enter mode
+  --session-header TEXT        Custom request header for session ID (e.g. X-Cursor-Session-Id)
+  --idle-timeout INTEGER       Idle timeout in seconds before closing auto sessions
   -i, --include TEXT           Additional URL patterns to include (glob pattern)
   --upstream-ca-cert PATH      Path to PEM or CA bundle for trusting upstream (e.g. corporate proxy) certificates
-  --debug                  Enable debug mode with verbose logging
+  --debug                      Enable debug mode with verbose logging
 ```
 
 **Examples:**
@@ -456,20 +442,11 @@ lli run --label codex -- codex exec "review src/"
 lli run --include "*my-llm.example.com*" --output-dir ./experiments -- curl -s https://api.example.com/health
 ```
 
-Each run's session is created directly in the traces directory alongside
-watch-mode sessions (microsecond IDs keep concurrent runs collision-free),
-and `run_meta.json` inside it records the command, label, exit code, and
-duration:
-
-```
-traces/session_20260101_120000_123456/
-├── session_meta.json
-├── run_meta.json              # command, label, exit code, duration, ...
-├── all_captured_*.jsonl       # raw captured records (replayable, at traces root)
-├── 001_request_2026-01-01_12-00-00.json
-├── 001_response_2026-01-01_12-00-00.json
-└── ...
-```
+Each run's session is stored in `lli.db` alongside watch-mode sessions
+(WAL mode + microsecond IDs keep concurrent runs collision-free), and run
+metadata (`command_json`, `label`, `exit_code`, `duration_ms`) is saved on
+the session row. Pass `--db` to target a custom database or `--save-raw-chunks`
+to also record individual SSE events.
 
 Notes:
 
@@ -496,10 +473,22 @@ standalone `lli serve` instance, it reuses that server.
 
 ### `lli stats`
 
-Display statistics for a captured trace file.
+Display statistics for the SQLite trace database (or a legacy JSONL file).
 
 ```bash
-lli stats traces/01_session_xxx/raw.jsonl
+lli stats                       # defaults to <traces_dir>/lli.db
+lli stats ./traces/lli.db
+lli stats my_trace.jsonl
+```
+
+### `lli import` & `lli export`
+
+Migrate existing legacy JSON session directories into SQLite, or export a SQLite session back into plain JSON files:
+
+```bash
+lli import ./traces                              # import legacy session_* dirs into lli.db
+lli import ./traces/session_xxx --overwrite      # overwrite an existing session ID
+lli export <session_id> -o ./exported_session    # export a SQLite session to JSON files
 ```
 
 ## 🔧 Supported LLM Providers

@@ -58,14 +58,16 @@ sensitive_body_fields = []
 mask_pattern = "***MASKED***"
 
 [storage]
-# Default output file name
-output_file = "lli_trace.jsonl"
+# SQLite database path (default: <traces_dir>/lli.db). Also set via LLI_DB_PATH.
+# db_path = "./traces/lli.db"
 
-# Pretty-print JSON (useful for debugging, not recommended for production)
-pretty_json = false
+# Persist raw SSE chunks into the raw_chunks table (default: false to save disk space).
+# Also set via LLI_SAVE_RAW_CHUNKS=true or CLI flag --save-raw-chunks.
+save_raw_chunks = false
 
-# Maximum file size in MB before rotation (0 = no rotation)
-max_file_size_mb = 0
+# Persist IDLE / unmatched traffic (session_id = NULL) instead of skipping it (default: false).
+# Also set via LLI_CAPTURE_IDLE=true.
+capture_idle = false
 
 [logging]
 # Log level: DEBUG, INFO, WARNING, ERROR

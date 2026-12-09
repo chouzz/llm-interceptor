@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from lli.server import create_app
-from lli.watch import WatchManager
+from lli.watch import AutoSessionManager, WatchManager
 
 
 def test_api_status_reports_output_dir_and_no_sessions(tmp_path: Path) -> None:
@@ -46,11 +46,17 @@ def test_api_status_reports_active_recording(tmp_path: Path) -> None:
         watch_manager.shutdown()
 
 
-def test_api_status_reports_has_sessions_when_session_dir_exists(tmp_path: Path) -> None:
+def test_api_status_reports_has_sessions_when_completed_session_exists(tmp_path: Path) -> None:
     watch_manager = WatchManager(output_dir=tmp_path)
     watch_manager.initialize()
     try:
-        (tmp_path / "session_20260101_000000").mkdir(parents=True, exist_ok=True)
+        watch_manager.store.create_session(
+            "session_20260101_000000",
+            source="watch",
+            capture_mode="manual",
+            status="completed",
+            started_at="2026-01-01T00:00:00Z",
+        )
         app = create_app(watch_manager)
         client = TestClient(app)
 
@@ -65,8 +71,6 @@ def test_api_status_reports_has_sessions_when_session_dir_exists(tmp_path: Path)
 
 
 def test_api_status_reports_auto_mode_and_active_sessions(tmp_path: Path) -> None:
-    from lli.watch import AutoSessionManager
-
     auto_mgr = AutoSessionManager(output_dir=tmp_path, reaper_interval=60.0)
     auto_mgr.initialize()
     try:

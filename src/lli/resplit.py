@@ -7,10 +7,14 @@ SessionResolver and StreamMerger helpers to produce per-session directories.
 
 from __future__ import annotations
 
+import json
+import os
+import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from lli.config import MaskingConfig, SessionConfig
 from lli.logger import get_logger
@@ -22,12 +26,52 @@ from lli.session_resolver import (
     make_session_dir_name,
 )
 from lli.storage import read_jsonl
-from lli.watch import (
-    SESSION_METADATA_FILE,
-    _atomic_write_json,
-    _format_record_filename,
-    _parse_meta_datetime,
-)
+from lli.watch import _parse_meta_datetime
+
+SESSION_METADATA_FILE = "session_meta.json"
+
+
+def _format_record_filename(seq: int, record_type: str, timestamp: Any) -> str:
+    """Format split exchange filename matching RecordSplitter convention."""
+    ts_str: str | None = None
+    if isinstance(timestamp, str):
+        ts = timestamp.rstrip("Z").replace("+00:00", "")
+        if ts.endswith("Z"):
+            ts = ts[:-1]
+        try:
+            ts_str = datetime.fromisoformat(ts).strftime("%Y-%m-%d_%H-%M-%S")
+        except ValueError:
+            ts_str = None
+    elif isinstance(timestamp, datetime):
+        ts_str = timestamp.strftime("%Y-%m-%d_%H-%M-%S")
+
+    if ts_str is None:
+        ts_str = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
+    return f"{seq:03d}_{record_type}_{ts_str}.json"
+
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    """Atomically write JSON to disk, retrying transient Windows file-lock errors."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{uuid4().hex[:8]}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.flush()
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, path)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.01)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
 
 def _to_utc(dt: datetime) -> datetime:
@@ -173,7 +217,12 @@ def resplit_jsonl(
             current_ts = ev_ts
             req = requests[req_id]
             url = str(req.get("url") or "")
-            headers = req.get("headers") if isinstance(req.get("headers"), dict) else {}
+            raw_headers = req.get("headers")
+            headers: dict[str, str] = (
+                {str(k): str(v) for k, v in raw_headers.items()}
+                if isinstance(raw_headers, dict)
+                else {}
+            )
             body = req.get("body")
 
             resolved = resolver.resolve(url, headers, body, masking_config=masking_config)

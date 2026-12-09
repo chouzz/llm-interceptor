@@ -1,42 +1,30 @@
 """
 Run wrapper for LLM Interceptor.
 
-Executes an arbitrary command with an ephemeral capture proxy and produces
-a fully-processed session (per-exchange request/response JSON files) with
-no interactive keypresses. Designed for automated agent experiments:
+Executes an arbitrary command with an ephemeral capture proxy and persists
+captured traffic and run metadata directly into SQLite (`lli.db`). Designed
+for automated agent experiments:
 
     lli run -- claude -p "fix the flaky test"
-
-Lifecycle:
-    1. Start an ephemeral mitmproxy instance (OS-assigned port)
-    2. Start a recording session in the shared traces directory
-    3. Spawn the command with proxy + CA environment variables injected
-    4. Wait for the command to exit, then drain in-flight responses
-    5. Stop the session (triggers merge + split), write run metadata
-       (run_meta.json inside the session directory), and shut down cleanly
-
-Sessions land directly in the traces root alongside `lli watch` sessions;
-microsecond session IDs keep concurrent runs collision-free.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from lli import __version__
-from lli.config import LLIConfig, get_cert_path, get_default_trace_dir
+from lli.config import LLIConfig
+from lli.db import TraceStore, resolve_db_path
 from lli.logger import get_logger
 from lli.proxy import create_watch_master
 from lli.watch import SessionContext, WatchManager, WatchState
 
-RUN_METADATA_FILE = "run_meta.json"
 DEFAULT_DRAIN_TIMEOUT = 15.0
 
 
@@ -47,7 +35,7 @@ class RunResult:
     command: list[str]
     label: str | None
     session_id: str
-    session_dir: Path
+    db_path: Path
     exit_code: int
     started_at: datetime
     ended_at: datetime
@@ -60,11 +48,6 @@ class RunResult:
     def duration_seconds(self) -> float:
         """Wall-clock duration of the wrapped command run."""
         return (self.ended_at - self.started_at).total_seconds()
-
-    @property
-    def metadata_path(self) -> Path:
-        """Path to the run metadata file inside the session directory."""
-        return self.session_dir / RUN_METADATA_FILE
 
 
 def build_child_env(
@@ -94,6 +77,8 @@ def build_child_env(
             "no_proxy": no_proxy,
         }
     )
+
+    from lli.config import get_cert_path
 
     cert = Path(cert_path) if cert_path is not None else get_cert_path()
     if cert.exists():
@@ -156,24 +141,20 @@ async def _terminate_process(proc: asyncio.subprocess.Process) -> int:
     return proc.returncode if proc.returncode is not None else 130
 
 
-def write_run_metadata(result: RunResult) -> Path:
-    """Write the run metadata JSON file into the session directory."""
-    payload = {
-        "lli_version": __version__,
-        "command": result.command,
-        "label": result.label,
-        "started_at": result.started_at.isoformat(),
-        "ended_at": result.ended_at.isoformat(),
-        "duration_seconds": result.duration_seconds,
-        "exit_code": result.exit_code,
-        "interrupted": result.interrupted,
-        "session_id": result.session_id,
-        "requests_captured": result.requests_captured,
-        "proxy_port": result.proxy_port,
-    }
-    path = result.metadata_path
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    return path
+def write_run_metadata(store: TraceStore, result: RunResult) -> None:
+    """Persist run execution metadata into the SQLite sessions table."""
+    store.update_run_metadata(
+        result.session_id,
+        command=result.command,
+        label=result.label,
+        started_at=result.started_at.isoformat(),
+        ended_at=result.ended_at.isoformat(),
+        duration_seconds=result.duration_seconds,
+        exit_code=result.exit_code,
+        interrupted=result.interrupted,
+        proxy_port=result.proxy_port,
+        lli_version=__version__,
+    )
 
 
 async def run_wrapped_command(
@@ -182,21 +163,21 @@ async def run_wrapped_command(
     config: LLIConfig | None = None,
     label: str | None = None,
     output_root: str | Path | None = None,
+    db_path: str | Path | None = None,
+    save_raw_chunks: bool | None = None,
     drain_timeout: float = DEFAULT_DRAIN_TIMEOUT,
     base_env: Mapping[str, str] | None = None,
 ) -> RunResult:
     """
-    Run ``command`` under an ephemeral capture proxy and finalize a session.
-
-    The session is created directly in ``output_root`` (default: the shared
-    traces directory), so it shows up in the web UI alongside watch-mode
-    sessions as soon as it is processed.
+    Run ``command`` under an ephemeral capture proxy and finalize a session in SQLite.
 
     Args:
         command: Command and arguments to execute
         config: LLI configuration (proxy host/port are overridden)
-        label: Optional label recorded in run_meta.json
-        output_root: Traces root for session output (default: <traces>)
+        label: Optional label recorded in the SQLite sessions row
+        output_root: Traces root directory (used if db_path is not provided)
+        db_path: Explicit SQLite database path override
+        save_raw_chunks: Optional override for storing raw SSE chunks
         drain_timeout: Seconds to wait for in-flight responses after exit
         base_env: Base environment for the child (default: os.environ)
 
@@ -206,6 +187,8 @@ async def run_wrapped_command(
     if not command:
         raise ValueError("command must not be empty")
 
+    from lli.config import get_cert_path
+
     logger = get_logger()
 
     config = config or LLIConfig()
@@ -213,21 +196,31 @@ async def run_wrapped_command(
     config.proxy.host = "127.0.0.1"
     config.proxy.port = 0
 
-    root = Path(output_root) if output_root is not None else get_default_trace_dir()
-    started_at = datetime.now()
+    effective_db_path = resolve_db_path(
+        output_root,
+        db_path if db_path is not None else config.storage.db_path,
+    )
+    effective_save_chunks = (
+        config.storage.save_raw_chunks if save_raw_chunks is None else save_raw_chunks
+    )
+    started_at = datetime.now(timezone.utc)
 
     logger.info(
         "lli run: %s → %s (label=%s)",
         " ".join(command),
-        root,
+        effective_db_path,
         label or "<none>",
     )
 
-    watch_manager = WatchManager(output_dir=root, port=0)
+    watch_manager = WatchManager(
+        output_dir=effective_db_path.parent,
+        db_path=effective_db_path,
+        port=0,
+        save_raw_chunks=effective_save_chunks,
+    )
     watch_manager.initialize()
 
     session: SessionContext | None = None
-    session_dir: Path | None = None
     exit_code = 127
     proxy_port = 0
     drained = False
@@ -242,7 +235,7 @@ async def run_wrapped_command(
             proxy_port = await wait_for_listen_port(master)
             logger.info("Capture proxy listening on 127.0.0.1:%d", proxy_port)
 
-            session = watch_manager.start_recording()
+            session = watch_manager.start_recording(source="run")
 
             env = build_child_env(proxy_port, get_cert_path(), base_env)
             try:
@@ -262,7 +255,7 @@ async def run_wrapped_command(
                 )
 
             session = watch_manager.stop_recording()
-            session_dir = watch_manager.process_session(session)
+            watch_manager.process_session(session)
         except KeyboardInterrupt:
             interrupted = True
             exit_code = 130
@@ -270,7 +263,7 @@ async def run_wrapped_command(
                 exit_code = await _terminate_process(proc)
             if watch_manager.state == WatchState.RECORDING:
                 session = watch_manager.stop_recording()
-                session_dir = watch_manager.process_session(session)
+                watch_manager.process_session(session)
             logger.warning("Run interrupted; capture session finalized")
         finally:
             master.shutdown()
@@ -280,33 +273,33 @@ async def run_wrapped_command(
                 logger.debug("Proxy shutdown did not complete cleanly")
             if not run_task.done():
                 run_task.cancel()
+
+        ended_at = datetime.now(timezone.utc)
+        assert session is not None
+
+        result = RunResult(
+            command=list(command),
+            label=label,
+            session_id=session.session_id,
+            db_path=effective_db_path,
+            exit_code=exit_code,
+            started_at=started_at,
+            ended_at=ended_at,
+            requests_captured=session.request_count,
+            proxy_port=proxy_port,
+            drained=drained,
+            interrupted=interrupted,
+        )
+        write_run_metadata(watch_manager.store, result)
     finally:
         watch_manager.shutdown()
-
-    ended_at = datetime.now()
-    assert session is not None and session_dir is not None
-
-    result = RunResult(
-        command=list(command),
-        label=label,
-        session_id=session.session_id,
-        session_dir=session_dir,
-        exit_code=exit_code,
-        started_at=started_at,
-        ended_at=ended_at,
-        requests_captured=session.request_count,
-        proxy_port=proxy_port,
-        drained=drained,
-        interrupted=interrupted,
-    )
-    write_run_metadata(result)
 
     logger.info(
         "lli run complete: exit=%d, session=%s (%d requests) → %s",
         result.exit_code,
         result.session_id,
         result.requests_captured,
-        result.session_dir,
+        result.db_path,
     )
 
     return result
