@@ -25,6 +25,8 @@ def test_api_status_reports_output_dir_and_no_sessions(tmp_path: Path) -> None:
         assert payload["active"] is False
         assert payload["session_id"] is None
         assert payload["mode"] == "manual"
+        assert isinstance(payload["version"], str) and len(payload["version"]) > 0
+        assert payload["commit"] is None or isinstance(payload["commit"], str)
     finally:
         watch_manager.shutdown()
 

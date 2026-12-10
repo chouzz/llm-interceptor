@@ -110,6 +110,8 @@ const App: React.FC = () => {
             annotations={annotations}
             onUpdateSessionNote={updateSessionNote}
             onDeleteSession={handleDeleteSession}
+            appVersion={watchStatus?.version}
+            appCommit={watchStatus?.commit || __BUILD_COMMIT__ || null}
           />
 
           <MemoizedRequestsPane

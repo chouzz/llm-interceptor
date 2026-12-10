@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import logging
 import mimetypes
+import subprocess
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Protocol
@@ -18,6 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from lli import __version__
 from lli.config import get_default_trace_dir
 from lli.db import TraceStore, resolve_db_path
 from lli.metadata import (
@@ -191,6 +194,28 @@ class WatchStatus(BaseModel):
     session_id: str | None = None
     mode: str = "manual"
     active_sessions: list[str] = Field(default_factory=list)
+    version: str = __version__
+    commit: str | None = None
+
+
+@lru_cache(maxsize=1)
+def _get_git_commit() -> str | None:
+    """Return the short Git commit SHA when running from a git checkout, else None."""
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=Path(__file__).resolve().parent,
+            capture_output=True,
+            text=True,
+            timeout=1.0,
+            check=False,
+        )
+        if res.returncode == 0:
+            sha = res.stdout.strip()
+            return sha or None
+    except Exception:
+        pass
+    return None
 
 
 class ServerState:
@@ -315,6 +340,8 @@ def create_app(traces: TracesSource) -> FastAPI:
             session_id=current_session.session_id if current_session else None,
             mode=mode,
             active_sessions=active_sessions,
+            version=__version__,
+            commit=_get_git_commit(),
         )
 
     @app.get("/api/sessions", response_model=list[SessionSummary])

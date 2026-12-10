@@ -21,6 +21,10 @@ export interface AnnotationData {
   requests: Record<string, string>; // key: sequenceId (e.g., "001"), value: note
 }
 
+declare global {
+  const __BUILD_COMMIT__: string;
+}
+
 export interface WatchStatus {
   output_dir: string;
   is_default_output_dir?: boolean;
@@ -29,6 +33,8 @@ export interface WatchStatus {
   session_id: string | null;
   mode?: 'auto' | 'manual' | string;
   active_sessions?: string[];
+  version?: string;
+  commit?: string | null;
 }
 
 export interface LogRecord {
