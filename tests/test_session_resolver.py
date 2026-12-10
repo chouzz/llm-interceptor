@@ -583,3 +583,89 @@ class TestConversationPrefixAndResponseChain:
         )
         assert r3 is not None
         assert r3.canonical_key != r1.canonical_key
+
+
+def test_builtin_antigravity_session_id_merges_main_and_subagent() -> None:
+    resolver = SessionResolver(SessionConfig())
+    agy_url = "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse"
+    agy_headers = {"User-Agent": "antigravity/cli/1.5.27 (aidev_client; os_type=linux)"}
+
+    main_req = resolver.resolve(
+        agy_url,
+        agy_headers,
+        {
+            "request": {
+                "sessionId": "-2086916340836874053",
+                "systemInstruction": {"parts": [{"text": "main system"}]},
+                "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+                "labels": {
+                    "root_cascade_id": "66fc693c-e1f9-48e2-9b48-c1acf1ef9a69",
+                    "trajectory_id": "509580f8-e995-4ca8-bf68-813e1c683e8b",
+                },
+            }
+        },
+    )
+    subagent_req = resolver.resolve(
+        agy_url,
+        agy_headers,
+        {
+            "request": {
+                "sessionId": "-2086916340836874053",
+                "systemInstruction": {"parts": [{"text": "subagent system"}]},
+                "contents": [{"role": "user", "parts": [{"text": "research codebase"}]}],
+                "labels": {
+                    "root_cascade_id": "66fc693c-e1f9-48e2-9b48-c1acf1ef9a69",
+                    "trajectory_id": "99999999-aaaa-bbbb-cccc-111111111111",
+                },
+            }
+        },
+    )
+    other_run = resolver.resolve(
+        agy_url,
+        agy_headers,
+        {
+            "request": {
+                "sessionId": "111222333444",
+                "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+            }
+        },
+    )
+
+    assert main_req is not None and subagent_req is not None and other_run is not None
+    assert main_req.is_explicit is True
+    assert main_req.agent == "antigravity"
+    assert main_req.external_session_id == "-2086916340836874053"
+    assert subagent_req.canonical_key == main_req.canonical_key
+    assert other_run.canonical_key != main_req.canonical_key
+
+
+def test_builtin_antigravity_fallbacks_and_ua_scope() -> None:
+    resolver = SessionResolver(SessionConfig())
+    agy_url = "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse"
+    agy_headers = {"User-Agent": "antigravity/cli/1.5.27"}
+
+    by_root = resolver.resolve(
+        agy_url,
+        agy_headers,
+        {"request": {"labels": {"root_cascade_id": "root-uuid-1", "trajectory_id": "traj-1"}}},
+    )
+    assert by_root is not None
+    assert by_root.is_explicit is True
+    assert by_root.external_session_id == "root-uuid-1"
+
+    by_traj = resolver.resolve(
+        agy_url,
+        agy_headers,
+        {"request": {"labels": {"trajectory_id": "traj-2"}}},
+    )
+    assert by_traj is not None
+    assert by_traj.is_explicit is True
+    assert by_traj.external_session_id == "traj-2"
+
+    non_agy = resolver.resolve(
+        agy_url,
+        {"User-Agent": "gemini-cli/1.0.0"},
+        {"request": {"sessionId": "-2086916340836874053"}},
+    )
+    assert non_agy is not None
+    assert non_agy.is_explicit is False

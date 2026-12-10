@@ -44,6 +44,21 @@ BUILTIN_SESSION_RULES: tuple[SessionRuleConfig, ...] = (
         body_path="metadata.user_id",
         regex=r'"session_id"\s*:\s*"([^"]+)"',
     ),
+    SessionRuleConfig(
+        name="antigravity",
+        header_match={"user-agent": "antigravity*"},
+        body_path="request.sessionId",
+    ),
+    SessionRuleConfig(
+        name="antigravity",
+        header_match={"user-agent": "antigravity*"},
+        body_path="request.labels.root_cascade_id",
+    ),
+    SessionRuleConfig(
+        name="antigravity",
+        header_match={"user-agent": "antigravity*"},
+        body_path="request.labels.trajectory_id",
+    ),
 )
 
 _NON_SLUG_RE = re.compile(r"[^a-z0-9-]+")

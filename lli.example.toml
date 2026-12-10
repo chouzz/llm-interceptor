@@ -93,7 +93,7 @@ idle_timeout_seconds = 300
 fallback = "conversation_prefix"
 fallback_idle_seconds = 180
 
-# Enable built-in agent rules (currently Claude Code)
+# Enable built-in agent rules (Claude Code & Antigravity)
 enable_builtin_rules = true
 
 # Enable conservative wildcard session header detection

@@ -14,7 +14,7 @@ For every captured request, `SessionResolver` evaluates four layers in strict or
 
 | Priority | Mechanism | Details |
 |---|---|---|
-| **1** | **Custom & Built-in Rules** | Custom `[[session.rules]]` (and `--session-header` CLI flags, highest priority) are checked first, followed by built-in rules (`enable_builtin_rules = true`). First match wins. Built-in Claude Code rules check `X-Claude-Code-Session-Id` and extract session IDs from `metadata.user_id` (`session_<id>` or `"session_id": "<id>"`). |
+| **1** | **Custom & Built-in Rules** | Custom `[[session.rules]]` (and `--session-header` CLI flags, highest priority) are checked first, followed by built-in rules (`enable_builtin_rules = true`). First match wins. Built-in Claude Code rules check `X-Claude-Code-Session-Id` and extract session IDs from `metadata.user_id` (`session_<id>` or `"session_id": "<id>"`). Built-in Antigravity rules match `User-Agent: antigravity*` and check `request.sessionId`, `request.labels.root_cascade_id`, then `request.labels.trajectory_id` in order. |
 | **2** | **Wildcard Header Detection** | When `enable_wildcard_header = true` (default), scans headers matching `^(?:x-)?(?:<prefix>-)?(?:session\|conversation\|thread)[-_]?id$` (e.g. `X-Cursor-Session-Id`, `session_id`, `conversation_id`, `X-Thread-Id`). Per-request trace/request IDs like `X-Request-Id` or `X-Trace-Id` are never matched. |
 | **3** | **OpenAI Responses Chaining** | Tracks `id` on Responses API responses (`object == "response"`, `resp_*`, or `output` list) in an in-memory LRU cache (2,048 entries) and links follow-up requests carrying `previous_response_id` to the same session. |
 | **4** | **Fallback Strategy** | Used when none of layers 1–3 match (`--fallback` or `session.fallback`). |
