@@ -19,7 +19,6 @@ from lli.metadata import (
     extract_client_session_id,
     parse_iso_datetime,
     parse_session_timestamp,
-    parse_split_filename_timestamp,
 )
 from lli.providers import (
     detect_provider,
@@ -193,45 +192,6 @@ def _safe_float(value: Any) -> float | None:
     return None
 
 
-def _format_filename_ts(timestamp: Any) -> str:
-    dt = parse_iso_datetime(timestamp)
-    if dt is not None:
-        return dt.strftime("%Y-%m-%d_%H-%M-%S")
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
-
-
-_EXPORT_META_FILES = frozenset({"session_meta.json", "run_meta.json", "annotations.json"})
-
-
-def _parse_split_file(file_path: Path) -> tuple[str, str] | None:
-    if file_path.name in _EXPORT_META_FILES:
-        return None
-    parts = file_path.stem.split("_")
-    if len(parts) < 2:
-        return None
-    seq_id, record_type = parts[0], parts[1]
-    if record_type not in {"request", "response"}:
-        return None
-    return seq_id, record_type
-
-
-def _clean_export_dir(out_dir: Path) -> None:
-    """Remove prior LLI session-export artifacts from out_dir before overwriting."""
-    for entry in list(out_dir.iterdir()):
-        if entry.is_file() and (
-            entry.name in _EXPORT_META_FILES or _parse_split_file(entry) is not None
-        ):
-            entry.unlink()
-
-    split_dir = out_dir / "split_output"
-    if split_dir.is_dir():
-        for entry in list(split_dir.iterdir()):
-            if entry.is_file() and _parse_split_file(entry) is not None:
-                entry.unlink()
-        if not any(split_dir.iterdir()):
-            split_dir.rmdir()
-
-
 def is_legacy_session_dir(path: Path) -> bool:
     """Return True if path looks like a legacy captured session directory."""
     if not path.is_dir():
@@ -248,15 +208,6 @@ def is_legacy_session_dir(path: Path) -> bool:
 
 
 _is_legacy_session_dir = is_legacy_session_dir
-
-
-def _read_json_file(path: Path) -> Any:
-    if not path.is_file():
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
 
 
 class TraceStore:
@@ -978,16 +929,7 @@ class TraceStore:
             )
 
             if session_id is not None:
-                self._increment_session_stats(
-                    conn,
-                    session_id,
-                    delta_requests=1,
-                    delta_input_tokens=int(fields["input_tokens"] or 0),
-                    delta_output_tokens=int(fields["output_tokens"] or 0),
-                    delta_total_tokens=int(fields["total_tokens"] or 0),
-                    event_timestamp=fields["timestamp"],
-                    now_ts=now_ts,
-                )
+                self._recompute_session_stats(conn, session_id)
 
         return exchange_id, sequence_id
 
@@ -1013,20 +955,12 @@ class TraceStore:
         )
         now_ts = time.time()
 
-        delta_requests = 0
-        delta_failed = 0
-        delta_latency_ms = 0.0
-        delta_input_tokens = 0
-        delta_output_tokens = 0
-        delta_total_tokens = 0
-
         with self._connection(write=True) as conn:
             existing = conn.execute(
                 """
                 SELECT id, session_id, model, tool_names_json,
                        input_tokens, output_tokens, total_tokens,
-                       cache_read_tokens, cache_write_tokens,
-                       has_response, status_code, latency_ms
+                       cache_read_tokens, cache_write_tokens
                 FROM exchanges
                 WHERE id = ?
                 """,
@@ -1070,23 +1004,6 @@ class TraceStore:
                     if fields["cache_write_tokens"] is not None
                     else existing["cache_write_tokens"]
                 )
-
-                old_failed = (
-                    1
-                    if int(existing["has_response"] or 0) == 1
-                    and (existing["status_code"] is None or int(existing["status_code"]) >= 400)
-                    else 0
-                )
-                new_failed = (
-                    1 if (fields["status_code"] is None or int(fields["status_code"]) >= 400) else 0
-                )
-                delta_failed = new_failed - old_failed
-                delta_latency_ms = float(fields["latency_ms"]) - float(
-                    existing["latency_ms"] or 0.0
-                )
-                delta_input_tokens = int(inp_tok or 0) - int(existing["input_tokens"] or 0)
-                delta_output_tokens = int(out_tok or 0) - int(existing["output_tokens"] or 0)
-                delta_total_tokens = int(tot_tok or 0) - int(existing["total_tokens"] or 0)
 
                 conn.execute(
                     """
@@ -1159,15 +1076,6 @@ class TraceStore:
                 sequence_id = f"{sequence_num:03d}"
                 exchange_id = request_id or str(uuid4())
                 effective_session_id = session_id
-
-                delta_requests = 1
-                delta_failed = (
-                    1 if (fields["status_code"] is None or int(fields["status_code"]) >= 400) else 0
-                )
-                delta_latency_ms = float(fields["latency_ms"])
-                delta_input_tokens = int(fields["input_tokens"] or 0)
-                delta_output_tokens = int(fields["output_tokens"] or 0)
-                delta_total_tokens = int(fields["total_tokens"] or 0)
 
                 conn.execute(
                     """
@@ -1249,75 +1157,7 @@ class TraceStore:
                 )
 
             if effective_session_id is not None:
-                self._increment_session_stats(
-                    conn,
-                    effective_session_id,
-                    delta_requests=delta_requests,
-                    delta_failed=delta_failed,
-                    delta_latency_ms=delta_latency_ms,
-                    delta_input_tokens=delta_input_tokens,
-                    delta_output_tokens=delta_output_tokens,
-                    delta_total_tokens=delta_total_tokens,
-                    event_timestamp=fields["response_timestamp"],
-                    now_ts=now_ts,
-                )
-
-    def _increment_session_stats(
-        self,
-        conn: sqlite3.Connection,
-        session_id: str,
-        *,
-        delta_requests: int = 0,
-        delta_failed: int = 0,
-        delta_latency_ms: float = 0.0,
-        delta_input_tokens: int = 0,
-        delta_output_tokens: int = 0,
-        delta_total_tokens: int = 0,
-        event_timestamp: str | None = None,
-        now_ts: float | None = None,
-    ) -> None:
-        session_row = conn.execute(
-            "SELECT started_at, duration_ms FROM sessions WHERE id = ?",
-            (session_id,),
-        ).fetchone()
-        if session_row is None:
-            return
-
-        new_duration_ms = int(session_row["duration_ms"] or 0)
-        if event_timestamp is not None:
-            started_dt = parse_iso_datetime(session_row["started_at"])
-            event_dt = parse_iso_datetime(event_timestamp)
-            if started_dt is not None and event_dt is not None:
-                new_duration_ms = max(
-                    new_duration_ms,
-                    int((event_dt - started_dt).total_seconds() * 1000),
-                )
-
-        conn.execute(
-            """
-            UPDATE sessions
-            SET request_count = MAX(request_count + ?, 0),
-                failed_count = MAX(failed_count + ?, 0),
-                total_latency_ms = total_latency_ms + ?,
-                total_input_tokens = total_input_tokens + ?,
-                total_output_tokens = total_output_tokens + ?,
-                total_tokens = total_tokens + ?,
-                duration_ms = ?,
-                updated_at = ?
-            WHERE id = ?
-            """,
-            (
-                delta_requests,
-                delta_failed,
-                delta_latency_ms,
-                delta_input_tokens,
-                delta_output_tokens,
-                delta_total_tokens,
-                new_duration_ms,
-                now_ts if now_ts is not None else time.time(),
-                session_id,
-            ),
-        )
+                self._recompute_session_stats(conn, effective_session_id)
 
     def _recompute_session_stats(self, conn: sqlite3.Connection, session_id: str) -> None:
         session_row = conn.execute(
@@ -1692,167 +1532,54 @@ class TraceStore:
     # Legacy JSON directory import / export
     # ------------------------------------------------------------------
 
-    def import_legacy_path(
+    def get_session_export_rows(self, session_id: str) -> list[dict[str, Any]]:
+        """Fetch ordered exchange payloads and notes for exporting a session."""
+        with self._connection(write=False) as conn:
+            rows = conn.execute(
+                """
+                SELECT e.sequence_id, e.timestamp, e.response_timestamp, e.note,
+                       p.request_json, p.response_json
+                FROM exchanges e
+                LEFT JOIN exchange_payloads p ON p.exchange_id = e.id
+                WHERE e.session_id = ?
+                ORDER BY e.sequence_num ASC, e.created_at ASC
+                """,
+                (session_id,),
+            ).fetchall()
+        return [
+            {
+                "sequence_id": str(row["sequence_id"]),
+                "timestamp": row["timestamp"],
+                "response_timestamp": row["response_timestamp"],
+                "note": row["note"],
+                "request": _json_loads_safe(row["request_json"]),
+                "response": _json_loads_safe(row["response_json"]),
+            }
+            for row in rows
+        ]
+
+    def import_session_bundle(
         self,
-        source_path: str | Path,
+        session_row: dict[str, Any],
+        pairs: list[tuple[str, int, dict[str, Any] | None, dict[str, Any] | None, str]],
         *,
         overwrite: bool = False,
-    ) -> dict[str, int]:
-        """Import legacy session directories (or a traces root) into SQLite."""
-        root = Path(source_path)
-        if not root.exists():
-            raise FileNotFoundError(f"Import source does not exist: {root}")
-
-        if is_legacy_session_dir(root):
-            session_dirs = [root]
-        else:
-            session_dirs = [
-                p for p in sorted(root.iterdir()) if p.is_dir() and is_legacy_session_dir(p)
-            ]
-
-        stats = {
-            "sessions_imported": 0,
-            "sessions_skipped": 0,
-            "exchanges_imported": 0,
-            "annotations_imported": 0,
-            "errors": 0,
-        }
-
-        for session_dir in session_dirs:
-            try:
-                outcome = self._import_single_session_dir(session_dir, overwrite=overwrite)
-                if outcome["skipped"]:
-                    stats["sessions_skipped"] += 1
-                else:
-                    stats["sessions_imported"] += 1
-                    stats["exchanges_imported"] += outcome["exchanges"]
-                    stats["annotations_imported"] += outcome["annotations"]
-            except Exception as exc:
-                self._logger.error("Failed to import session %s: %s", session_dir, exc)
-                stats["errors"] += 1
-
-        return stats
-
-    def _import_single_session_dir(
-        self,
-        session_dir: Path,
-        *,
-        overwrite: bool,
+        override_duration_ms: int | None = None,
     ) -> dict[str, Any]:
-        session_id = session_dir.name
-        session_meta_raw = _read_json_file(session_dir / "session_meta.json")
-        session_meta = session_meta_raw if isinstance(session_meta_raw, dict) else {}
-
-        run_meta_raw = _read_json_file(session_dir / "run_meta.json")
-        run_meta = run_meta_raw if isinstance(run_meta_raw, dict) else {}
-
-        ann_raw = _read_json_file(session_dir / "annotations.json")
-        annotations = ann_raw if isinstance(ann_raw, dict) else {}
-
-        split_subdir = session_dir / "split_output"
-        if split_subdir.is_dir() and any(split_subdir.glob("*.json")):
-            target_dir = split_subdir
-        else:
-            target_dir = session_dir
-
-        pairs: dict[str, dict[str, Any]] = {}
-        earliest_ts: datetime | None = parse_iso_datetime(
-            session_meta.get("started_at")
-        ) or parse_iso_datetime(run_meta.get("started_at"))
-        oldest_file_ts: datetime | None = None
-        oldest_mtime: datetime | None = None
-
-        def _nat_key(p: Path) -> tuple[int, str]:
-            name = p.name
-            digits = ""
-            for ch in name:
-                if ch.isdigit():
-                    digits += ch
-                else:
-                    break
-            return (int(digits), name) if digits else (999999, name)
-
-        for file_path in sorted(target_dir.glob("*.json"), key=_nat_key):
-            parsed = _parse_split_file(file_path)
-            if parsed is None:
-                continue
-            seq_id, record_type = parsed
-            entry = pairs.setdefault(seq_id, {"request": None, "response": None})
-
-            try:
-                mtime = datetime.fromtimestamp(file_path.stat().st_mtime)
-                if oldest_mtime is None or mtime < oldest_mtime:
-                    oldest_mtime = mtime
-            except OSError:
-                pass
-
-            fn_ts = parse_split_filename_timestamp(file_path.name)
-            if fn_ts is not None:
-                if earliest_ts is None or fn_ts < earliest_ts:
-                    earliest_ts = fn_ts
-                if oldest_file_ts is None or fn_ts < oldest_file_ts:
-                    oldest_file_ts = fn_ts
-
-            payload = _read_json_file(file_path)
-            if not isinstance(payload, dict):
-                continue
-
-            rec_ts = parse_iso_datetime(payload.get("timestamp"))
-            if rec_ts is not None and (earliest_ts is None or rec_ts < earliest_ts):
-                earliest_ts = rec_ts
-
-            entry[record_type] = payload
-
-        if earliest_ts is None:
-            earliest_ts = (
-                oldest_file_ts
-                or parse_session_timestamp(session_id)
-                or oldest_mtime
-                or datetime.fromtimestamp(session_dir.stat().st_mtime)
-            )
-
-        started_at_iso = (
-            session_meta.get("started_at") or run_meta.get("started_at") or earliest_ts.isoformat()
-        )
-        ended_at_iso = session_meta.get("ended_at") or run_meta.get("ended_at")
-        last_activity_iso = session_meta.get("last_activity_at") or ended_at_iso or started_at_iso
-
-        if run_meta:
-            source = "run"
-            capture_mode = "run"
-            status = str(session_meta.get("status") or "completed")
-        elif session_meta.get("capture_mode") == "auto":
-            source = "auto"
-            capture_mode = "auto"
-            status = str(session_meta.get("status") or "closed")
-        else:
-            source = "import"
-            capture_mode = (
-                str(session_meta["capture_mode"])
-                if isinstance(session_meta.get("capture_mode"), str)
-                else "manual"
-            )
-            status = str(session_meta.get("status") or "completed")
-
-        session_note = str(annotations.get("session_note") or "")
-        req_notes_raw = annotations.get("requests")
-        req_notes: dict[str, str] = (
-            {str(k): str(v) for k, v in req_notes_raw.items() if v}
-            if isinstance(req_notes_raw, dict)
-            else {}
-        )
-
+        """Atomically persist a parsed legacy session and its request/response pairs."""
+        session_id = str(session_row["id"])
+        started_at_iso = str(session_row["started_at"])
         with self._connection(write=True) as conn:
             exists = conn.execute(
                 "SELECT 1 FROM sessions WHERE id = ? LIMIT 1", (session_id,)
             ).fetchone()
             if exists is not None:
                 if not overwrite:
-                    return {"skipped": True, "exchanges": 0, "annotations": 0}
+                    return {"skipped": True, "exchanges": 0}
                 conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
 
             now_ts = time.time()
-            cmd_val = run_meta.get("command")
+            cmd_val = session_row.get("command")
             conn.execute(
                 """
                 INSERT INTO sessions (
@@ -1865,44 +1592,31 @@ class TraceStore:
                 """,
                 (
                     session_id,
-                    source,
-                    capture_mode,
-                    status,
-                    session_meta.get("canonical_key"),
-                    session_meta.get("external_session_id"),
-                    session_meta.get("agent"),
-                    session_meta.get("rule"),
-                    session_meta.get("match_source"),
-                    str(started_at_iso),
-                    str(last_activity_iso) if last_activity_iso else None,
-                    str(ended_at_iso) if ended_at_iso else None,
-                    run_meta.get("label"),
+                    session_row["source"],
+                    session_row["capture_mode"],
+                    session_row["status"],
+                    session_row.get("canonical_key"),
+                    session_row.get("external_session_id"),
+                    session_row.get("agent"),
+                    session_row.get("rule"),
+                    session_row.get("match_source"),
+                    started_at_iso,
+                    session_row.get("last_activity_at"),
+                    session_row.get("ended_at"),
+                    session_row.get("label"),
                     _json_dumps(cmd_val) if cmd_val is not None else None,
-                    _safe_int(run_meta.get("exit_code")),
-                    1 if run_meta.get("interrupted") else 0,
-                    _safe_int(run_meta.get("proxy_port")),
-                    run_meta.get("lli_version"),
-                    session_note,
+                    _safe_int(session_row.get("exit_code")),
+                    1 if session_row.get("interrupted") else 0,
+                    _safe_int(session_row.get("proxy_port")),
+                    session_row.get("lli_version"),
+                    session_row.get("note") or "",
                     now_ts,
                     now_ts,
                 ),
             )
 
             exchanges_count = 0
-            sorted_pairs = sorted(
-                pairs.items(),
-                key=lambda item: (0, int(item[0])) if item[0].isdigit() else (1, item[0]),
-            )
-            fallback_seq = 1
-            for seq_id, pair in sorted_pairs:
-                req = pair["request"]
-                resp = pair["response"]
-                if req is None and resp is None:
-                    continue
-
-                seq_num = int(seq_id) if seq_id.isdigit() else fallback_seq
-                fallback_seq = max(fallback_seq, seq_num) + 1
-
+            for seq_id, seq_num, req, resp, ex_note in pairs:
                 raw_eid = (
                     (req.get("id") or req.get("request_id") if isinstance(req, dict) else None)
                     or (resp.get("request_id") if isinstance(resp, dict) else None)
@@ -1970,7 +1684,6 @@ class TraceStore:
                     if resp_fields["cache_write_tokens"] is not None:
                         cache_w = resp_fields["cache_write_tokens"]
 
-                ex_note = req_notes.get(seq_id, "")
                 conn.execute(
                     """
                     INSERT INTO exchanges (
@@ -2030,19 +1743,24 @@ class TraceStore:
                 exchanges_count += 1
 
             self._recompute_session_stats(conn, session_id)
-            raw_run_duration = run_meta.get("duration_seconds")
-            if (
-                isinstance(raw_run_duration, int | float)
-                and not isinstance(raw_run_duration, bool)
-                and raw_run_duration >= 0
-            ):
+            if override_duration_ms is not None:
                 conn.execute(
                     "UPDATE sessions SET duration_ms = ? WHERE id = ?",
-                    (max(int(round(float(raw_run_duration) * 1000)), 0), session_id),
+                    (override_duration_ms, session_id),
                 )
-            ann_count = (1 if session_note else 0) + len(req_notes)
 
-        return {"skipped": False, "exchanges": exchanges_count, "annotations": ann_count}
+        return {"skipped": False, "exchanges": exchanges_count}
+
+    def import_legacy_path(
+        self,
+        source_path: str | Path,
+        *,
+        overwrite: bool = False,
+    ) -> dict[str, int]:
+        """Import legacy session directories (or a traces root) into SQLite."""
+        from lli.legacy_import import import_legacy_path as _import_legacy_path
+
+        return _import_legacy_path(self, source_path, overwrite=overwrite)
 
     def export_session_to_dir(
         self,
@@ -2052,126 +1770,6 @@ class TraceStore:
         overwrite: bool = False,
     ) -> dict[str, Any]:
         """Export a SQLite session back into classic JSON directory format."""
-        session = self.get_session(session_id, include_cancelled=True)
-        if session is None:
-            raise KeyError(f"Session not found: {session_id}")
+        from lli.export import export_session_to_dir as _export_session_to_dir
 
-        out_dir = Path(dest_dir)
-        if out_dir.exists() and not out_dir.is_dir():
-            raise FileExistsError(f"Export destination exists and is not a directory: {out_dir}")
-        if out_dir.exists() and any(out_dir.iterdir()):
-            if not overwrite:
-                raise FileExistsError(
-                    f"Export destination is not empty: {out_dir}. "
-                    "Pass --overwrite to replace previous export files."
-                )
-            _clean_export_dir(out_dir)
-
-        with self._connection(write=False) as conn:
-            rows = conn.execute(
-                """
-                SELECT e.sequence_id, e.timestamp, e.response_timestamp, e.note,
-                       p.request_json, p.response_json
-                FROM exchanges e
-                LEFT JOIN exchange_payloads p ON p.exchange_id = e.id
-                WHERE e.session_id = ?
-                ORDER BY e.sequence_num ASC, e.created_at ASC
-                """,
-                (session_id,),
-            ).fetchall()
-
-        out_dir.mkdir(parents=True, exist_ok=True)
-
-        session_meta: dict[str, Any] = {
-            "session_id": session["id"],
-            "started_at": session["started_at"],
-            "ended_at": session["ended_at"],
-            "status": session.get("status"),
-        }
-        if session.get("capture_mode") is not None:
-            session_meta["capture_mode"] = session.get("capture_mode")
-        if session.get("capture_mode") == "auto" or any(
-            session.get(k) is not None
-            for k in ("canonical_key", "external_session_id", "agent", "rule", "match_source")
-        ):
-            session_meta.update(
-                {
-                    "canonical_key": session.get("canonical_key"),
-                    "external_session_id": session.get("external_session_id"),
-                    "agent": session.get("agent"),
-                    "rule": session.get("rule"),
-                    "match_source": session.get("match_source"),
-                    "capture_mode": session.get("capture_mode") or "auto",
-                    "status": session.get("status"),
-                    "last_activity_at": session.get("last_activity_at"),
-                }
-            )
-        (out_dir / "session_meta.json").write_text(
-            json.dumps(session_meta, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-
-        if session.get("source") == "run" or session.get("command_json") is not None:
-            cmd = _json_loads_safe(session.get("command_json"))
-            run_meta = {
-                "lli_version": session.get("lli_version"),
-                "command": cmd if isinstance(cmd, list) else [],
-                "label": session.get("label"),
-                "started_at": session.get("started_at"),
-                "ended_at": session.get("ended_at"),
-                "duration_seconds": float(session.get("duration_ms") or 0) / 1000.0,
-                "exit_code": session.get("exit_code"),
-                "interrupted": bool(session.get("interrupted")),
-                "session_id": session["id"],
-                "requests_captured": int(session.get("request_count") or 0),
-                "proxy_port": session.get("proxy_port"),
-            }
-            (out_dir / "run_meta.json").write_text(
-                json.dumps(run_meta, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-
-        req_notes = {str(r["sequence_id"]): str(r["note"]) for r in rows if r["note"]}
-        session_note = str(session.get("note") or "")
-        if session_note or req_notes:
-            (out_dir / "annotations.json").write_text(
-                json.dumps(
-                    {"session_note": session_note, "requests": req_notes},
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
-
-        request_files = 0
-        response_files = 0
-        for row in rows:
-            seq_id = str(row["sequence_id"])
-            req = _json_loads_safe(row["request_json"])
-            if isinstance(req, dict):
-                req_ts = _format_filename_ts(req.get("timestamp") or row["timestamp"])
-                req_path = out_dir / f"{seq_id}_request_{req_ts}.json"
-                req_path.write_text(
-                    json.dumps(req, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
-                request_files += 1
-
-            resp = _json_loads_safe(row["response_json"])
-            if isinstance(resp, dict):
-                resp_ts = _format_filename_ts(
-                    resp.get("timestamp") or row["response_timestamp"] or row["timestamp"]
-                )
-                resp_path = out_dir / f"{seq_id}_response_{resp_ts}.json"
-                resp_path.write_text(
-                    json.dumps(resp, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
-                response_files += 1
-
-        return {
-            "session_id": session["id"],
-            "request_files": request_files,
-            "response_files": response_files,
-            "output_dir": str(out_dir),
-        }
+        return _export_session_to_dir(self, session_id, dest_dir, overwrite=overwrite)
