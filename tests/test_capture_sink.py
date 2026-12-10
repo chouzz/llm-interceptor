@@ -150,3 +150,34 @@ def test_timeutil_helpers() -> None:
     naive_earlier = datetime(2026, 12, 10, 10, 0, 0)
     assert elapsed_seconds(aware_later, naive_earlier) == 60.0
     assert elapsed_seconds(naive_earlier, aware_later) == -60.0
+
+
+def test_manual_watch_recovers_response_after_request_write_failure(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    mgr = WatchManager(output_dir=tmp_path, capture_idle=False)
+    mgr.initialize()
+    try:
+        session = mgr.start_recording()
+        config = LLIConfig()
+        addon = WatchAddon(config, mgr, URLFilter(config.filter))
+        flow = _make_flow()
+
+        def _fail_record_request(*args: Any, **kwargs: Any) -> Any:
+            del args, kwargs
+            raise RuntimeError("transient sqlite write error")
+
+        monkeypatch.setattr(mgr, "record_request", _fail_record_request)
+        addon.request(flow)
+        assert addon.in_flight_count() == 1
+
+        monkeypatch.undo()
+        addon.response(flow)
+        assert addon.in_flight_count() == 0
+
+        exchanges = mgr.store.get_session_exchanges(session.session_id)
+        assert len(exchanges) == 1
+        assert exchanges[0]["has_response"] == 1
+        assert exchanges[0]["status_code"] == 200
+    finally:
+        mgr.shutdown()

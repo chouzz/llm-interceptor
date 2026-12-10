@@ -204,9 +204,13 @@ class WatchManager:
         """CaptureSink adapter: record a request under the current manual session."""
         del url, raw_headers, raw_body, masking_config
         session_id = self.current_session_id
-        self.record_request(request_record, session_id=session_id)
+        req_id = str(request_record.get("id") or "")
+        try:
+            self.record_request(request_record, session_id=session_id)
+        except Exception as exc:
+            self._logger.error("Failed to record request %s: %s", req_id[:8], exc)
         return CaptureTicket(
-            request_id=str(request_record.get("id") or ""),
+            request_id=req_id,
             session_id=session_id,
         )
 
