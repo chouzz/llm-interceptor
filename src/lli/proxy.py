@@ -75,10 +75,6 @@ class WatchAddon:
         """Return True only when bound to an AutoSessionManager instance."""
         return getattr(self.watch_manager, "is_auto_mode", False) is True
 
-    def _uses_sqlite(self) -> bool:
-        """Return True when bound to a SQLite-backed WatchManager."""
-        return getattr(self.watch_manager, "uses_sqlite", False) is True
-
     def request(self, flow: http.HTTPFlow) -> None:
         """Handle an outgoing request."""
         url = flow.request.pretty_url
@@ -136,16 +132,11 @@ class WatchAddon:
                 )
                 self._request_sessions[flow_id] = session_id
                 self._request_seqs[flow_id] = seq
-            elif self._uses_sqlite():
+            else:
                 manual_mgr: WatchManager = self.watch_manager  # type: ignore[assignment]
                 session_id = manual_mgr.current_session_id
                 self._request_sessions[flow_id] = session_id
                 manual_mgr.record_request(record, session_id=session_id)
-            else:
-                manual_mgr = self.watch_manager  # type: ignore[assignment]
-                session_id = manual_mgr.current_session_id
-                self._request_sessions[flow_id] = session_id
-                manual_mgr.write_record(record, session_id=session_id)
             self._logger.debug("Captured request %s to %s", request_id[:8], masked_url)
         except Exception as exc:
             self._logger.error("Failed to record request %s: %s", request_id[:8], exc)
@@ -183,7 +174,6 @@ class WatchAddon:
         session_id = self._request_sessions.get(flow_id)
         seq = self._request_seqs.get(flow_id)
         is_auto = self._is_auto_mode()
-        uses_sqlite = self._uses_sqlite()
         response_handed_off = False
 
         try:
@@ -215,9 +205,6 @@ class WatchAddon:
                         "content": event_content,
                     }
                     chunk_records.append(chunk_record)
-                    if not is_auto and not uses_sqlite:
-                        manual_mgr: WatchManager = self.watch_manager  # type: ignore[assignment]
-                        manual_mgr.write_record(chunk_record, session_id=session_id)
                     log_streaming_progress(request_id, chunk_index)
 
                 # Build meta record with chunk count
@@ -247,8 +234,8 @@ class WatchAddon:
                         chunk_count=len(sse_events),
                     )
                     response_handed_off = True
-                elif uses_sqlite:
-                    manual_mgr = self.watch_manager  # type: ignore[assignment]
+                else:
+                    manual_mgr: WatchManager = self.watch_manager  # type: ignore[assignment]
                     resp_headers = self._mask_headers(dict(flow.response.headers))
                     merged_resp = merge_single_exchange(
                         request_id,
@@ -264,9 +251,6 @@ class WatchAddon:
                         is_streaming=True,
                         chunk_count=len(sse_events),
                     )
-                else:
-                    manual_mgr = self.watch_manager  # type: ignore[assignment]
-                    manual_mgr.write_record(meta_record, session_id=session_id)
             else:
                 # Non-streaming response - capture complete body
                 headers = self._mask_headers(dict(flow.response.headers))
@@ -293,7 +277,7 @@ class WatchAddon:
                         is_streaming=False,
                     )
                     response_handed_off = True
-                elif uses_sqlite:
+                else:
                     manual_mgr = self.watch_manager  # type: ignore[assignment]
                     normalized_resp = normalize_non_streaming_response(record)
                     manual_mgr.record_response(
@@ -302,9 +286,6 @@ class WatchAddon:
                         session_id=session_id,
                         is_streaming=False,
                     )
-                else:
-                    manual_mgr = self.watch_manager  # type: ignore[assignment]
-                    manual_mgr.write_record(record, session_id=session_id)
         except Exception as exc:
             self._logger.error("Failed to record response %s: %s", request_id[:8], exc)
             if is_auto and not response_handed_off:

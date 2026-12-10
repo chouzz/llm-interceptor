@@ -1,6 +1,6 @@
 # Capture Modes & Storage
 
-This guide covers how `lli watch` groups concurrent LLM requests into sessions, when to use legacy manual mode (`--manual`), how data is persisted in `lli.db`, and how to import, export, or re-split captures.
+This guide covers how `lli watch` groups concurrent LLM requests into sessions, when to use legacy manual mode (`--manual`), how data is persisted in `lli.db`, and how to import or export captures.
 
 ---
 
@@ -92,11 +92,11 @@ When `storage.capture_idle = true` (or `LLI_CAPTURE_IDLE=true`):
 
 ---
 
-## 5. Import, Export & Resplit
+## 5. Import & Export
 
 ### Importing Legacy Session Directories (`lli import`)
 
-Migrate legacy `session_*` JSON folders (from older versions of LLI or from `lli export` / `lli resplit`) into SQLite (`~/.lli/lli.db` by default):
+Migrate legacy `session_*` JSON folders (from older versions of LLI or from `lli export`) into SQLite (`~/.lli/lli.db` by default):
 
 ```bash
 lli import ./traces
@@ -113,18 +113,4 @@ Export any SQLite session back to plain JSON files (`session_meta.json`, `run_me
 ```bash
 lli export <session_id> -o ./exported_session
 lli export <session_id> -o ./exported_session --overwrite
-```
-
-### Re-Splitting Legacy Global JSONL Files (`lli resplit`)
-
-Re-process a legacy raw global capture (`all_captured_*.jsonl`) offline using the same `SessionResolver` rules, `previous_response_id` chaining, and `conversation_prefix` matching as automatic `lli watch`:
-
-```bash
-lli resplit --input ./traces/all_captured_20261208.jsonl --output-dir ./resplit_sessions
-```
-
-You can override resolution options with `--session-header`, `--fallback`, and `--idle-timeout`. Once split, load the generated session directories into `lli.db` for `lli serve` and `lli stats`:
-
-```bash
-lli import ./resplit_sessions
 ```

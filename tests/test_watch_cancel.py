@@ -12,7 +12,7 @@ def test_cancel_recording_transitions_to_idle(tmp_path) -> None:
         assert session.request_count == 0
 
         # Write at least one record during the session
-        mgr.write_record({"type": "request", "id": "req_1"})
+        mgr.record_request({"type": "request", "id": "req_1"})
         assert session.request_count == 1
 
         cancelled = mgr.cancel_recording()

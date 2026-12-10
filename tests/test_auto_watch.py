@@ -493,25 +493,6 @@ class TestAutoSessionManager:
         finally:
             mgr.shutdown()
 
-    def test_magic_mock_watch_manager_stays_on_legacy_path(self) -> None:
-        mock_mgr = MagicMock()
-        mock_mgr.current_session_id = "manual-sess"
-        mock_mgr.is_auto_mode = False
-        mock_mgr.uses_sqlite = False
-        config = LLIConfig()
-        addon = WatchAddon(config, mock_mgr, URLFilter(config.filter))
-        assert addon._is_auto_mode() is False
-
-        flow = _make_flow(
-            "https://api.anthropic.com/v1/messages",
-            {"X-Claude-Code-Session-Id": "ignored"},
-            {"messages": []},
-        )
-        addon.request(flow)
-        addon.response(flow)
-        assert not mock_mgr.on_request.called
-        assert mock_mgr.write_record.call_count == 2
-
     def test_concurrent_watch_managers_do_not_overwrite_same_session(self, tmp_path: Path) -> None:
         mgr1 = AutoSessionManager(output_dir=tmp_path, port=9090, reaper_interval=60.0)
         mgr2 = AutoSessionManager(output_dir=tmp_path, port=9091, reaper_interval=60.0)

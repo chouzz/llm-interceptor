@@ -36,7 +36,6 @@ def _isolate_home_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pa
         "LLI_DB_PATH",
         "LLI_SAVE_RAW_CHUNKS",
         "LLI_CAPTURE_IDLE",
-        "LLI_OUTPUT_FILE",
         "LLI_LOG_LEVEL",
         "LLI_SESSION_MODE",
     ):

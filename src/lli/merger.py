@@ -1,19 +1,16 @@
 """
 Stream merger utility for LLM Interceptor.
 
-Aggregates streaming response chunks into complete request-response pairs.
+Rebuilds complete responses from captured streaming response chunks.
 """
 
 import copy
 import json
 from collections import defaultdict
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
-from lli.logger import get_logger
 from lli.models import ToolCall
-from lli.storage import JSONLWriter, read_jsonl
 
 _ANTHROPIC_EVENT_TYPES = (
     "message_start",
@@ -162,137 +159,11 @@ def _extract_gemini_tool_calls_from_payload(payload: dict[str, Any]) -> list[Too
 
 class StreamMerger:
     """
-    Merges streaming response chunks into complete records.
+    Rebuilds complete provider responses from captured streaming chunks.
 
-    Reads a JSONL file with interleaved request/response_chunk/response_meta
-    records and produces a new file with separate request and response lines.
+    Detects the API format (Anthropic, OpenAI Chat Completions, OpenAI Responses,
+    Gemini) and reconstructs a unified response body for a single exchange.
     """
-
-    def __init__(
-        self, input_path: str | Path, output_path: str | Path, session_id: str | None = None
-    ):
-        """
-        Initialize the stream merger.
-
-        Args:
-            input_path: Path to input JSONL file with raw chunks
-            output_path: Path to output JSONL file for merged records
-            session_id: Optional session ID to filter records. If provided,
-                       only records matching this session_id (or with None session_id)
-                       will be processed.
-        """
-        self.input_path = Path(input_path)
-        self.output_path = Path(output_path)
-        self.session_id = session_id
-        self._logger = get_logger()
-
-    def merge(self) -> dict[str, int]:
-        """
-        Perform the merge operation.
-        ...
-        """
-        self._logger.info("Reading records from %s", self.input_path)
-        records = read_jsonl(self.input_path)
-
-        # Group records by request_id
-        requests: dict[str, dict[str, Any]] = {}
-        chunks: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        metas: dict[str, dict[str, Any]] = {}
-        non_streaming: dict[str, dict[str, Any]] = {}
-
-        # Track order of requests
-        request_order: list[str] = []
-
-        for record in records:
-            # Filter by session ID if requested
-            if self.session_id:
-                record_session_id = record.get("_session_id")
-                # Allow records with matching session ID or None (for robustness)
-                if record_session_id and record_session_id != self.session_id:
-                    self._logger.debug(
-                        "Skipping record with mismatching session ID: %s (expected %s)",
-                        record_session_id,
-                        self.session_id,
-                    )
-                    continue
-
-            record_type = record.get("type", "")
-
-            if record_type == "request":
-                request_id = record["id"]
-                requests[request_id] = record
-                request_order.append(request_id)
-            elif record_type == "response_chunk":
-                request_id = record.get("request_id")
-                if request_id:
-                    chunks[request_id].append(record)
-            elif record_type == "response_meta":
-                request_id = record.get("request_id")
-                if request_id:
-                    metas[request_id] = record
-            elif record_type == "response":
-                # Non-streaming response
-                request_id = record.get("request_id")
-                if request_id:
-                    non_streaming[request_id] = record
-
-        self._logger.info(
-            "Found %d requests, %d chunks, %d non-streaming responses",
-            len(requests),
-            sum(len(c) for c in chunks.values()),
-            len(non_streaming),
-        )
-
-        # Process and write records
-        stats = {
-            "total_requests": len(requests),
-            "streaming_requests": 0,
-            "non_streaming_requests": 0,
-            "incomplete_requests": 0,
-            "total_chunks_processed": 0,
-        }
-
-        with JSONLWriter(self.output_path, append=False) as writer:
-            for request_id in request_order:
-                if request_id not in requests:
-                    continue
-
-                request = requests[request_id]
-
-                # Check if this was a streaming or non-streaming request
-                if request_id in chunks:
-                    # Streaming request - write request then merged response
-                    writer.write_record(request)
-
-                    request_chunks = chunks[request_id]
-                    meta = metas.get(request_id, {})
-                    response = merge_single_exchange(request_id, request_chunks, meta)
-
-                    writer.write_record(response)
-                    stats["streaming_requests"] += 1
-                    stats["total_chunks_processed"] += len(request_chunks)
-
-                elif request_id in non_streaming:
-                    # Non-streaming request - write request then response as-is
-                    # (unless the body is a Gemini JSON-array streaming response)
-                    writer.write_record(request)
-                    resp_record = normalize_non_streaming_response(non_streaming[request_id])
-                    writer.write_record(resp_record)
-                    stats["non_streaming_requests"] += 1
-
-                else:
-                    # Request without response - only write request
-                    writer.write_record(request)
-                    self._logger.warning("Request %s... has no response", request_id[:8])
-                    stats["incomplete_requests"] += 1
-
-        self._logger.info(
-            "Wrote %d request-response pairs to %s",
-            stats["streaming_requests"] + stats["non_streaming_requests"],
-            self.output_path,
-        )
-
-        return stats
 
     def _detect_api_format(self, chunks: list[dict[str, Any]]) -> str:
         """
@@ -1318,7 +1189,7 @@ class StreamMerger:
 
 def _get_stateless_merger() -> StreamMerger:
     """Create a lightweight StreamMerger instance for single-exchange helpers."""
-    return StreamMerger("", "")
+    return StreamMerger()
 
 
 def merge_single_exchange(
@@ -1332,7 +1203,7 @@ def merge_single_exchange(
     Merge streaming response chunks and meta for a single exchange.
 
     Reuses StreamMerger's format detection and per-provider reconstruction
-    for both real-time auto-session capture and offline `lli merge`.
+    for live capture in both manual and automatic watch modes.
     """
     sorted_chunks = sorted(
         chunks,
@@ -1373,21 +1244,3 @@ def normalize_non_streaming_response(resp_record: dict[str, Any]) -> dict[str, A
         merged_body = _get_stateless_merger()._rebuild_gemini_body(resp_body)
         return {**resp_record, "body": merged_body}
     return resp_record
-
-
-def merge_streams(
-    input_path: str | Path, output_path: str | Path, session_id: str | None = None
-) -> dict[str, int]:
-    """
-    Convenience function to merge streaming chunks.
-
-    Args:
-        input_path: Path to input JSONL file
-        output_path: Path to output JSONL file
-        session_id: Optional session ID filter
-
-    Returns:
-        Statistics about the merge operation
-    """
-    merger = StreamMerger(input_path, output_path, session_id=session_id)
-    return merger.merge()

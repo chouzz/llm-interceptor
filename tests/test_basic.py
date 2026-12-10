@@ -11,7 +11,6 @@ from lli.config import FilterConfig, LLIConfig, MaskingConfig, ProxyConfig, load
 from lli.filters import URLFilter, get_provider_patterns
 from lli.models import RecordType, RequestRecord
 from lli.proxy import WatchAddon
-from lli.storage import JSONLWriter
 
 
 class TestVersion:
@@ -493,29 +492,3 @@ class TestModels:
             body=body,
         )
         assert record.body == body
-
-
-class TestStorage:
-    """Test storage module."""
-
-    def test_jsonl_writer_creation(self, tmp_path: pytest.TempPathFactory) -> None:
-        """Test creating a JSONL writer."""
-        output_file = tmp_path / "test.jsonl"  # type: ignore
-        writer = JSONLWriter(output_file)
-        assert writer.output_path == output_file
-
-    def test_jsonl_writer_write(self, tmp_path: pytest.TempPathFactory) -> None:
-        """Test writing records to JSONL."""
-        output_file = tmp_path / "test.jsonl"  # type: ignore
-        with JSONLWriter(output_file) as writer:
-            record = RequestRecord(
-                method="POST",
-                url="https://api.anthropic.com/v1/messages",
-            )
-            writer.write_record(record)
-
-        # Read and verify
-        with open(output_file) as f:
-            content = f.read()
-        assert "request" in content
-        assert "anthropic" in content
