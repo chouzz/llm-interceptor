@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 from lli.config import MaskingConfig, SessionConfig, SessionRuleConfig
+from lli.timeutil import elapsed_seconds
 
 # Intentionally matches only explicit session/conversation/thread identifiers and
 # excludes per-request trace/request/span/correlation IDs.
@@ -64,15 +65,6 @@ BUILTIN_SESSION_RULES: tuple[SessionRuleConfig, ...] = (
 _NON_SLUG_RE = re.compile(r"[^a-z0-9-]+")
 _MULTI_DASH_RE = re.compile(r"-{2,}")
 _SYSTEM_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
-
-
-def _elapsed_seconds(now: datetime, earlier: datetime) -> float:
-    """Compute elapsed seconds safely across naive/aware datetimes."""
-    if now.tzinfo is not None and earlier.tzinfo is None:
-        earlier = earlier.replace(tzinfo=now.tzinfo)
-    elif now.tzinfo is None and earlier.tzinfo is not None:
-        earlier = earlier.replace(tzinfo=None)
-    return (now - earlier).total_seconds()
 
 
 def _normalize_for_hash(value: Any) -> Any:
@@ -280,7 +272,7 @@ class ConversationPrefixTracker:
                 key
                 for key, entry in self._entries.items()
                 if entry.in_flight == 0
-                and _elapsed_seconds(now, entry.last_activity_at) >= self._idle_seconds
+                and elapsed_seconds(now, entry.last_activity_at) >= self._idle_seconds
             ]
             for key in expired_keys:
                 self._entries.pop(key, None)
@@ -299,7 +291,7 @@ class ConversationPrefixTracker:
 
             if best_entry is not None:
                 best_entry.last_hashes = hashes
-                if _elapsed_seconds(now, best_entry.last_activity_at) > 0:
+                if elapsed_seconds(now, best_entry.last_activity_at) > 0:
                     best_entry.last_activity_at = now
                 self._entries.move_to_end(best_entry.resolved.canonical_key)
                 return best_entry.resolved
@@ -339,7 +331,7 @@ class ConversationPrefixTracker:
             if entry is None:
                 return
             entry.in_flight += 1
-            if _elapsed_seconds(ts, entry.last_activity_at) > 0:
+            if elapsed_seconds(ts, entry.last_activity_at) > 0:
                 entry.last_activity_at = ts
             self._entries.move_to_end(canonical_key)
 
@@ -357,7 +349,7 @@ class ConversationPrefixTracker:
             if entry is None:
                 return
             entry.in_flight = max(0, entry.in_flight - 1)
-            if refresh_activity and _elapsed_seconds(ts, entry.last_activity_at) > 0:
+            if refresh_activity and elapsed_seconds(ts, entry.last_activity_at) > 0:
                 entry.last_activity_at = ts
             self._entries.move_to_end(canonical_key)
 

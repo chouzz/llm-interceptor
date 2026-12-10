@@ -230,7 +230,7 @@ def _clean_export_dir(out_dir: Path) -> None:
             split_dir.rmdir()
 
 
-def _is_legacy_session_dir(path: Path) -> bool:
+def is_legacy_session_dir(path: Path) -> bool:
     """Return True if path looks like a legacy captured session directory."""
     if not path.is_dir():
         return False
@@ -243,6 +243,9 @@ def _is_legacy_session_dir(path: Path) -> bool:
     if parse_session_timestamp(path.name) is not None:
         return True
     return any(path.glob("*.json"))
+
+
+_is_legacy_session_dir = is_legacy_session_dir
 
 
 def _read_json_file(path: Path) -> Any:
@@ -1657,11 +1660,11 @@ class TraceStore:
         if not root.exists():
             raise FileNotFoundError(f"Import source does not exist: {root}")
 
-        if _is_legacy_session_dir(root):
+        if is_legacy_session_dir(root):
             session_dirs = [root]
         else:
             session_dirs = [
-                p for p in sorted(root.iterdir()) if p.is_dir() and _is_legacy_session_dir(p)
+                p for p in sorted(root.iterdir()) if p.is_dir() and is_legacy_session_dir(p)
             ]
 
         stats = {

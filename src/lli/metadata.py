@@ -11,6 +11,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from lli.timeutil import parse_iso_datetime_aware
+
 SESSION_ID_TIMESTAMP_RE = re.compile(
     r"^session_(\d{8}_\d{6}|\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})"
     r"(?:_[a-zA-Z0-9][a-zA-Z0-9_-]{0,63})?$"
@@ -55,17 +57,12 @@ class UsageMetrics(BaseModel):
 
 def parse_iso_datetime(value: object) -> datetime | None:
     """Parse an ISO-8601 timestamp string into a naive (UTC) datetime."""
-    if not isinstance(value, str) or not value:
+    dt = parse_iso_datetime_aware(value)
+    if dt is None:
         return None
-
-    normalized = value.replace("Z", "+00:00")
-    try:
-        dt = datetime.fromisoformat(normalized)
-        if dt.tzinfo is not None:
-            return dt.astimezone(timezone.utc).replace(tzinfo=None)
-        return dt
-    except ValueError:
-        return None
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
 
 
 def parse_session_timestamp(session_id: str) -> datetime | None:
