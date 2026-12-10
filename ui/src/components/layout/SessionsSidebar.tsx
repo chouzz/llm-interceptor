@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { AnnotationData, SessionSummary } from '../../types';
 import { formatDuration, formatTimestamp } from '../../utils';
+import { copyToClipboard } from '../../utils/ui';
 import { Tooltip } from '../common/Tooltip';
 
 export const SessionsSidebar: React.FC<{
@@ -36,6 +37,8 @@ export const SessionsSidebar: React.FC<{
   annotations: Record<string, AnnotationData>;
   onUpdateSessionNote: (sessionId: string, note: string) => void;
   onDeleteSession: (sessionId: string) => Promise<boolean>;
+  appVersion?: string;
+  appCommit?: string | null;
 }> = ({
   width,
   isCollapsed,
@@ -51,8 +54,27 @@ export const SessionsSidebar: React.FC<{
   annotations,
   onUpdateSessionNote,
   onDeleteSession,
+  appVersion,
+  appCommit,
 }) => {
   const [editingSessionNote, setEditingSessionNote] = useState<string | null>(null);
+  const [copiedVersion, setCopiedVersion] = useState(false);
+
+  const versionLabel = appVersion
+    ? `lli v${appVersion}${appCommit ? ` (${appCommit})` : ''}`
+    : appCommit
+      ? `lli (${appCommit})`
+      : '';
+
+  const handleCopyVersion = useCallback(() => {
+    if (!versionLabel) return;
+    void copyToClipboard(versionLabel).then((ok) => {
+      if (ok) {
+        setCopiedVersion(true);
+        setTimeout(() => setCopiedVersion(false), 1500);
+      }
+    });
+  }, [versionLabel]);
 
   // Memoize callback functions
   const handleToggleCollapse = useCallback(() => {
@@ -155,6 +177,33 @@ export const SessionsSidebar: React.FC<{
       <div className="overflow-y-auto flex-1 p-2 space-y-1 custom-scrollbar">
         {renderedSessions}
       </div>
+
+      {/* Version Footer */}
+      {versionLabel && (
+        <div
+          className={`flex-shrink-0 border-t border-gray-200 dark:border-slate-800 ${
+            isCollapsed ? 'px-1 py-2 flex justify-center' : 'px-3 py-2'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={handleCopyVersion}
+            title={copiedVersion ? 'Copied!' : `${versionLabel} — click to copy`}
+            className={`w-full text-left font-mono text-[11px] text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300 transition-colors truncate ${
+              isCollapsed ? 'text-center text-[10px]' : 'flex items-center justify-between gap-2'
+            }`}
+          >
+            {isCollapsed ? (
+              <span>{appVersion ? `v${appVersion}` : appCommit}</span>
+            ) : (
+              <>
+                <span className="truncate">{versionLabel}</span>
+                {copiedVersion && <Check size={11} className="text-emerald-500 flex-shrink-0" />}
+              </>
+            )}
+          </button>
+        </div>
+      )}
 
       {/* Resizer Handle */}
       {!isCollapsed && (
