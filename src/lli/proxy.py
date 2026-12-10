@@ -33,7 +33,7 @@ from lli.logger import (
     log_streaming_progress,
     log_tls_handshake_failure,
 )
-from lli.merger import merge_single_exchange, normalize_non_streaming_response
+from lli.providers import merge_single_exchange, normalize_non_streaming_response
 
 
 @dataclass

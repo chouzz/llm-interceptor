@@ -16,9 +16,14 @@ from uuid import uuid4
 from lli.config import get_default_trace_dir
 from lli.logger import get_logger
 from lli.metadata import (
+    extract_client_session_id,
+    parse_iso_datetime,
+    parse_session_timestamp,
+    parse_split_filename_timestamp,
+)
+from lli.providers import (
     detect_provider,
     extract_cache_tokens,
-    extract_client_session_id,
     extract_request_model,
     extract_request_tool_names,
     extract_response_model,
@@ -26,9 +31,6 @@ from lli.metadata import (
     extract_response_usage_dict,
     extract_system_prompt_key,
     normalize_usage_metrics,
-    parse_iso_datetime,
-    parse_session_timestamp,
-    parse_split_filename_timestamp,
 )
 
 DEFAULT_DB_FILENAME = "lli.db"
