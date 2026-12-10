@@ -17,7 +17,7 @@
 - **Automatic Session Capture** — `lli watch` groups concurrent requests into logical sessions automatically by session ID headers, body rules, `previous_response_id`, or message prefix — no keypresses needed
 - **Single-File SQLite Storage (`~/.lli/lli.db`)** — WAL-mode SQLite database stores sessions, exchange metadata, payloads, and opt-in raw SSE chunks safely across concurrent captures
 - **Bundled Web UI (`http://127.0.0.1:48080`)** — Inspect chat turns, system prompts, tool calls, token usage, latency, and raw JSON side by side
-- **Multi-Provider Support** — Works out of the box with Anthropic, OpenAI (Chat Completions & Responses API), Google Gemini (AI Studio, Vertex AI, Cloud Code Assist), Groq, Together, Mistral, Cohere, and DeepSeek
+- **Multi-Provider Support** — Works out of the box with Anthropic, OpenAI (Chat Completions & Responses API), and Google Gemini (Antigravity)
 - **One-Shot Capture (`lli run`)** — Wraps any command with an ephemeral proxy and automatic CA trust injection for scripted runs and benchmarks
 - **Agent Skill (`lli-trace-analysis`)** — Teaches coding agents to analyze `lli.db` traces with zero-dependency reporting scripts
 - **Native Hermes Agent Plugin** — Zero-proxy observer plugin in [`integrations/hermes/`](integrations/hermes/README.md) for inspecting Hermes Agent inside Hermes Desktop
@@ -130,14 +130,7 @@ lli import ./traces
 |----------|---------------------|
 | Anthropic | `api.anthropic.com` |
 | OpenAI (Chat Completions & Responses API) | `api.openai.com` |
-| Google Gemini (AI Studio) | `generativelanguage.googleapis.com` |
-| Google Gemini (Vertex AI) | `aiplatform.googleapis.com` |
-| Google Gemini CLI (Cloud Code Assist) | `cloudcode-pa.googleapis.com` (`:(stream)?generateContent`) |
-| Together | `api.together.xyz` |
-| Groq | `api.groq.com` |
-| Mistral | `api.mistral.ai` |
-| Cohere | `api.cohere.ai` |
-| DeepSeek | `api.deepseek.com` |
+| Google Gemini (Antigravity) | `cloudcode-pa.googleapis.com` (`:(stream)?generateContent`) |
 
 Add custom or self-hosted endpoints with `--include "*my-custom-api.com*"`.
 
