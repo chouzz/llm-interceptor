@@ -200,11 +200,20 @@ class WatchStatus(BaseModel):
 
 @lru_cache(maxsize=1)
 def _get_git_commit() -> str | None:
-    """Return the short Git commit SHA when running from a git checkout, else None."""
+    """Return the short Git commit SHA when running from the lli source tree, else None."""
+    pkg_dir = Path(__file__).resolve().parent
+    repo_root = pkg_dir.parent.parent
+    # Guard against picking up an enclosing project's .git when installed into a .venv
+    if not (
+        pkg_dir.parent.name == "src"
+        and (repo_root / "pyproject.toml").is_file()
+        and (repo_root / ".git").exists()
+    ):
+        return None
     try:
         res = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
-            cwd=Path(__file__).resolve().parent,
+            cwd=repo_root,
             capture_output=True,
             text=True,
             timeout=1.0,

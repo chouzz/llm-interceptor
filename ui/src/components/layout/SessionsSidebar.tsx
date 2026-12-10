@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { AnnotationData, SessionSummary } from '../../types';
 import { formatDuration, formatTimestamp } from '../../utils';
+import { copyToClipboard } from '../../utils/ui';
 import { Tooltip } from '../common/Tooltip';
 
 export const SessionsSidebar: React.FC<{
@@ -66,11 +67,13 @@ export const SessionsSidebar: React.FC<{
       : '';
 
   const handleCopyVersion = useCallback(() => {
-    if (!versionLabel || !navigator.clipboard) return;
-    navigator.clipboard.writeText(versionLabel).then(() => {
-      setCopiedVersion(true);
-      setTimeout(() => setCopiedVersion(false), 1500);
-    }).catch(() => {});
+    if (!versionLabel) return;
+    void copyToClipboard(versionLabel).then((ok) => {
+      if (ok) {
+        setCopiedVersion(true);
+        setTimeout(() => setCopiedVersion(false), 1500);
+      }
+    });
   }, [versionLabel]);
 
   // Memoize callback functions
