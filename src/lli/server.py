@@ -148,6 +148,7 @@ class ExchangeSummary(BaseModel):
     request_url: str = ""
     status_code: int = 0
     latency_ms: float = 0.0
+    provider: str = "unknown"
     model: str = "unknown-model"
     system_prompt_key: str = ""
     usage: UsageMetrics | None = None
@@ -170,10 +171,15 @@ class RequestResponsePair(BaseModel):
 
 
 class ExchangeDetail(BaseModel):
-    """Detailed request/response payload for a single exchange."""
+    """Detailed request/response payload and normalized metadata for a single exchange."""
 
     id: str
     sequence_id: str
+    provider: str = "unknown"
+    model: str = "unknown-model"
+    system_prompt_key: str = ""
+    usage: UsageMetrics | None = None
+    tool_names: list[str] = Field(default_factory=list)
     pair: RequestResponsePair
 
 
@@ -277,18 +283,20 @@ def _row_to_session_summary(row: dict[str, Any]) -> SessionSummary:
     )
 
 
-def _row_to_exchange_summary(row: dict[str, Any]) -> ExchangeSummary:
+def _build_usage_metrics(row: dict[str, Any]) -> UsageMetrics | None:
     inp = row.get("input_tokens")
     out = row.get("output_tokens")
     tot = row.get("total_tokens")
-    usage: UsageMetrics | None = None
-    if inp is not None or out is not None or tot is not None:
-        usage = UsageMetrics(
-            input_tokens=int(inp or 0),
-            output_tokens=int(out or 0),
-            total_tokens=int(tot or 0),
-        )
+    if inp is None and out is None and tot is None:
+        return None
+    return UsageMetrics(
+        input_tokens=int(inp or 0),
+        output_tokens=int(out or 0),
+        total_tokens=int(tot or 0),
+    )
 
+
+def _row_to_exchange_summary(row: dict[str, Any]) -> ExchangeSummary:
     return ExchangeSummary(
         id=str(row["id"]),
         sequence_id=str(row["sequence_id"]),
@@ -297,9 +305,10 @@ def _row_to_exchange_summary(row: dict[str, Any]) -> ExchangeSummary:
         request_url=str(row.get("url") or ""),
         status_code=int(row["status_code"]) if row.get("status_code") is not None else 0,
         latency_ms=float(row.get("latency_ms") or 0.0),
+        provider=str(row.get("provider") or "unknown"),
         model=str(row.get("model") or "unknown-model"),
         system_prompt_key=str(row.get("system_prompt_key") or ""),
-        usage=usage,
+        usage=_build_usage_metrics(row),
         has_response=bool(row.get("has_response")),
         tool_names=list(row.get("tool_names") or []),
     )
@@ -389,15 +398,19 @@ def create_app(traces: TracesSource) -> FastAPI:
         if state.traces.store.get_session(session_id) is None:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        payload = state.traces.store.get_exchange_payload(session_id, sequence_id)
-        if payload is None:
+        detail = state.traces.store.get_exchange_detail(session_id, sequence_id)
+        if detail is None:
             raise HTTPException(status_code=404, detail="Exchange not found")
 
-        exchange_id, request_data, response_data = payload
         return ExchangeDetail(
-            id=exchange_id,
+            id=detail["id"],
             sequence_id=sequence_id,
-            pair=RequestResponsePair(request=request_data, response=response_data),
+            provider=detail["provider"],
+            model=detail["model"],
+            system_prompt_key=detail["system_prompt_key"],
+            usage=_build_usage_metrics(detail),
+            tool_names=detail["tool_names"],
+            pair=RequestResponsePair(request=detail["request"], response=detail["response"]),
         )
 
     @app.delete("/api/sessions/{session_id}")

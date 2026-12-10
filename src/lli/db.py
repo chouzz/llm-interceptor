@@ -1466,6 +1466,47 @@ class TraceStore:
             exchanges.append(item)
         return exchanges
 
+    def get_exchange_detail(
+        self,
+        session_id: str,
+        sequence_id: str,
+    ) -> dict[str, Any] | None:
+        """Fetch normalized metadata and full JSON payloads for one exchange."""
+        with self._connection(write=False) as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    e.id, e.sequence_id, e.provider, e.model,
+                    e.system_prompt_key, e.tool_names_json,
+                    e.input_tokens, e.output_tokens, e.total_tokens,
+                    p.request_json, p.response_json
+                FROM exchanges e
+                LEFT JOIN exchange_payloads p ON p.exchange_id = e.id
+                WHERE e.session_id = ? AND e.sequence_id = ?
+                LIMIT 1
+                """,
+                (session_id, sequence_id),
+            ).fetchone()
+        if row is None:
+            return None
+
+        req = _json_loads_safe(row["request_json"])
+        resp = _json_loads_safe(row["response_json"])
+        tools = _json_loads_safe(row["tool_names_json"])
+        return {
+            "id": str(row["id"]),
+            "sequence_id": str(row["sequence_id"]),
+            "provider": str(row["provider"] or "unknown"),
+            "model": str(row["model"] or "unknown-model"),
+            "system_prompt_key": str(row["system_prompt_key"] or ""),
+            "tool_names": tools if isinstance(tools, list) else [],
+            "input_tokens": row["input_tokens"],
+            "output_tokens": row["output_tokens"],
+            "total_tokens": row["total_tokens"],
+            "request": req if isinstance(req, dict) else None,
+            "response": resp if isinstance(resp, dict) else None,
+        }
+
     def get_exchange_payload(
         self,
         session_id: str,
