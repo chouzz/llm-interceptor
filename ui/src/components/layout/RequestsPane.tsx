@@ -540,21 +540,21 @@ const RequestItem = React.memo<{
         >
           {exchange.rawRequest.url.split('/').pop()}
         </div>
-        <div className="flex items-center justify-between text-[10px] text-slate-500 pl-2">
-          <div className="flex items-center gap-1.5">
+        <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500 pl-2">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
             <Cpu
               size={10}
-              className={
+              className={`flex-shrink-0 ${
                 exchange.model.includes('sonnet')
                   ? 'text-purple-500 dark:text-purple-400'
                   : 'text-slate-400 dark:text-slate-600'
-              }
+              }`}
             />
-            <span className={`truncate max-w-[100px] ${isSelected ? 'dark:text-slate-300' : ''}`}>
+            <span className={`truncate ${isSelected ? 'dark:text-slate-300' : ''}`}>
               {exchange.model}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-shrink-0">
             {exchange.usage && (
               <TokenUsageInline usage={exchange.usage} isSelected={isSelected} />
             )}

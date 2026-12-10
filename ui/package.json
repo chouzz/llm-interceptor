@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
+    "lint:layout": "eslint src/ --rule 'react-hooks/set-state-in-effect: off' --rule 'react-hooks/immutability: off' --rule 'react-hooks/exhaustive-deps: off'",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -75,6 +75,10 @@ jobs:
         run: npm ci
         working-directory: ui
 
+      - name: Lint UI layout rules
+        run: npm run lint:layout
+        working-directory: ui
+
       - name: Build UI
         run: npm run build
         working-directory: ui

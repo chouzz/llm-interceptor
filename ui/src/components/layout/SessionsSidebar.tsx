@@ -351,8 +351,8 @@ const SessionItem = React.memo<{
               <div className="absolute left-0 top-3 bottom-3 w-1 bg-blue-500 rounded-r-full"></div>
             )}
 
-            <div className="flex items-center justify-between mb-1">
-              <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
                 <FolderOpen
                   size={16}
                   className={
@@ -367,7 +367,7 @@ const SessionItem = React.memo<{
                     title="Active session"
                   />
                 )}
-                <span className="font-semibold truncate max-w-[120px] text-slate-700 dark:text-slate-200" title={sessionTooltip}>
+                <span className="font-semibold truncate text-slate-700 dark:text-slate-200" title={sessionTooltip}>
                   {session.id.replace('session_', '')}
                 </span>
               </div>
@@ -377,10 +377,10 @@ const SessionItem = React.memo<{
               </div>
             </div>
             <div className="text-xs text-slate-400 dark:text-slate-500 flex items-center justify-between gap-2">
-              <span>{formatTimestamp(session.timestamp)}</span>
+              <span className="flex-shrink-0">{formatTimestamp(session.timestamp)}</span>
               {session.agent && (
                 <span
-                  className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 truncate max-w-[88px]"
+                  className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 truncate max-w-[45%]"
                   title={session.external_session_id ? `${session.agent} (${session.external_session_id})` : session.agent}
                 >
                   {session.agent}
