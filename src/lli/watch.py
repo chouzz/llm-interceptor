@@ -24,10 +24,12 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
 
+from lli.capture_sink import CaptureTicket
 from lli.config import MaskingConfig, SessionConfig, get_default_trace_dir
 from lli.db import TraceStore, resolve_db_path
 from lli.logger import get_logger
 from lli.session_resolver import ResolvedSession, SessionResolver, make_session_dir_name
+from lli.timeutil import elapsed_seconds, parse_iso_datetime_aware
 
 
 class WatchState(Enum):
@@ -46,26 +48,6 @@ class SessionContext:
     start_time: datetime
     end_time: datetime | None = None
     request_count: int = 0
-
-
-def _parse_meta_datetime(raw: Any) -> datetime | None:
-    """Parse an ISO datetime string stored in SQLite."""
-    if not isinstance(raw, str) or not raw:
-        return None
-    normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
-    try:
-        return datetime.fromisoformat(normalized)
-    except ValueError:
-        return None
-
-
-def _elapsed_seconds(now: datetime, earlier: datetime) -> float:
-    """Compute elapsed seconds safely across naive/aware datetimes."""
-    if now.tzinfo is not None and earlier.tzinfo is None:
-        earlier = earlier.replace(tzinfo=now.tzinfo)
-    elif now.tzinfo is None and earlier.tzinfo is not None:
-        earlier = earlier.replace(tzinfo=None)
-    return (now - earlier).total_seconds()
 
 
 class WatchManager:
@@ -92,7 +74,6 @@ class WatchManager:
         self.save_raw_chunks = save_raw_chunks
         self.capture_idle = capture_idle
         self._logger = get_logger()
-        self.is_auto_mode = False
 
         self._state = WatchState.IDLE
         self._state_lock = threading.Lock()
@@ -210,6 +191,47 @@ class WatchManager:
             is_streaming=is_streaming,
             chunk_count=chunk_count,
         )
+
+    def capture_request(
+        self,
+        url: str,
+        raw_headers: Mapping[str, str],
+        raw_body: Any,
+        request_record: dict[str, Any],
+        *,
+        masking_config: MaskingConfig | None = None,
+    ) -> CaptureTicket:
+        """CaptureSink adapter: record a request under the current manual session."""
+        del url, raw_headers, raw_body, masking_config
+        session_id = self.current_session_id
+        self.record_request(request_record, session_id=session_id)
+        return CaptureTicket(
+            request_id=str(request_record.get("id") or ""),
+            session_id=session_id,
+        )
+
+    def capture_response(
+        self,
+        ticket: CaptureTicket,
+        response_record: dict[str, Any],
+        *,
+        raw_chunks: list[dict[str, Any]] | None = None,
+        is_streaming: bool = False,
+        chunk_count: int | None = None,
+    ) -> None:
+        """CaptureSink adapter: record a response for a previously captured ticket."""
+        self.record_response(
+            response_record,
+            request_id=ticket.request_id,
+            session_id=ticket.session_id,
+            raw_chunks=raw_chunks,
+            is_streaming=is_streaming,
+            chunk_count=chunk_count,
+        )
+
+    def capture_error(self, ticket: CaptureTicket) -> None:
+        """CaptureSink adapter: manual mode tracks no per-flow in-flight counter."""
+        del ticket
 
     def start_recording(self, *, source: str = "watch") -> SessionContext:
         """
@@ -496,7 +518,6 @@ class AutoSessionManager:
         self.capture_idle = capture_idle
         self.session_config = session_config or SessionConfig()
         self.masking_config = masking_config
-        self.is_auto_mode = True
         self._now = clock or (lambda: datetime.now(timezone.utc))
         self.resolver = SessionResolver(
             self.session_config,
@@ -600,9 +621,9 @@ class AutoSessionManager:
             raw_ext_id = row.get("external_session_id")
             has_ext_id = isinstance(raw_ext_id, str) and bool(raw_ext_id)
             ext_id = raw_ext_id if has_ext_id else None
-            started_at = _parse_meta_datetime(row.get("started_at")) or now
-            last_activity = _parse_meta_datetime(row.get("last_activity_at")) or started_at
-            ended_at = _parse_meta_datetime(row.get("ended_at"))
+            started_at = parse_iso_datetime_aware(row.get("started_at")) or now
+            last_activity = parse_iso_datetime_aware(row.get("last_activity_at")) or started_at
+            ended_at = parse_iso_datetime_aware(row.get("ended_at"))
             max_seq = int(row.get("max_seq") or 0)
             req_count = int(row.get("exchange_count") or 0)
 
@@ -722,7 +743,7 @@ class AutoSessionManager:
                 state is not None
                 and (resolved.allow_rollover or state.allow_rollover)
                 and state.in_flight == 0
-                and _elapsed_seconds(now, state.last_activity_at)
+                and elapsed_seconds(now, state.last_activity_at)
                 >= self.session_config.fallback_idle_seconds
             ):
                 state.status = "closed"
@@ -785,7 +806,7 @@ class AutoSessionManager:
             state.next_seq += 1
             state.request_count += 1
             state.in_flight += 1
-            if _elapsed_seconds(now, state.last_activity_at) > 0:
+            if elapsed_seconds(now, state.last_activity_at) > 0:
                 state.last_activity_at = now
 
             session_id = state.session_id
@@ -838,7 +859,7 @@ class AutoSessionManager:
             if state is None:
                 return
             state.in_flight = max(0, state.in_flight - 1)
-            if _elapsed_seconds(now, state.last_activity_at) > 0:
+            if elapsed_seconds(now, state.last_activity_at) > 0:
                 state.last_activity_at = now
             resolved_for_chain = state.resolved or ResolvedSession(
                 canonical_key=state.canonical_key,
@@ -877,6 +898,52 @@ class AutoSessionManager:
                 return
             state.in_flight = max(0, state.in_flight - 1)
             self.resolver.abort_request(state.resolved)
+
+    def capture_request(
+        self,
+        url: str,
+        raw_headers: Mapping[str, str],
+        raw_body: Any,
+        request_record: dict[str, Any],
+        *,
+        masking_config: MaskingConfig | None = None,
+    ) -> CaptureTicket:
+        """CaptureSink adapter: resolve session/sequence and enqueue request write."""
+        session_id, seq = self.on_request(
+            url,
+            raw_headers,
+            raw_body,
+            request_record,
+            masking_config=masking_config,
+        )
+        return CaptureTicket(
+            request_id=str(request_record.get("id") or ""),
+            session_id=session_id,
+            sequence_num=seq,
+        )
+
+    def capture_response(
+        self,
+        ticket: CaptureTicket,
+        response_record: dict[str, Any],
+        *,
+        raw_chunks: list[dict[str, Any]] | None = None,
+        is_streaming: bool = False,
+        chunk_count: int | None = None,
+    ) -> None:
+        """CaptureSink adapter: enqueue response write for a previously captured ticket."""
+        self.on_response(
+            ticket.session_id,
+            ticket.sequence_num,
+            response_record,
+            raw_chunks=raw_chunks,
+            is_streaming=is_streaming,
+            chunk_count=chunk_count,
+        )
+
+    def capture_error(self, ticket: CaptureTicket) -> None:
+        """CaptureSink adapter: release in-flight state on flow failure."""
+        self.on_flow_error(ticket.session_id)
 
     def forget_session(self, session_id: str) -> None:
         """Evict a deleted session from memory, flush queued writes, and clear resolver state."""
@@ -953,7 +1020,7 @@ class AutoSessionManager:
                 else:
                     timeout = self.session_config.fallback_idle_seconds
 
-                if _elapsed_seconds(now, state.last_activity_at) < timeout:
+                if elapsed_seconds(now, state.last_activity_at) < timeout:
                     continue
 
                 state.status = "closed"

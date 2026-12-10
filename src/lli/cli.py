@@ -33,7 +33,7 @@ from lli.config import (
     get_legacy_trace_dirs,
     load_config,
 )
-from lli.db import DEFAULT_DB_FILENAME, TraceStore, _is_legacy_session_dir, resolve_db_path
+from lli.db import DEFAULT_DB_FILENAME, TraceStore, is_legacy_session_dir, resolve_db_path
 from lli.net import detect_primary_ipv4, reachable_host_for_listen_host
 from lli.session_resolver import sanitize_slug
 
@@ -1142,7 +1142,7 @@ def _count_legacy_session_dirs(traces_dir: Path) -> int:
         count = 0
         for entry in traces_dir.iterdir():
             try:
-                if entry.is_dir() and _is_legacy_session_dir(entry):
+                if entry.is_dir() and is_legacy_session_dir(entry):
                     count += 1
             except OSError:
                 continue
