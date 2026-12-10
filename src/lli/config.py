@@ -82,10 +82,6 @@ class StorageConfig(BaseModel):
     save_raw_chunks: bool = False
     # In manual watch mode (or fallback="ignore" in auto mode), persist unmatched/idle traffic
     capture_idle: bool = False
-    # Legacy JSONL options (kept for backward compatibility with existing lli.toml files)
-    output_file: str = "lli_trace.jsonl"
-    pretty_json: bool = False
-    max_file_size_mb: int = 0
 
 
 class LoggingConfig(BaseModel):
@@ -246,7 +242,6 @@ def _apply_env_overrides(config: dict[str, Any]) -> dict[str, Any]:
         "LLI_DB_PATH": ("storage", "db_path"),
         "LLI_SAVE_RAW_CHUNKS": ("storage", "save_raw_chunks"),
         "LLI_CAPTURE_IDLE": ("storage", "capture_idle"),
-        "LLI_OUTPUT_FILE": ("storage", "output_file"),
         "LLI_LOG_LEVEL": ("logging", "level"),
         "LLI_UPSTREAM_CA_CERT": ("proxy", "upstream_ca_cert"),
         "LLI_SESSION_MODE": ("session", "mode"),

@@ -93,7 +93,6 @@ class WatchManager:
         self.capture_idle = capture_idle
         self._logger = get_logger()
         self.is_auto_mode = False
-        self.uses_sqlite = True
 
         self._state = WatchState.IDLE
         self._state_lock = threading.Lock()
@@ -211,15 +210,6 @@ class WatchManager:
             is_streaming=is_streaming,
             chunk_count=chunk_count,
         )
-
-    def write_record(self, record: dict[str, Any], session_id: str | None = None) -> None:
-        """Compatibility wrapper routing request/response dicts to SQLite."""
-        record_type = record.get("type")
-        if record_type == "request":
-            self.record_request(record, session_id=session_id)
-        elif record_type == "response":
-            req_id = str(record.get("request_id") or "")
-            self.record_response(record, request_id=req_id, session_id=session_id)
 
     def start_recording(self, *, source: str = "watch") -> SessionContext:
         """
@@ -507,7 +497,6 @@ class AutoSessionManager:
         self.session_config = session_config or SessionConfig()
         self.masking_config = masking_config
         self.is_auto_mode = True
-        self.uses_sqlite = True
         self._now = clock or (lambda: datetime.now(timezone.utc))
         self.resolver = SessionResolver(
             self.session_config,

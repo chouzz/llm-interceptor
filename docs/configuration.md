@@ -91,9 +91,6 @@ include_patterns = [
 | `db_path` | `string \| null` | `null` (`~/.lli/lli.db`) | Explicit SQLite database file path (`<output-dir>/lli.db` when `-o` is set). |
 | `save_raw_chunks` | `boolean` | `false` | Persist raw SSE chunk events into the `raw_chunks` SQLite table. |
 | `capture_idle` | `boolean` | `false` | Persist unmatched/idle traffic (`session_id = NULL`) in manual mode or `fallback = "ignore"`. |
-| `output_file` | `string` | `"lli_trace.jsonl"` | Legacy JSONL option kept for compatibility with existing `lli.toml` files. |
-| `pretty_json` | `boolean` | `false` | Legacy JSONL option kept for compatibility. |
-| `max_file_size_mb` | `integer` | `0` | Legacy JSONL rotation size option kept for compatibility. |
 
 ### `[session]`
 
@@ -146,7 +143,6 @@ All environment variables read by `src/lli/config.py`:
 | `LLI_DB_PATH` | `storage.db_path` | Path to SQLite database file. |
 | `LLI_SAVE_RAW_CHUNKS` | `storage.save_raw_chunks` | Boolean (`1`, `true`, `yes`, `on`). |
 | `LLI_CAPTURE_IDLE` | `storage.capture_idle` | Boolean (`1`, `true`, `yes`, `on`). |
-| `LLI_OUTPUT_FILE` | `storage.output_file` | Legacy JSONL output path. |
 | `LLI_LOG_LEVEL` | `logging.level` | `DEBUG`, `INFO`, `WARNING`, or `ERROR`. |
 | `LLI_SESSION_MODE` | `session.mode` | `auto` or `manual`. |
 

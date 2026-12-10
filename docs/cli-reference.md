@@ -126,7 +126,7 @@ lli serve --port 48080 --output-dir ./traces
 
 ## `lli stats`
 
-Display summary statistics for a SQLite database (`.db`, `.sqlite`, `.sqlite3`), a traces directory (resolves `<dir>/lli.db`), or a legacy JSONL file.
+Display summary statistics for a SQLite database (`.db`, `.sqlite`, `.sqlite3`) or a traces directory (resolves `<dir>/lli.db`).
 
 ```bash
 lli stats [TARGET]
@@ -134,7 +134,7 @@ lli stats [TARGET]
 
 | Argument | Default | Description |
 |---|---|---|
-| `TARGET` *(optional)* | `~/.lli/lli.db` *(or `storage.db_path`)* | Path to a SQLite database, traces directory, or legacy `.jsonl` file. |
+| `TARGET` *(optional)* | `~/.lli/lli.db` *(or `storage.db_path`)* | Path to a SQLite database or traces directory. |
 
 **Examples:**
 
@@ -143,7 +143,6 @@ lli stats
 lli stats ~/.lli/lli.db
 lli stats ./traces/lli.db
 lli stats ./traces
-lli stats my_trace.jsonl
 ```
 
 ---
@@ -196,30 +195,6 @@ lli export session_20260825_071449_354825 -o ./exported_session
 
 ---
 
-## `lli resplit`
-
-Re-split a legacy raw global capture JSONL file (`all_captured_*.jsonl`) into per-session directories using LLI's session resolver, `previous_response_id` chaining, and `conversation_prefix` tracking.
-
-```bash
-lli resplit --input PATH [OPTIONS]
-```
-
-| Option | Default | Description |
-|---|---|---|
-| `-i, --input PATH` *(required)* | — | Input raw global capture JSONL file (must exist). |
-| `-o, --output-dir PATH` | `./resplit_output` | Output directory for resplit session folders. |
-| `--session-header TEXT` | `()` | Repeatable custom request header rule (`'HEADER'` or `'AGENT:HEADER'`). |
-| `--fallback [conversation_prefix\|idle_window\|unassigned\|ignore]` | *(from config)* | Override fallback grouping strategy. |
-| `--idle-timeout INTEGER` | *(from config)* | Override fallback idle window in seconds (`>= 1`). |
-
-**Example:**
-
-```bash
-lli resplit --input ./traces/all_captured_20261208.jsonl --output-dir ./traces
-```
-
----
-
 ## `lli config`
 
 Display certificate setup instructions, proxy setup instructions, or the resolved runtime configuration.
@@ -235,35 +210,3 @@ lli config [OPTIONS]
 | `--show` | Print resolved configuration (proxy, URL filters, storage, masking, and session detection). |
 
 When called with no flags, `lli config` prints both `--cert-help` and `--proxy-help`.
-
----
-
-## Legacy JSONL Utilities (`merge` & `split`)
-
-For working directly with legacy raw JSONL traces outside SQLite:
-
-### `lli merge`
-
-Merge raw streaming JSONL chunks into complete request-response records in a merged JSONL file.
-
-```bash
-lli merge --input raw_trace.jsonl --output merged.jsonl
-```
-
-| Option | Description |
-|---|---|
-| `-i, --input PATH` *(required)* | Input JSONL file with raw streaming chunks (must exist). |
-| `-o, --output PATH` *(required)* | Output JSONL file for merged records. |
-
-### `lli split`
-
-Split a merged JSONL file into individual `{index:03d}_{type}_{timestamp}.json` files.
-
-```bash
-lli split --input merged.jsonl --output-dir ./analysis
-```
-
-| Option | Default | Description |
-|---|---|---|
-| `-i, --input PATH` *(required)* | — | Input merged JSONL file (must exist). |
-| `-o, --output-dir PATH` | `./split_output` | Output directory for split JSON files. |

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **Legacy JSONL commands and pipeline** - Removed `lli merge`, `lli split`, `lli resplit`, `lli stats <file.jsonl>`, `src/lli/splitter.py`, `src/lli/resplit.py`, `src/lli/storage.py`, `StreamMerger` file IO, dead `WatchAddon` / `WatchManager.write_record` JSONL fallback paths, and legacy `[storage]` JSONL config options (`output_file`, `pretty_json`, `max_file_size_mb`, `LLI_OUTPUT_FILE`). Use SQLite storage (`~/.lli/lli.db`) with `lli watch`, `lli run`, `lli serve`, `lli stats`, `lli import`, and `lli export`.
+
 ## [3.0.1] - 2026-12-09
 
 ### Fixed

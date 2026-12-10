@@ -119,8 +119,8 @@ lli import ./traces
 | Guide | What It Covers |
 |-------|----------------|
 | [HTTPS & Certificates](docs/https-and-certificates.md) | Trusting the mitmproxy CA (macOS/Linux/Windows), `NODE_EXTRA_CA_CERTS`, corporate upstream CAs, `--exclude` / `no_proxy` |
-| [Capture Modes & Storage](docs/capture-modes-and-storage.md) | Auto session resolution priority, fallback strategies, manual `--manual` mode, `lli.db` schema, `import` / `export` / `resplit` |
-| [CLI Reference](docs/cli-reference.md) | Every command and flag (`watch`, `run`, `serve`, `stats`, `import`, `export`, `resplit`, `config`, `merge`, `split`) |
+| [Capture Modes & Storage](docs/capture-modes-and-storage.md) | Auto session resolution priority, fallback strategies, manual `--manual` mode, `lli.db` schema, `import` / `export` |
+| [CLI Reference](docs/cli-reference.md) | Every command and flag (`watch`, `run`, `serve`, `stats`, `import`, `export`, `config`) |
 | [Configuration](docs/configuration.md) | Config file discovery order, full `lli.toml` / YAML schema, and `LLI_*` environment variables |
 | [Troubleshooting](docs/troubleshooting.md) | SSL errors, Node.js proxy/CA issues, corporate TLS handshakes, port conflicts (`48080` / `9090`), missing traces |
 

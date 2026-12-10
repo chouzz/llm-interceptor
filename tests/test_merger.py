@@ -1,18 +1,27 @@
 """Tests for stream merger functionality."""
 
-import json
 from datetime import datetime
-from pathlib import Path
+from typing import Any
 
-from lli.merger import StreamMerger
+from lli.merger import StreamMerger, merge_single_exchange, normalize_non_streaming_response
+
+
+def _merge_exchange(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Rebuild the response for one captured exchange, mirroring the live proxy path."""
+    non_streaming = next((r for r in records if r["type"] == "response"), None)
+    if non_streaming is not None:
+        return normalize_non_streaming_response(non_streaming)
+    chunks = [r for r in records if r["type"] == "response_chunk"]
+    meta = next((r for r in records if r["type"] == "response_meta"), {})
+    return merge_single_exchange(chunks[0]["request_id"], chunks, meta)
 
 
 class TestExtractTextFromChunks:
     """Test text extraction from streaming chunks."""
 
-    def test_anthropic_delta_format(self, tmp_path: Path) -> None:
+    def test_anthropic_delta_format(self) -> None:
         """Test extracting text from Anthropic delta format."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {"content": {"delta": {"text": "Hello"}}},
@@ -23,9 +32,9 @@ class TestExtractTextFromChunks:
         result = merger._extract_text_from_chunks(chunks)
         assert result == "Hello World"
 
-    def test_anthropic_content_block_format(self, tmp_path: Path) -> None:
+    def test_anthropic_content_block_format(self) -> None:
         """Test extracting text from Anthropic content_block format."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {"content": {"content_block": {"text": "Hello "}}},
@@ -35,9 +44,9 @@ class TestExtractTextFromChunks:
         result = merger._extract_text_from_chunks(chunks)
         assert result == "Hello from Anthropic"
 
-    def test_openai_choices_delta_format(self, tmp_path: Path) -> None:
+    def test_openai_choices_delta_format(self) -> None:
         """Test extracting text from OpenAI choices.delta format."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {"content": {"choices": [{"delta": {"content": "Hello"}}]}},
@@ -48,9 +57,9 @@ class TestExtractTextFromChunks:
         result = merger._extract_text_from_chunks(chunks)
         assert result == "Hello World"
 
-    def test_openai_multiple_choices(self, tmp_path: Path) -> None:
+    def test_openai_multiple_choices(self) -> None:
         """Test extracting text from OpenAI with multiple choices."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -66,9 +75,9 @@ class TestExtractTextFromChunks:
         result = merger._extract_text_from_chunks(chunks)
         assert result == "Choice1Choice2"
 
-    def test_raw_text_in_content(self, tmp_path: Path) -> None:
+    def test_raw_text_in_content(self) -> None:
         """Test extracting raw text from content."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {"content": {"text": "Raw text"}},
@@ -77,9 +86,9 @@ class TestExtractTextFromChunks:
         result = merger._extract_text_from_chunks(chunks)
         assert result == "Raw text"
 
-    def test_string_content(self, tmp_path: Path) -> None:
+    def test_string_content(self) -> None:
         """Test extracting text when content is a string."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {"content": "Plain string content"},
@@ -88,16 +97,16 @@ class TestExtractTextFromChunks:
         result = merger._extract_text_from_chunks(chunks)
         assert result == "Plain string content"
 
-    def test_empty_chunks(self, tmp_path: Path) -> None:
+    def test_empty_chunks(self) -> None:
         """Test handling empty chunks list."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         result = merger._extract_text_from_chunks([])
         assert result == ""
 
-    def test_mixed_formats(self, tmp_path: Path) -> None:
+    def test_mixed_formats(self) -> None:
         """Test handling mixed format chunks."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {"content": {"delta": {"text": "Anthropic"}}},
@@ -110,9 +119,9 @@ class TestExtractTextFromChunks:
         assert "OpenAI" in result
         assert "Raw" in result
 
-    def test_openai_delta_content_none(self, tmp_path: Path) -> None:
+    def test_openai_delta_content_none(self) -> None:
         """Test handling delta.content=None in OpenAI streaming (reasoning models)."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {"content": {"choices": [{"delta": {"content": None, "tool_calls": None}}]}},
@@ -122,9 +131,9 @@ class TestExtractTextFromChunks:
         result = merger._extract_text_from_chunks(chunks)
         assert result == "Hello"
 
-    def test_openai_responses_delta_format(self, tmp_path: Path) -> None:
+    def test_openai_responses_delta_format(self) -> None:
         """Test extracting text from OpenAI Responses API output_text deltas."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {"content": {"type": "response.created", "response": {"id": "resp_1"}}},
@@ -149,9 +158,9 @@ class TestExtractTextFromChunks:
         result = merger._extract_text_from_chunks(chunks)
         assert result == "Hello World!"
 
-    def test_openai_responses_done_event_not_double_counted(self, tmp_path: Path) -> None:
+    def test_openai_responses_done_event_not_double_counted(self) -> None:
         """Test that output_text.done events do not duplicate accumulated deltas."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -183,9 +192,9 @@ class TestExtractTextFromChunks:
         result = merger._extract_text_from_chunks(chunks)
         assert result == "Hello World!"
 
-    def test_openai_responses_refusal_delta(self, tmp_path: Path) -> None:
+    def test_openai_responses_refusal_delta(self) -> None:
         """Test extracting text from response.refusal.delta events."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -201,9 +210,9 @@ class TestExtractTextFromChunks:
         result = merger._extract_text_from_chunks(chunks)
         assert result == "I cannot comply."
 
-    def test_gemini_text_excludes_thoughts(self, tmp_path: Path) -> None:
+    def test_gemini_text_excludes_thoughts(self) -> None:
         """Test extracting Gemini text from direct and wrapped chunks without thoughts."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -243,9 +252,9 @@ class TestExtractTextFromChunks:
 class TestExtractToolCallsFromChunks:
     """Test tool call extraction from streaming chunks."""
 
-    def test_anthropic_tool_use_streaming(self, tmp_path: Path) -> None:
+    def test_anthropic_tool_use_streaming(self) -> None:
         """Test extracting tool calls from Anthropic streaming format."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             # Start of tool_use block
@@ -284,9 +293,9 @@ class TestExtractToolCallsFromChunks:
         assert result[0].name == "read_file"
         assert result[0].input == {"path": "/test.txt"}
 
-    def test_anthropic_multiple_tool_calls(self, tmp_path: Path) -> None:
+    def test_anthropic_multiple_tool_calls(self) -> None:
         """Test extracting multiple tool calls from Anthropic streaming format."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             # First tool
@@ -342,9 +351,9 @@ class TestExtractToolCallsFromChunks:
         assert result[1].name == "write_file"
         assert result[1].input == {"path": "b.txt", "content": "hello"}
 
-    def test_anthropic_invalid_json_input(self, tmp_path: Path) -> None:
+    def test_anthropic_invalid_json_input(self) -> None:
         """Test handling invalid JSON in tool input."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -375,9 +384,9 @@ class TestExtractToolCallsFromChunks:
         # Invalid JSON is stored as raw string
         assert result[0].input == "invalid json"
 
-    def test_empty_tool_input(self, tmp_path: Path) -> None:
+    def test_empty_tool_input(self) -> None:
         """Test tool call with empty input."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -400,9 +409,9 @@ class TestExtractToolCallsFromChunks:
         assert result[0].name == "no_args_tool"
         assert result[0].input is None
 
-    def test_no_tool_calls(self, tmp_path: Path) -> None:
+    def test_no_tool_calls(self) -> None:
         """Test chunks without tool calls."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {"content": {"delta": {"text": "Hello"}}},
@@ -412,9 +421,9 @@ class TestExtractToolCallsFromChunks:
         result = merger._extract_tool_calls_from_chunks(chunks)
         assert result == []
 
-    def test_openai_responses_function_call_streaming(self, tmp_path: Path) -> None:
+    def test_openai_responses_function_call_streaming(self) -> None:
         """Test extracting tool calls from OpenAI Responses API streaming format."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -453,9 +462,9 @@ class TestExtractToolCallsFromChunks:
         assert result[0].name == "get_weather"
         assert result[0].input == {"city": "SF"}
 
-    def test_openai_responses_item_done_provides_complete_arguments(self, tmp_path: Path) -> None:
+    def test_openai_responses_item_done_provides_complete_arguments(self) -> None:
         """Test that output_item.done carries the complete function call."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -496,9 +505,9 @@ class TestExtractToolCallsFromChunks:
 class TestExtractTextFromBody:
     """Test text extraction from non-streaming response bodies."""
 
-    def test_anthropic_content_list_format(self, tmp_path: Path) -> None:
+    def test_anthropic_content_list_format(self) -> None:
         """Test extracting text from Anthropic content list format."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         body = {
             "content": [
@@ -510,18 +519,18 @@ class TestExtractTextFromBody:
         result = merger._extract_text_from_body(body)
         assert result == "Hello World"
 
-    def test_anthropic_content_string_format(self, tmp_path: Path) -> None:
+    def test_anthropic_content_string_format(self) -> None:
         """Test extracting text when content is a string."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         body = {"content": "Direct string content"}
 
         result = merger._extract_text_from_body(body)
         assert result == "Direct string content"
 
-    def test_openai_choices_message_format(self, tmp_path: Path) -> None:
+    def test_openai_choices_message_format(self) -> None:
         """Test extracting text from OpenAI choices format."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         body = {
             "choices": [
@@ -532,9 +541,9 @@ class TestExtractTextFromBody:
         result = merger._extract_text_from_body(body)
         assert result == "Hello from OpenAI"
 
-    def test_openai_multiple_choices(self, tmp_path: Path) -> None:
+    def test_openai_multiple_choices(self) -> None:
         """Test extracting text from OpenAI with multiple choices."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         body = {
             "choices": [
@@ -546,9 +555,9 @@ class TestExtractTextFromBody:
         result = merger._extract_text_from_body(body)
         assert result == "First choiceSecond choice"
 
-    def test_openai_responses_output_format(self, tmp_path: Path) -> None:
+    def test_openai_responses_output_format(self) -> None:
         """Test extracting text from OpenAI Responses API output items."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         body = {
             "id": "resp_1",
@@ -577,9 +586,9 @@ class TestExtractTextFromBody:
         result = merger._extract_text_from_body(body)
         assert result == "Hello World!"
 
-    def test_openai_responses_refusal_part(self, tmp_path: Path) -> None:
+    def test_openai_responses_refusal_part(self) -> None:
         """Test extracting text from refusal parts in Responses API output."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         body = {
             "id": "resp_1",
@@ -603,9 +612,9 @@ class TestExtractTextFromBody:
         result = merger._extract_text_from_body(body)
         assert result == "I cannot help with that."
 
-    def test_fallback_to_json_dump(self, tmp_path: Path) -> None:
+    def test_fallback_to_json_dump(self) -> None:
         """Test fallback to JSON dump for unknown formats."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         body = {"unknown_field": "value"}
 
@@ -613,9 +622,9 @@ class TestExtractTextFromBody:
         assert "unknown_field" in result
         assert "value" in result
 
-    def test_gemini_direct_and_wrapped_body(self, tmp_path: Path) -> None:
+    def test_gemini_direct_and_wrapped_body(self) -> None:
         """Test extracting text from Gemini non-streaming and wrapped bodies."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         direct_body = {
             "candidates": [
@@ -648,9 +657,9 @@ class TestExtractTextFromBody:
 class TestExtractToolCallsFromBody:
     """Test tool call extraction from non-streaming response bodies."""
 
-    def test_anthropic_tool_use_format(self, tmp_path: Path) -> None:
+    def test_anthropic_tool_use_format(self) -> None:
         """Test extracting tool calls from Anthropic content format."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         body = {
             "content": [
@@ -671,9 +680,9 @@ class TestExtractToolCallsFromBody:
         assert result[0].name == "read_file"
         assert result[0].input == {"path": "/test.txt"}
 
-    def test_anthropic_multiple_tool_calls(self, tmp_path: Path) -> None:
+    def test_anthropic_multiple_tool_calls(self) -> None:
         """Test extracting multiple tool calls from Anthropic format."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         body = {
             "content": [
@@ -698,9 +707,9 @@ class TestExtractToolCallsFromBody:
         assert result[0].name == "read_file"
         assert result[1].name == "write_file"
 
-    def test_openai_tool_calls_format(self, tmp_path: Path) -> None:
+    def test_openai_tool_calls_format(self) -> None:
         """Test extracting tool calls from OpenAI format."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         body = {
             "choices": [
@@ -728,9 +737,9 @@ class TestExtractToolCallsFromBody:
         assert result[0].name == "get_weather"
         assert result[0].input == '{"location": "Tokyo"}'
 
-    def test_openai_multiple_tool_calls(self, tmp_path: Path) -> None:
+    def test_openai_multiple_tool_calls(self) -> None:
         """Test extracting multiple tool calls from OpenAI format."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         body = {
             "choices": [
@@ -757,18 +766,18 @@ class TestExtractToolCallsFromBody:
         assert result[0].name == "func1"
         assert result[1].name == "func2"
 
-    def test_no_tool_calls(self, tmp_path: Path) -> None:
+    def test_no_tool_calls(self) -> None:
         """Test body without tool calls."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         body = {"content": [{"type": "text", "text": "Just text"}]}
 
         result = merger._extract_tool_calls_from_body(body)
         assert result == []
 
-    def test_openai_tool_calls_none(self, tmp_path: Path) -> None:
+    def test_openai_tool_calls_none(self) -> None:
         """Test handling message.tool_calls=None in OpenAI format."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         body = {
             "choices": [
@@ -779,9 +788,9 @@ class TestExtractToolCallsFromBody:
         result = merger._extract_tool_calls_from_body(body)
         assert result == []
 
-    def test_openai_responses_function_call_format(self, tmp_path: Path) -> None:
+    def test_openai_responses_function_call_format(self) -> None:
         """Test extracting tool calls from OpenAI Responses API output items."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         body = {
             "id": "resp_1",
@@ -823,9 +832,9 @@ class TestExtractToolCallsFromBody:
 class TestDetectApiFormat:
     """Test API format detection from chunks."""
 
-    def test_detect_anthropic_message_start(self, tmp_path: Path) -> None:
+    def test_detect_anthropic_message_start(self) -> None:
         """Test detecting Anthropic format from message_start."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {"content": {"type": "message_start", "message": {"id": "msg_123"}}},
@@ -834,9 +843,9 @@ class TestDetectApiFormat:
         result = merger._detect_api_format(chunks)
         assert result == "anthropic"
 
-    def test_detect_anthropic_content_block_start(self, tmp_path: Path) -> None:
+    def test_detect_anthropic_content_block_start(self) -> None:
         """Test detecting Anthropic format from content_block_start."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {"content": {"type": "content_block_start", "index": 0}},
@@ -845,9 +854,9 @@ class TestDetectApiFormat:
         result = merger._detect_api_format(chunks)
         assert result == "anthropic"
 
-    def test_detect_anthropic_ping(self, tmp_path: Path) -> None:
+    def test_detect_anthropic_ping(self) -> None:
         """Test detecting Anthropic format from ping."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {"content": {"type": "ping"}},
@@ -856,9 +865,9 @@ class TestDetectApiFormat:
         result = merger._detect_api_format(chunks)
         assert result == "anthropic"
 
-    def test_detect_openai_choices(self, tmp_path: Path) -> None:
+    def test_detect_openai_choices(self) -> None:
         """Test detecting OpenAI format from choices."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {"content": {"choices": [{"delta": {"content": "Hello"}}]}},
@@ -867,9 +876,9 @@ class TestDetectApiFormat:
         result = merger._detect_api_format(chunks)
         assert result == "openai"
 
-    def test_detect_openai_responses_created_event(self, tmp_path: Path) -> None:
+    def test_detect_openai_responses_created_event(self) -> None:
         """Test detecting OpenAI Responses format from response.created."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -883,9 +892,9 @@ class TestDetectApiFormat:
         result = merger._detect_api_format(chunks)
         assert result == "openai_responses"
 
-    def test_detect_openai_responses_output_text_delta(self, tmp_path: Path) -> None:
+    def test_detect_openai_responses_output_text_delta(self) -> None:
         """Test detecting OpenAI Responses format from output_text.delta."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -900,9 +909,9 @@ class TestDetectApiFormat:
         result = merger._detect_api_format(chunks)
         assert result == "openai_responses"
 
-    def test_detect_default_anthropic(self, tmp_path: Path) -> None:
+    def test_detect_default_anthropic(self) -> None:
         """Test default to anthropic for unknown format."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {"content": {"unknown": "data"}},
@@ -911,9 +920,9 @@ class TestDetectApiFormat:
         result = merger._detect_api_format(chunks)
         assert result == "anthropic"
 
-    def test_detect_gemini_direct_format(self, tmp_path: Path) -> None:
+    def test_detect_gemini_direct_format(self) -> None:
         """Test detecting direct Gemini format from candidates/usageMetadata."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         assert (
             merger._detect_api_format(
@@ -926,9 +935,9 @@ class TestDetectApiFormat:
             == "gemini"
         )
 
-    def test_detect_gemini_cloudcode_pa_envelope(self, tmp_path: Path) -> None:
+    def test_detect_gemini_cloudcode_pa_envelope(self) -> None:
         """Test detecting Cloud Code Assist wrapped Gemini streaming chunks."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -946,9 +955,9 @@ class TestDetectApiFormat:
 class TestRebuildAnthropicResponse:
     """Test rebuilding Anthropic API response from chunks."""
 
-    def test_rebuild_basic_text_response(self, tmp_path: Path) -> None:
+    def test_rebuild_basic_text_response(self) -> None:
         """Test rebuilding a basic text response."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -1007,9 +1016,9 @@ class TestRebuildAnthropicResponse:
         assert result["body"]["content"][0]["type"] == "text"
         assert result["body"]["content"][0]["text"] == "Hello World!"
 
-    def test_rebuild_response_with_tool_use(self, tmp_path: Path) -> None:
+    def test_rebuild_response_with_tool_use(self) -> None:
         """Test rebuilding response with tool use."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -1078,9 +1087,9 @@ class TestRebuildAnthropicResponse:
         assert result["body"]["content"][1]["input"] == {"path": "/test.txt"}
         assert result["body"]["stop_reason"] == "tool_use"
 
-    def test_rebuild_with_thinking_block(self, tmp_path: Path) -> None:
+    def test_rebuild_with_thinking_block(self) -> None:
         """Test rebuilding response with thinking block."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -1137,9 +1146,9 @@ class TestRebuildAnthropicResponse:
 class TestRebuildOpenAIResponse:
     """Test rebuilding OpenAI API response from chunks."""
 
-    def test_rebuild_basic_text_response(self, tmp_path: Path) -> None:
+    def test_rebuild_basic_text_response(self) -> None:
         """Test rebuilding a basic OpenAI text response."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -1188,9 +1197,9 @@ class TestRebuildOpenAIResponse:
         assert result["body"]["choices"][0]["finish_reason"] == "stop"
         assert result["body"]["usage"]["total_tokens"] == 15
 
-    def test_rebuild_response_with_tool_calls(self, tmp_path: Path) -> None:
+    def test_rebuild_response_with_tool_calls(self) -> None:
         """Test rebuilding OpenAI response with tool calls."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -1264,9 +1273,9 @@ class TestRebuildOpenAIResponse:
         assert message["tool_calls"][0]["function"]["arguments"] == '{"location": "Tokyo"}'
         assert result["body"]["choices"][0]["finish_reason"] == "tool_calls"
 
-    def test_rebuild_with_multiple_choices(self, tmp_path: Path) -> None:
+    def test_rebuild_with_multiple_choices(self) -> None:
         """Test rebuilding OpenAI response with multiple choices."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -1304,9 +1313,9 @@ class TestRebuildOpenAIResponse:
         assert result["body"]["choices"][0]["message"]["content"] == "First"
         assert result["body"]["choices"][1]["message"]["content"] == "Second"
 
-    def test_rebuild_with_none_tool_calls_in_delta(self, tmp_path: Path) -> None:
+    def test_rebuild_with_none_tool_calls_in_delta(self) -> None:
         """Test handling delta.tool_calls=None (common in reasoning models)."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -1358,9 +1367,9 @@ class TestRebuildOpenAIResponse:
 class TestRebuildOpenAIResponsesResponse:
     """Test rebuilding OpenAI Responses API response from streaming events."""
 
-    def test_rebuild_basic_text_response(self, tmp_path: Path) -> None:
+    def test_rebuild_basic_text_response(self) -> None:
         """Test rebuilding a basic Responses API text response."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -1464,9 +1473,9 @@ class TestRebuildOpenAIResponsesResponse:
         assert result["body"]["usage"]["total_tokens"] == 15
         assert result["timestamp"] == "2025-01-01T12:00:00Z"
 
-    def test_rebuild_response_with_function_call(self, tmp_path: Path) -> None:
+    def test_rebuild_response_with_function_call(self) -> None:
         """Test rebuilding a Responses API response containing a function call."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -1546,9 +1555,9 @@ class TestRebuildOpenAIResponsesResponse:
         assert function_call["arguments"] == '{"city": "Tokyo"}'
         assert result["body"]["usage"]["total_tokens"] == 28
 
-    def test_rebuild_truncated_stream_from_deltas(self, tmp_path: Path) -> None:
+    def test_rebuild_truncated_stream_from_deltas(self) -> None:
         """Test reconstruction when the stream ends without item.done/completed events."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -1602,9 +1611,9 @@ class TestRebuildOpenAIResponsesResponse:
         # No terminal event observed, status stays as the last known value
         assert result["body"]["status"] == "in_progress"
 
-    def test_rebuild_multiple_output_items_preserves_order(self, tmp_path: Path) -> None:
+    def test_rebuild_multiple_output_items_preserves_order(self) -> None:
         """Test that reasoning, message, and function_call items keep output order."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -1659,9 +1668,9 @@ class TestRebuildOpenAIResponsesResponse:
         assert output[2]["type"] == "function_call"
         assert output[2]["call_id"] == "call_1"
 
-    def test_rebuild_function_call_arguments_from_deltas_only(self, tmp_path: Path) -> None:
+    def test_rebuild_function_call_arguments_from_deltas_only(self) -> None:
         """Test argument accumulation when arguments.done is missing (truncated)."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -1698,9 +1707,9 @@ class TestRebuildOpenAIResponsesResponse:
         function_call = result["body"]["output"][0]
         assert function_call["arguments"] == '{"city": "SF"}'
 
-    def test_rebuild_refusal_from_deltas(self, tmp_path: Path) -> None:
+    def test_rebuild_refusal_from_deltas(self) -> None:
         """Test rebuilding a refusal message from response.refusal.delta events."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -1750,9 +1759,9 @@ class TestRebuildOpenAIResponsesResponse:
         assert part["type"] == "refusal"
         assert part["refusal"] == "I cannot help with that request."
 
-    def test_rebuild_refusal_done_replaces_deltas(self, tmp_path: Path) -> None:
+    def test_rebuild_refusal_done_replaces_deltas(self) -> None:
         """Test that response.refusal.done is authoritative over accumulated deltas."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         chunks = [
             {
@@ -1792,13 +1801,11 @@ class TestRebuildOpenAIResponsesResponse:
         assert part["refusal"] == "Full refusal text."
 
 
-class TestStreamMergerIntegration:
-    """Integration tests for the full merge workflow with new output format."""
+class TestMergeSingleExchange:
+    """End-to-end response rebuilding for a single captured exchange (live capture path)."""
 
-    def test_merge_anthropic_streaming_outputs_request_response_lines(self, tmp_path: Path) -> None:
+    def test_merge_anthropic_streaming_outputs_request_response_lines(self) -> None:
         """Test that merge outputs separate request and response lines."""
-        input_file = tmp_path / "input.jsonl"
-        output_file = tmp_path / "output.jsonl"
 
         request_id = "req_anthropic_123"
         timestamp = "2025-01-01T12:00:00Z"
@@ -1868,29 +1875,8 @@ class TestStreamMergerIntegration:
             },
         ]
 
-        with open(input_file, "w", encoding="utf-8") as f:
-            for record in records:
-                f.write(json.dumps(record) + "\n")
+        response_line = _merge_exchange(records)
 
-        merger = StreamMerger(input_file, output_file)
-        stats = merger.merge()
-
-        assert stats["streaming_requests"] == 1
-        assert stats["total_chunks_processed"] == 4
-
-        # Verify output has 2 lines: request and response
-        with open(output_file, encoding="utf-8") as f:
-            lines = f.readlines()
-
-        assert len(lines) == 2
-
-        # First line should be the original request
-        request_line = json.loads(lines[0])
-        assert request_line["type"] == "request"
-        assert request_line["id"] == request_id
-
-        # Second line should be the rebuilt response
-        response_line = json.loads(lines[1])
         assert response_line["type"] == "response"
         assert response_line["request_id"] == request_id
         assert response_line["status_code"] == 200
@@ -1899,10 +1885,8 @@ class TestStreamMergerIntegration:
         assert response_line["body"]["content"][0]["text"] == "Hello World!"
         assert response_line["body"]["stop_reason"] == "end_turn"
 
-    def test_merge_openai_streaming_outputs_request_response_lines(self, tmp_path: Path) -> None:
+    def test_merge_openai_streaming_outputs_request_response_lines(self) -> None:
         """Test that merge outputs separate request and response lines for OpenAI."""
-        input_file = tmp_path / "input.jsonl"
-        output_file = tmp_path / "output.jsonl"
 
         request_id = "req_openai_456"
 
@@ -1952,36 +1936,15 @@ class TestStreamMergerIntegration:
             },
         ]
 
-        with open(input_file, "w", encoding="utf-8") as f:
-            for record in records:
-                f.write(json.dumps(record) + "\n")
+        response_line = _merge_exchange(records)
 
-        merger = StreamMerger(input_file, output_file)
-        stats = merger.merge()
-
-        assert stats["streaming_requests"] == 1
-
-        with open(output_file, encoding="utf-8") as f:
-            lines = f.readlines()
-
-        assert len(lines) == 2
-
-        request_line = json.loads(lines[0])
-        assert request_line["type"] == "request"
-        assert request_line["id"] == request_id
-
-        response_line = json.loads(lines[1])
         assert response_line["type"] == "response"
         assert response_line["body"]["id"] == "chatcmpl-test"
         assert response_line["body"]["choices"][0]["message"]["content"] == "Hello from GPT!"
         assert response_line["body"]["choices"][0]["finish_reason"] == "stop"
 
-    def test_merge_openai_responses_streaming_outputs_request_response_lines(
-        self, tmp_path: Path
-    ) -> None:
+    def test_merge_openai_responses_streaming_outputs_request_response_lines(self) -> None:
         """Test that merge outputs request/response lines for the Responses API."""
-        input_file = tmp_path / "input.jsonl"
-        output_file = tmp_path / "output.jsonl"
 
         request_id = "req_responses_789"
 
@@ -2088,26 +2051,8 @@ class TestStreamMergerIntegration:
             },
         ]
 
-        with open(input_file, "w", encoding="utf-8") as f:
-            for record in records:
-                f.write(json.dumps(record) + "\n")
+        response_line = _merge_exchange(records)
 
-        merger = StreamMerger(input_file, output_file)
-        stats = merger.merge()
-
-        assert stats["streaming_requests"] == 1
-        assert stats["total_chunks_processed"] == 5
-
-        with open(output_file, encoding="utf-8") as f:
-            lines = f.readlines()
-
-        assert len(lines) == 2
-
-        request_line = json.loads(lines[0])
-        assert request_line["type"] == "request"
-        assert request_line["id"] == request_id
-
-        response_line = json.loads(lines[1])
         assert response_line["type"] == "response"
         assert response_line["request_id"] == request_id
         assert response_line["status_code"] == 200
@@ -2119,12 +2064,8 @@ class TestStreamMergerIntegration:
         assert response_line["body"]["output"][0]["content"][0]["text"] == "Hello from Responses!"
         assert response_line["body"]["usage"]["total_tokens"] == 18
 
-    def test_merge_gemini_sse_streaming_outputs_request_response_lines(
-        self, tmp_path: Path
-    ) -> None:
+    def test_merge_gemini_sse_streaming_outputs_request_response_lines(self) -> None:
         """Test merging Gemini SSE streaming chunks including thoughts and tool calls."""
-        input_file = tmp_path / "input.jsonl"
-        output_file = tmp_path / "output.jsonl"
         request_id = "req_gemini_sse"
 
         records = [
@@ -2220,21 +2161,9 @@ class TestStreamMergerIntegration:
             },
         ]
 
-        with open(input_file, "w", encoding="utf-8") as f:
-            for record in records:
-                f.write(json.dumps(record) + "\n")
+        response_line = _merge_exchange(records)
 
-        merger = StreamMerger(input_file, output_file)
-        stats = merger.merge()
-
-        assert stats["streaming_requests"] == 1
-        assert stats["total_chunks_processed"] == 3
-
-        with open(output_file, encoding="utf-8") as f:
-            lines = [json.loads(line) for line in f]
-
-        assert len(lines) == 2
-        resp_body = lines[1]["body"]
+        resp_body = response_line["body"]
         assert resp_body["modelVersion"] == "gemini-2.5-pro"
         assert resp_body["usageMetadata"]["totalTokenCount"] == 85
         assert resp_body["candidates"][0]["finishReason"] == "STOP"
@@ -2252,10 +2181,8 @@ class TestStreamMergerIntegration:
             },
         ]
 
-    def test_merge_gemini_json_array_streaming(self, tmp_path: Path) -> None:
+    def test_merge_gemini_json_array_streaming(self) -> None:
         """Test merging non-SSE Gemini JSON-array streaming response into a single dict."""
-        input_file = tmp_path / "input.jsonl"
-        output_file = tmp_path / "output.jsonl"
         request_id = "req_gemini_array"
 
         records = [
@@ -2303,27 +2230,16 @@ class TestStreamMergerIntegration:
             },
         ]
 
-        with open(input_file, "w", encoding="utf-8") as f:
-            for record in records:
-                f.write(json.dumps(record) + "\n")
+        response_line = _merge_exchange(records)
 
-        merger = StreamMerger(input_file, output_file)
-        stats = merger.merge()
-        assert stats["non_streaming_requests"] == 1
-
-        with open(output_file, encoding="utf-8") as f:
-            lines = [json.loads(line) for line in f]
-
-        body = lines[1]["body"]
+        body = response_line["body"]
         assert isinstance(body, dict)
         assert body["candidates"][0]["content"]["parts"] == [{"text": "Hello there!"}]
         assert body["candidates"][0]["finishReason"] == "STOP"
         assert body["usageMetadata"]["totalTokenCount"] == 6
 
-    def test_merge_gemini_error_array_preserved_verbatim(self, tmp_path: Path) -> None:
+    def test_merge_gemini_error_array_preserved_verbatim(self) -> None:
         """Test that Gemini error arrays are not collapsed by the Gemini array merger."""
-        input_file = tmp_path / "input.jsonl"
-        output_file = tmp_path / "output.jsonl"
         request_id = "req_gemini_err"
         err_body = [{"error": {"code": 400, "message": "Invalid argument"}}]
 
@@ -2345,21 +2261,11 @@ class TestStreamMergerIntegration:
             },
         ]
 
-        with open(input_file, "w", encoding="utf-8") as f:
-            for record in records:
-                f.write(json.dumps(record) + "\n")
+        response_line = _merge_exchange(records)
+        assert response_line["body"] == err_body
 
-        StreamMerger(input_file, output_file).merge()
-        with open(output_file, encoding="utf-8") as f:
-            lines = [json.loads(line) for line in f]
-        assert lines[1]["body"] == err_body
-
-    def test_merge_gemini_mixed_candidates_and_error_array_preserves_error(
-        self, tmp_path: Path
-    ) -> None:
+    def test_merge_gemini_mixed_candidates_and_error_array_preserves_error(self) -> None:
         """Test that mixed Gemini candidate + error JSON arrays preserve the trailing error."""
-        input_file = tmp_path / "input.jsonl"
-        output_file = tmp_path / "output.jsonl"
         request_id = "req_gemini_mixed_err"
         stream_error = {
             "code": 503,
@@ -2398,22 +2304,14 @@ class TestStreamMergerIntegration:
             },
         ]
 
-        with open(input_file, "w", encoding="utf-8") as f:
-            for record in records:
-                f.write(json.dumps(record) + "\n")
+        response_line = _merge_exchange(records)
 
-        StreamMerger(input_file, output_file).merge()
-        with open(output_file, encoding="utf-8") as f:
-            lines = [json.loads(line) for line in f]
-
-        body = lines[1]["body"]
+        body = response_line["body"]
         assert body["candidates"][0]["content"]["parts"] == [{"text": "Partial output"}]
         assert body["error"] == stream_error
 
-    def test_merge_non_streaming_preserves_original_response(self, tmp_path: Path) -> None:
+    def test_merge_non_streaming_preserves_original_response(self) -> None:
         """Test that non-streaming responses are preserved as-is."""
-        input_file = tmp_path / "input.jsonl"
-        output_file = tmp_path / "output.jsonl"
 
         request_id = "req_non_stream"
         original_response = {
@@ -2439,170 +2337,17 @@ class TestStreamMergerIntegration:
             original_response,
         ]
 
-        with open(input_file, "w", encoding="utf-8") as f:
-            for record in records:
-                f.write(json.dumps(record) + "\n")
+        response_line = _merge_exchange(records)
 
-        merger = StreamMerger(input_file, output_file)
-        stats = merger.merge()
-
-        assert stats["non_streaming_requests"] == 1
-
-        with open(output_file, encoding="utf-8") as f:
-            lines = f.readlines()
-
-        assert len(lines) == 2
-
-        request_line = json.loads(lines[0])
-        assert request_line["type"] == "request"
-
-        response_line = json.loads(lines[1])
         assert response_line == original_response
-
-    def test_merge_mixed_requests_maintains_order(self, tmp_path: Path) -> None:
-        """Test that mixed streaming/non-streaming requests maintain order."""
-        input_file = tmp_path / "input.jsonl"
-        output_file = tmp_path / "output.jsonl"
-
-        records = [
-            # First: streaming request
-            {
-                "type": "request",
-                "id": "stream_req",
-                "timestamp": "2025-01-01T12:00:00Z",
-                "method": "POST",
-                "url": "https://api.anthropic.com/v1/messages",
-            },
-            {
-                "type": "response_chunk",
-                "request_id": "stream_req",
-                "status_code": 200,
-                "chunk_index": 0,
-                "content": {
-                    "type": "message_start",
-                    "message": {"id": "msg_1", "model": "claude", "role": "assistant"},
-                },
-            },
-            {
-                "type": "response_chunk",
-                "request_id": "stream_req",
-                "status_code": 200,
-                "chunk_index": 1,
-                "content": {
-                    "type": "content_block_start",
-                    "index": 0,
-                    "content_block": {"type": "text", "text": ""},
-                },
-            },
-            {
-                "type": "response_chunk",
-                "request_id": "stream_req",
-                "status_code": 200,
-                "chunk_index": 2,
-                "content": {
-                    "type": "content_block_delta",
-                    "index": 0,
-                    "delta": {"type": "text_delta", "text": "Streamed"},
-                },
-            },
-            {
-                "type": "response_meta",
-                "request_id": "stream_req",
-                "status_code": 200,
-                "total_latency_ms": 100,
-            },
-            # Second: non-streaming request
-            {
-                "type": "request",
-                "id": "non_stream_req",
-                "timestamp": "2025-01-01T12:01:00Z",
-                "method": "POST",
-                "url": "https://api.openai.com/v1/chat/completions",
-            },
-            {
-                "type": "response",
-                "request_id": "non_stream_req",
-                "status_code": 200,
-                "latency_ms": 150,
-                "body": {"choices": [{"message": {"content": "Non-streamed"}}]},
-            },
-        ]
-
-        with open(input_file, "w", encoding="utf-8") as f:
-            for record in records:
-                f.write(json.dumps(record) + "\n")
-
-        merger = StreamMerger(input_file, output_file)
-        stats = merger.merge()
-
-        assert stats["streaming_requests"] == 1
-        assert stats["non_streaming_requests"] == 1
-        assert stats["total_requests"] == 2
-
-        with open(output_file, encoding="utf-8") as f:
-            lines = f.readlines()
-
-        # Should have 4 lines: req1, resp1, req2, resp2
-        assert len(lines) == 4
-
-        # Verify order
-        line0 = json.loads(lines[0])
-        assert line0["type"] == "request"
-        assert line0["id"] == "stream_req"
-
-        line1 = json.loads(lines[1])
-        assert line1["type"] == "response"
-        assert line1["request_id"] == "stream_req"
-        assert line1["body"]["content"][0]["text"] == "Streamed"
-
-        line2 = json.loads(lines[2])
-        assert line2["type"] == "request"
-        assert line2["id"] == "non_stream_req"
-
-        line3 = json.loads(lines[3])
-        assert line3["type"] == "response"
-        assert line3["request_id"] == "non_stream_req"
-
-    def test_merge_incomplete_request_outputs_only_request(self, tmp_path: Path) -> None:
-        """Test that incomplete requests only output the request line."""
-        input_file = tmp_path / "input.jsonl"
-        output_file = tmp_path / "output.jsonl"
-
-        records = [
-            {
-                "type": "request",
-                "id": "orphan_request",
-                "timestamp": "2025-01-01T12:00:00Z",
-                "method": "POST",
-                "url": "https://api.anthropic.com/v1/messages",
-            },
-        ]
-
-        with open(input_file, "w", encoding="utf-8") as f:
-            for record in records:
-                f.write(json.dumps(record) + "\n")
-
-        merger = StreamMerger(input_file, output_file)
-        stats = merger.merge()
-
-        assert stats["incomplete_requests"] == 1
-
-        with open(output_file, encoding="utf-8") as f:
-            lines = f.readlines()
-
-        # Should only have the request line
-        assert len(lines) == 1
-        line = json.loads(lines[0])
-        assert line["type"] == "request"
-        assert line["id"] == "orphan_request"
 
 
 class TestParseTimestamp:
     """Test timestamp parsing."""
 
-    def test_parse_iso_format(self, tmp_path: Path) -> None:
+    def test_parse_iso_format(self) -> None:
         """Test parsing ISO format timestamp."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         result = merger._parse_timestamp("2025-01-15T10:30:00")
         assert result.year == 2025
@@ -2611,25 +2356,25 @@ class TestParseTimestamp:
         assert result.hour == 10
         assert result.minute == 30
 
-    def test_parse_iso_format_with_z(self, tmp_path: Path) -> None:
+    def test_parse_iso_format_with_z(self) -> None:
         """Test parsing ISO format timestamp with Z suffix."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         result = merger._parse_timestamp("2025-01-15T10:30:00Z")
         assert result.year == 2025
         assert result.hour == 10
 
-    def test_parse_datetime_object(self, tmp_path: Path) -> None:
+    def test_parse_datetime_object(self) -> None:
         """Test passing datetime object directly."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         dt = datetime(2025, 6, 15, 14, 30)
         result = merger._parse_timestamp(dt)
         assert result == dt
 
-    def test_parse_invalid_fallback(self, tmp_path: Path) -> None:
+    def test_parse_invalid_fallback(self) -> None:
         """Test fallback for invalid timestamp."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
 
         result = merger._parse_timestamp("invalid")
         # Should return current time (approximately)
@@ -2639,9 +2384,9 @@ class TestParseTimestamp:
 class TestRebuildGeminiResponse:
     """Test rebuilding Gemini API responses and extracting Gemini fields."""
 
-    def test_rebuild_multiple_candidates_and_truncated_stream(self, tmp_path: Path) -> None:
+    def test_rebuild_multiple_candidates_and_truncated_stream(self) -> None:
         """Test multi-candidate sorting and truncated stream reconstruction."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
         chunks = [
             {
                 "status_code": 200,
@@ -2669,9 +2414,9 @@ class TestRebuildGeminiResponse:
         assert candidates[0]["content"]["parts"] == [{"text": "Cand0-AB"}]
         assert candidates[1]["content"]["parts"] == [{"text": "Cand1-AB"}]
 
-    def test_rebuild_cloudcode_pa_envelope_preserves_wrapper(self, tmp_path: Path) -> None:
+    def test_rebuild_cloudcode_pa_envelope_preserves_wrapper(self) -> None:
         """Test Cloud Code Assist envelope reconstruction keeps outer response wrapper."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
         chunks = [
             {
                 "status_code": 200,
@@ -2724,9 +2469,9 @@ class TestRebuildGeminiResponse:
         ]
         assert body["response"]["usageMetadata"]["totalTokenCount"] == 15
 
-    def test_extract_gemini_tool_calls_from_chunks_and_body(self, tmp_path: Path) -> None:
+    def test_extract_gemini_tool_calls_from_chunks_and_body(self) -> None:
         """Test Gemini tool call extraction for chunks, bodies, and chunk lists."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
         chunks = [
             {
                 "content": {
@@ -2768,9 +2513,9 @@ class TestRebuildGeminiResponse:
             ("", "write", {"file": "b.py"}),
         ]
 
-    def test_rebuild_gemini_stream_preserves_trailing_error(self, tmp_path: Path) -> None:
+    def test_rebuild_gemini_stream_preserves_trailing_error(self) -> None:
         """Test that SSE Gemini streams preserve trailing error payloads for direct & wrapped."""
-        merger = StreamMerger(tmp_path / "in.jsonl", tmp_path / "out.jsonl")
+        merger = StreamMerger()
         err = {"code": 500, "message": "Internal error"}
 
         direct_chunks = [

@@ -1,8 +1,8 @@
 """
 Command-line interface for LLM Interceptor.
 
-Provides the `lli` command with subcommands for watch,
-merge, split, config, and stats.
+Provides the `lli` command with subcommands for watch, run, serve,
+stats, import, export, and config.
 """
 
 from __future__ import annotations
@@ -42,9 +42,6 @@ if TYPE_CHECKING:
     from lli.watch import AutoSessionManager, WatchManager
 
 from lli.logger import get_console, setup_logger
-from lli.merger import merge_streams
-from lli.splitter import split_records
-from lli.storage import count_records
 
 # Use the shared console from logger module for coordinated output
 # This ensures proper coordination between Live displays and logging
@@ -70,235 +67,6 @@ def main(ctx: click.Context, config_path: str | None) -> None:
     """
     ctx.ensure_object(dict)
     ctx.obj["config_path"] = config_path
-
-
-@main.command()
-@click.option(
-    "--input",
-    "-i",
-    "input_file",
-    type=click.Path(exists=True),
-    required=True,
-    help="Input JSONL file with raw streaming chunks",
-)
-@click.option(
-    "--output",
-    "-o",
-    "output_file",
-    type=click.Path(),
-    required=True,
-    help="Output JSONL file for merged records",
-)
-def merge(input_file: str, output_file: str) -> None:
-    """
-    Merge streaming response chunks into complete records.
-
-    Reads a JSONL file containing raw streaming chunks and produces
-    a new file with complete request-response pairs.
-
-    Example:
-
-        lli merge --input raw_trace.jsonl --output merged.jsonl
-    """
-    setup_logger("INFO")
-
-    console.print(f"[cyan]Merging:[/] {input_file} → {output_file}")
-
-    try:
-        stats = merge_streams(input_file, output_file)
-
-        # Display results
-        table = Table(title="Merge Statistics", show_header=False)
-        table.add_column("Metric", style="cyan")
-        table.add_column("Value", style="green")
-
-        table.add_row("Total Requests", str(stats["total_requests"]))
-        table.add_row("Streaming Requests", str(stats["streaming_requests"]))
-        table.add_row("Non-Streaming Requests", str(stats["non_streaming_requests"]))
-        table.add_row("Incomplete Requests", str(stats["incomplete_requests"]))
-        table.add_row("Total Chunks Processed", str(stats["total_chunks_processed"]))
-
-        console.print()
-        console.print(table)
-        console.print(f"\n[green]✓ Output saved to:[/] {output_file}")
-
-    except FileNotFoundError:
-        console.print(f"[red]Error:[/] Input file not found: {input_file}")
-        sys.exit(1)
-    except Exception as e:
-        console.print(f"[red]Error:[/] {e}")
-        sys.exit(1)
-
-
-@main.command()
-@click.option(
-    "--input",
-    "-i",
-    "input_file",
-    type=click.Path(exists=True),
-    required=True,
-    help="Input merged JSONL file",
-)
-@click.option(
-    "--output-dir",
-    "-o",
-    "output_dir",
-    type=click.Path(),
-    default="./split_output",
-    help="Output directory for split files (default: ./split_output)",
-)
-def split(input_file: str, output_dir: str) -> None:
-    """
-    Split merged JSONL into individual JSON files for analysis.
-
-    Reads a merged JSONL file and produces individual JSON files
-    for each request and response record.
-
-    Output files are named: {index:03d}_{type}_{timestamp}.json
-    Example files: 001_request_2025-11-26_14-12-47.json
-                   001_response_2025-11-26_14-12-47.json
-
-    Example:
-
-        lli split --input merged.jsonl --output-dir ./analysis
-    """
-    setup_logger("INFO")
-
-    console.print(f"[cyan]Splitting:[/] {input_file} → {output_dir}/")
-
-    try:
-        stats = split_records(input_file, output_dir)
-
-        # Display results
-        table = Table(title="Split Statistics", show_header=False)
-        table.add_column("Metric", style="cyan")
-        table.add_column("Value", style="green")
-
-        table.add_row("Total Records", str(stats["total_records"]))
-        table.add_row("Request Files", str(stats["request_files"]))
-        table.add_row("Response Files", str(stats["response_files"]))
-        table.add_row("Errors", str(stats["errors"]))
-
-        console.print()
-        console.print(table)
-        console.print(f"\n[green]✓ Output saved to:[/] {output_dir}/")
-
-    except FileNotFoundError:
-        console.print(f"[red]Error:[/] Input file not found: {input_file}")
-        sys.exit(1)
-    except Exception as e:
-        console.print(f"[red]Error:[/] {e}")
-        sys.exit(1)
-
-
-@main.command()
-@click.option(
-    "--input",
-    "-i",
-    "input_file",
-    type=click.Path(exists=True),
-    required=True,
-    help="Input raw global capture JSONL file (e.g. all_captured_*.jsonl)",
-)
-@click.option(
-    "--output-dir",
-    "-o",
-    "output_dir",
-    type=click.Path(),
-    default="./resplit_output",
-    show_default=True,
-    help="Output directory for resplit session folders",
-)
-@click.option(
-    "--session-header",
-    multiple=True,
-    help="Custom request header for session ID, e.g. 'X-My-Session-Id' or 'agent:X-Header'",
-)
-@click.option(
-    "--fallback",
-    type=click.Choice(["conversation_prefix", "idle_window", "unassigned", "ignore"]),
-    default=None,
-    help="Override fallback grouping strategy",
-)
-@click.option(
-    "--idle-timeout",
-    type=int,
-    default=None,
-    help="Override fallback idle window in seconds",
-)
-@click.pass_context
-def resplit(
-    ctx: click.Context,
-    input_file: str,
-    output_dir: str,
-    session_header: tuple[str, ...],
-    fallback: str | None,
-    idle_timeout: int | None,
-) -> None:
-    """
-    Re-split a global raw JSONL capture file into session directories.
-
-    Applies the same session-ID rules, previous_response_id chaining, and
-    conversation prefix lineage matching used by automatic `lli watch`.
-
-    Example:
-
-        lli resplit --input traces/all_captured_20261208.jsonl --output-dir ./traces
-    """
-    from lli.resplit import resplit_jsonl
-
-    setup_logger("INFO")
-    config = load_config(ctx.obj.get("config_path"))
-    if session_header:
-        cli_rules = [_parse_session_header_option(spec) for spec in session_header]
-        config.session.rules = [*cli_rules, *config.session.rules]
-    if fallback is not None:
-        config.session.fallback = fallback  # type: ignore[assignment]
-    if idle_timeout is not None:
-        if idle_timeout < 1:
-            raise click.BadParameter("--idle-timeout must be >= 1", param_hint="'--idle-timeout'")
-        config.session.fallback_idle_seconds = idle_timeout
-
-    console.print(f"[cyan]Resplitting:[/] {input_file} → {output_dir}/")
-
-    try:
-        stats = resplit_jsonl(
-            input_file,
-            output_dir,
-            session_config=config.session,
-            masking_config=config.masking,
-        )
-
-        table = Table(title="Resplit Statistics", show_header=False)
-        table.add_column("Metric", style="cyan")
-        table.add_column("Value", style="green")
-
-        table.add_row("Total Requests", str(stats["total_requests"]))
-        table.add_row("Sessions Created", str(stats["sessions_created"]))
-        table.add_row("Request Files", str(stats["request_files"]))
-        table.add_row("Response Files", str(stats["response_files"]))
-        table.add_row("Ignored Requests", str(stats["ignored_requests"]))
-
-        console.print()
-        console.print(table)
-        console.print(f"\n[green]✓ Sessions saved under:[/] {output_dir}/")
-        if stats["sessions_created"] > 0:
-            target_db = (
-                resolve_db_path(None, config.storage.db_path) if config.storage.db_path else None
-            )
-            import_cmd = escape(_format_import_command(output_dir, target_db))
-            console.print(
-                f"[dim]Tip:[/] Run [bold]{import_cmd}[/] "
-                "to load resplit sessions into SQLite (`lli.db`) for the Web UI and `lli stats`.",
-                soft_wrap=True,
-            )
-
-    except FileNotFoundError:
-        console.print(f"[red]Error:[/] Input file not found: {input_file}")
-        sys.exit(1)
-    except Exception as e:
-        console.print(f"[red]Error:[/] {e}")
-        sys.exit(1)
 
 
 @main.command()
@@ -502,15 +270,13 @@ def _show_config(config_path: str | None) -> None:
 @click.pass_context
 def stats(ctx: click.Context, target: str | None) -> None:
     """
-    Display statistics for a SQLite trace database or legacy JSONL trace file.
+    Display statistics for a SQLite trace database.
 
     Examples:
 
         lli stats
 
         lli stats ./traces/lli.db
-
-        lli stats my_trace.jsonl
     """
     setup_logger("INFO")
     config = load_config(ctx.obj.get("config_path") if ctx.obj else None)
@@ -526,62 +292,51 @@ def stats(ctx: click.Context, target: str | None) -> None:
         console.print(f"[red]Error:[/] Trace file not found: {target_path}")
         sys.exit(1)
 
-    if target_path.suffix.lower() in {".db", ".sqlite", ".sqlite3"}:
-        store = TraceStore(target_path)
-        try:
-            summary = store.get_stats()
-        finally:
-            store.close()
-
-        size_kb = summary["db_bytes"] / 1024.0
-        size_str = f"{size_kb / 1024.0:.2f} MB" if size_kb >= 1024 else f"{size_kb:.1f} KB"
-
-        table = Table(title=f"SQLite Trace Statistics ({target_path})")
-        table.add_column("Metric", style="cyan")
-        table.add_column("Value", style="green", justify="right")
-
-        table.add_row("Database Size", size_str)
-        table.add_row(
-            "Sessions (Visible / Total)",
-            f"{summary['sessions_visible']} / {summary['sessions_total']}",
+    if target_path.suffix.lower() not in {".db", ".sqlite", ".sqlite3"}:
+        console.print(
+            f"[red]Error:[/] Unsupported trace file: {target_path} "
+            "(only SQLite databases such as lli.db are supported)"
         )
-        table.add_row("Cancelled Sessions", str(summary["sessions_cancelled"]))
-        table.add_row("Exchanges", str(summary["exchanges_total"]))
-        table.add_row("Failed Exchanges", str(summary["exchanges_failed"]))
-        table.add_row("Orphan Requests", str(summary["exchanges_orphan"]))
-        table.add_row("Input Tokens", f"{summary['input_tokens']:,}")
-        table.add_row("Output Tokens", f"{summary['output_tokens']:,}")
-        table.add_row("Total Tokens", f"{summary['total_tokens']:,}")
-        table.add_row("Total Latency", f"{summary['total_latency_ms']:.1f} ms")
-        table.add_row("Raw SSE Chunks", str(summary["raw_chunks_total"]))
-        console.print(table)
+        sys.exit(1)
 
-        if summary["top_models"]:
-            model_table = Table(title="Top Models")
-            model_table.add_column("Model", style="cyan")
-            model_table.add_column("Exchanges", style="green", justify="right")
-            model_table.add_column("Total Tokens", style="magenta", justify="right")
-            for m in summary["top_models"]:
-                model_table.add_row(m["model"], str(m["count"]), f"{m['total_tokens']:,}")
-            console.print()
-            console.print(model_table)
-        return
+    store = TraceStore(target_path)
+    try:
+        summary = store.get_stats()
+    finally:
+        store.close()
 
-    counts = count_records(target_path)
+    size_kb = summary["db_bytes"] / 1024.0
+    size_str = f"{size_kb / 1024.0:.2f} MB" if size_kb >= 1024 else f"{size_kb:.1f} KB"
 
-    table = Table(title=f"Statistics for {target_path}")
-    table.add_column("Record Type", style="cyan")
-    table.add_column("Count", style="green", justify="right")
+    table = Table(title=f"SQLite Trace Statistics ({target_path})")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="green", justify="right")
 
-    total = 0
-    for record_type, count in sorted(counts.items()):
-        table.add_row(record_type, str(count))
-        total += count
-
-    table.add_row("─" * 20, "─" * 10)
-    table.add_row("[bold]Total[/]", f"[bold]{total}[/]")
-
+    table.add_row("Database Size", size_str)
+    table.add_row(
+        "Sessions (Visible / Total)",
+        f"{summary['sessions_visible']} / {summary['sessions_total']}",
+    )
+    table.add_row("Cancelled Sessions", str(summary["sessions_cancelled"]))
+    table.add_row("Exchanges", str(summary["exchanges_total"]))
+    table.add_row("Failed Exchanges", str(summary["exchanges_failed"]))
+    table.add_row("Orphan Requests", str(summary["exchanges_orphan"]))
+    table.add_row("Input Tokens", f"{summary['input_tokens']:,}")
+    table.add_row("Output Tokens", f"{summary['output_tokens']:,}")
+    table.add_row("Total Tokens", f"{summary['total_tokens']:,}")
+    table.add_row("Total Latency", f"{summary['total_latency_ms']:.1f} ms")
+    table.add_row("Raw SSE Chunks", str(summary["raw_chunks_total"]))
     console.print(table)
+
+    if summary["top_models"]:
+        model_table = Table(title="Top Models")
+        model_table.add_column("Model", style="cyan")
+        model_table.add_column("Exchanges", style="green", justify="right")
+        model_table.add_column("Total Tokens", style="magenta", justify="right")
+        for m in summary["top_models"]:
+            model_table.add_row(m["model"], str(m["count"]), f"{m['total_tokens']:,}")
+        console.print()
+        console.print(model_table)
 
 
 @main.command("import")
