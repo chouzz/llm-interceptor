@@ -1248,3 +1248,72 @@ def test_delete_timeout_returns_503_and_still_removes_session(
     finally:
         release_gate.set()
         mgr.shutdown()
+
+
+def test_exchange_detail_includes_normalized_metadata(tmp_path: Path) -> None:
+    provider = StaticTracesProvider(tmp_path)
+    try:
+        sid = "session_20261210_113500_meta"
+        provider.store.create_session(
+            sid, source="watch", capture_mode="manual", status="completed"
+        )
+        provider.store.record_request(
+            {
+                "type": "request",
+                "id": "req_meta_1",
+                "timestamp": "2026-12-10T11:35:00Z",
+                "method": "POST",
+                "url": "https://api.anthropic.com/v1/messages",
+                "body": {
+                    "model": "claude-sonnet-4-5",
+                    "system": "Be concise",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+            },
+            session_id=sid,
+        )
+        provider.store.record_response(
+            {
+                "type": "response",
+                "request_id": "req_meta_1",
+                "timestamp": "2026-12-10T11:35:01Z",
+                "status_code": 200,
+                "latency_ms": 250.0,
+                "body": {
+                    "id": "msg_1",
+                    "model": "claude-sonnet-4-5",
+                    "content": [
+                        {"type": "tool_use", "id": "tool_1", "name": "read_file", "input": {}}
+                    ],
+                    "usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 25,
+                        "cache_read_input_tokens": 50,
+                    },
+                },
+            },
+            request_id="req_meta_1",
+            session_id=sid,
+        )
+
+        client = TestClient(create_app(provider))
+        overview = client.get(f"/api/sessions/{sid}")
+        assert overview.status_code == 200
+        summary = overview.json()["exchanges"][0]
+        assert summary["provider"] == "anthropic"
+        assert summary["model"] == "claude-sonnet-4-5"
+
+        detail = client.get(f"/api/sessions/{sid}/exchanges/{summary['sequence_id']}")
+        assert detail.status_code == 200
+        payload = detail.json()
+        assert payload["provider"] == "anthropic"
+        assert payload["model"] == "claude-sonnet-4-5"
+        assert payload["system_prompt_key"] != ""
+        assert payload["tool_names"] == ["read_file"]
+        assert payload["usage"] == {
+            "input_tokens": 100,
+            "output_tokens": 25,
+            "total_tokens": 175,
+        }
+    finally:
+        provider.close()

@@ -68,6 +68,7 @@ export interface ExchangeSummary {
   request_url: string;
   status_code: number;
   latency_ms: number;
+  provider?: string;
   model: string;
   system_prompt_key: string;
   usage?: UsageMetrics;
@@ -83,6 +84,11 @@ export interface SessionOverview {
 export interface ExchangeDetail {
   id: string;
   sequence_id: string;
+  provider?: string;
+  model?: string;
+  system_prompt_key?: string;
+  usage?: UsageMetrics | null;
+  tool_names?: string[];
   pair: RequestResponsePair;
 }
 
@@ -126,6 +132,7 @@ export interface NormalizedExchange {
   timestamp: string;
   latencyMs: number;
   statusCode: number;
+  provider?: string;
   model: string;
   systemPromptKey: string;
   toolNames: string[];

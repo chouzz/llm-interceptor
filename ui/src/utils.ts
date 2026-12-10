@@ -16,71 +16,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const asString = (value: unknown, fallback = ''): string =>
   typeof value === 'string' ? value : fallback;
 
-/**
- * Detects if the request body follows OpenAI structure.
- */
-const isOpenAIFormat = (body: unknown): boolean => {
-  if (!isRecord(body)) return false;
-
-  // Check for OpenAI specific tool format
-  const tools = body.tools;
-  if (
-    Array.isArray(tools) &&
-    tools.some((t) => isRecord(t) && t.type === 'function')
-  ) {
-    return true;
-  }
-
-  // Check for OpenAI specific message roles or properties
-  const messages = body.messages;
-  if (
-    Array.isArray(messages) &&
-    messages.some(
-      (m) =>
-        isRecord(m) &&
-        (m.role === 'tool' || m.role === 'developer' || 'tool_calls' in m)
-    )
-  ) {
-    return true;
-  }
-
-  // If system is strictly in messages and not at top level (Anthropic uses top level system usually)
-  if (!('system' in body) && Array.isArray(messages) && messages.some((m) => isRecord(m) && m.role === 'system')) {
-    return true;
-  }
-
-  return false;
-};
-
-const RESPONSES_URL_RE = /\/responses(?:\/|\?|#|$)/;
-
-/**
- * Detects if the request body follows the OpenAI Responses API structure
- * (prompt carried in `input` instead of `messages`).
- *
- * When the request URL is available it takes priority: embeddings requests
- * also carry a top-level `input` without `messages` and must not be treated
- * as Responses chat payloads. Without a URL, fall back to body heuristics
- * that require Responses-specific fields beyond a bare `input`.
- */
-const isOpenAIResponsesFormat = (body: unknown, url?: string): boolean => {
-  if (typeof url === 'string' && url) {
-    return RESPONSES_URL_RE.test(url);
-  }
-  if (!isRecord(body)) return false;
-  if (!('input' in body) || 'messages' in body) return false;
-  if (typeof body.input !== 'string' && !Array.isArray(body.input)) return false;
-  return (
-    typeof body.instructions === 'string' ||
-    'previous_response_id' in body ||
-    'max_output_tokens' in body
-  );
-};
-
-const GEMINI_OPENAI_COMPAT_RE = /\/openai(?:\/|\?|#|$)/i;
-const GEMINI_URL_ACTION_RE = /:(?:streamGenerateContent|generateContent|countTokens)(?:\?|#|$)/i;
-const GEMINI_MODEL_PATH_RE = /\/models\/([^/:?#]+)/;
-
 const GEMINI_REQUEST_KEYS = [
   'contents',
   'systemInstruction',
@@ -139,139 +74,6 @@ const unwrapGeminiResponse = (body: unknown): Record<string, unknown> | null => 
   return body;
 };
 
-const isGeminiFormat = (body: unknown, url?: string): boolean => {
-  if (!isRecord(body)) return false;
-  if (typeof url === 'string' && url && GEMINI_OPENAI_COMPAT_RE.test(url)) {
-    return false;
-  }
-  if ('messages' in body) return false;
-  if (typeof url === 'string' && url && GEMINI_URL_ACTION_RE.test(url)) {
-    return true;
-  }
-  const inner = unwrapGeminiRequest(body);
-  if (!inner) return false;
-  if ('contents' in inner || 'systemInstruction' in inner || 'system_instruction' in inner) {
-    return true;
-  }
-  const tools = inner.tools;
-  if (
-    Array.isArray(tools) &&
-    tools.some((t) => isRecord(t) && ('functionDeclarations' in t || 'function_declarations' in t))
-  ) {
-    return true;
-  }
-  return false;
-};
-
-const cleanModelName = (value: unknown): string | undefined => {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  if (!trimmed) return undefined;
-  return trimmed.startsWith('models/') ? trimmed.slice('models/'.length) : trimmed;
-};
-
-const extractGeminiModel = (reqBody: unknown, url?: string, respBody?: unknown): string => {
-  if (isRecord(reqBody)) {
-    const reqModel = cleanModelName(reqBody.model);
-    if (reqModel) return reqModel;
-  }
-  if (typeof url === 'string' && url) {
-    const match = url.match(GEMINI_MODEL_PATH_RE);
-    if (match?.[1]) return match[1];
-  }
-  const checkResp = (candidate: unknown): string | undefined => {
-    const inner = unwrapGeminiResponse(candidate);
-    if (!inner) return undefined;
-    return (
-      cleanModelName(inner.modelVersion) ??
-      cleanModelName(inner.model_version) ??
-      cleanModelName(inner.model)
-    );
-  };
-  if (Array.isArray(respBody)) {
-    for (let i = respBody.length - 1; i >= 0; i -= 1) {
-      const m = checkResp(respBody[i]);
-      if (m) return m;
-    }
-  } else {
-    const m = checkResp(respBody);
-    if (m) return m;
-  }
-  return 'unknown-model';
-};
-
-const extractUsagePayload = (respBody: unknown): unknown => {
-  if (Array.isArray(respBody)) {
-    for (let i = respBody.length - 1; i >= 0; i -= 1) {
-      const found = extractUsagePayload(respBody[i]);
-      if (found !== undefined) return found;
-    }
-    return undefined;
-  }
-  const inner = unwrapGeminiResponse(respBody);
-  if (!inner) return undefined;
-  if ('usage' in inner && inner.usage !== undefined) return inner.usage;
-  if ('usageMetadata' in inner && inner.usageMetadata !== undefined) return inner.usageMetadata;
-  if ('usage_metadata' in inner && inner.usage_metadata !== undefined) return inner.usage_metadata;
-  return undefined;
-};
-
-/**
- * Normalizes provider-specific token usage stats into {input_tokens, output_tokens}.
- */
-const normalizeUsageMetrics = (rawUsage: unknown) => {
-  if (!isRecord(rawUsage)) return undefined;
-
-  const safeNumber = (value: unknown): number | undefined =>
-    typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-
-  const inputRaw =
-    rawUsage.input_tokens ??
-    rawUsage.prompt_tokens ??
-    rawUsage.promptTokenCount ??
-    rawUsage.prompt_token_count;
-  let outputRaw = rawUsage.output_tokens ?? rawUsage.completion_tokens;
-  if (outputRaw === undefined) {
-    const cand = safeNumber(rawUsage.candidatesTokenCount ?? rawUsage.candidates_token_count);
-    const thoughts = safeNumber(rawUsage.thoughtsTokenCount ?? rawUsage.thoughts_token_count);
-    if (cand !== undefined || thoughts !== undefined) {
-      outputRaw = (cand ?? 0) + (thoughts ?? 0);
-    }
-  }
-  const totalRaw =
-    rawUsage.total_tokens ?? rawUsage.totalTokenCount ?? rawUsage.total_token_count;
-
-  let input = safeNumber(inputRaw);
-  let output = safeNumber(outputRaw);
-  const total = safeNumber(totalRaw);
-
-  if (input === undefined && output === undefined && total === undefined) {
-    return undefined;
-  }
-
-  if (input === undefined && total !== undefined && output !== undefined) {
-    input = Math.max(total - output, 0);
-  }
-
-  if (output === undefined && total !== undefined && input !== undefined) {
-    output = Math.max(total - input, 0);
-  }
-
-  const inputFinal = input ?? total ?? 0;
-  const outputFinal = output ?? 0;
-  // Anthropic omits total_tokens and excludes cache tokens from input_tokens.
-  const anthropicCacheRead = safeNumber(rawUsage.cache_read_input_tokens) ?? 0;
-  const anthropicCacheWrite = safeNumber(rawUsage.cache_creation_input_tokens) ?? 0;
-  const totalFinal =
-    total ?? (inputFinal + outputFinal + anthropicCacheRead + anthropicCacheWrite);
-
-  return {
-    input_tokens: inputFinal,
-    output_tokens: outputFinal,
-    total_tokens: totalFinal,
-  };
-};
-
 /**
  * Convert OpenAI system content (string/array/object) to readable string.
  */
@@ -299,9 +101,7 @@ const extractProviderTextContent = (content: unknown): string => {
  */
 const normalizeOpenAIRequest = (
   body: unknown
-): { system: string | undefined; messages: NormalizedMessage[]; tools: NormalizedTool[]; model: string } => {
-  const model = isRecord(body) ? asString(body.model, 'unknown-model') : 'unknown-model';
-
+): { system: string | undefined; messages: NormalizedMessage[]; tools: NormalizedTool[] } => {
   const rawMessages = isRecord(body) && Array.isArray(body.messages) ? body.messages : [];
 
   // 1. Extract System Prompt (OpenAI puts it in messages)
@@ -392,7 +192,7 @@ const normalizeOpenAIRequest = (
       };
     });
 
-  return { system, messages, tools, model };
+  return { system, messages, tools };
 };
 
 /**
@@ -445,9 +245,7 @@ const normalizeResponsesContentParts = (content: unknown): unknown => {
  */
 const normalizeOpenAIResponsesRequest = (
   body: unknown
-): { system: string | undefined; messages: NormalizedMessage[]; tools: NormalizedTool[]; model: string } => {
-  const model = isRecord(body) ? asString(body.model, 'unknown-model') : 'unknown-model';
-
+): { system: string | undefined; messages: NormalizedMessage[]; tools: NormalizedTool[] } => {
   // The Responses API carries the system prompt in `instructions`
   const instructions = isRecord(body) ? body.instructions : undefined;
   const system =
@@ -521,7 +319,7 @@ const normalizeOpenAIResponsesRequest = (
       });
   }
 
-  return { system, messages, tools, model };
+  return { system, messages, tools };
 };
 
 const formatInlineDataSize = (base64Data: unknown): string => {
@@ -683,14 +481,11 @@ const extractGeminiResponseBlocks = (respBody: unknown): Record<string, unknown>
  * Normalizes a Google Gemini API request body (direct or Cloud Code Assist envelope).
  */
 const normalizeGeminiRequest = (
-  body: unknown,
-  url?: string,
-  respBody?: unknown
-): { system: string | undefined; messages: NormalizedMessage[]; tools: NormalizedTool[]; model: string } => {
-  const model = extractGeminiModel(body, url, respBody);
+  body: unknown
+): { system: string | undefined; messages: NormalizedMessage[]; tools: NormalizedTool[] } => {
   const inner = unwrapGeminiRequest(body);
   if (!inner) {
-    return { system: undefined, messages: [], tools: [], model };
+    return { system: undefined, messages: [], tools: [] };
   }
 
   const si = inner.systemInstruction ?? inner.system_instruction;
@@ -754,17 +549,16 @@ const normalizeGeminiRequest = (
     })
     .filter((msg) => !Array.isArray(msg.content) || msg.content.length > 0);
 
-  return { system, messages, tools, model };
+  return { system, messages, tools };
 };
 
 /**
  * Normalizes an Anthropic-style request body into our standard format.
  */
-const normalizeAnthropicRequest = (  body: unknown
-): { system: unknown; messages: NormalizedMessage[]; tools: NormalizedTool[]; model: string } => {
-  if (!isRecord(body)) return { system: undefined, messages: [], tools: [], model: 'unknown' };
-
-  const model = asString(body.model, 'unknown-model');
+const normalizeAnthropicRequest = (
+  body: unknown
+): { system: unknown; messages: NormalizedMessage[]; tools: NormalizedTool[] } => {
+  if (!isRecord(body)) return { system: undefined, messages: [], tools: [] };
 
   // System prompt can be a string or an array of content blocks in Anthropic.
   // Preserve arrays so the chat/system views can render each block separately.
@@ -796,14 +590,50 @@ const normalizeAnthropicRequest = (  body: unknown
         .filter((t): t is NormalizedTool => t !== null)
     : [];
 
-  return { system, messages, tools, model };
+  return { system, messages, tools };
+};
+
+type KnownProvider = 'openai_responses' | 'gemini' | 'openai' | 'anthropic';
+
+const resolveExchangeProvider = (
+  backendProvider: string | undefined,
+  reqBody: unknown,
+  respBody: unknown
+): KnownProvider => {
+  if (
+    backendProvider === 'openai_responses' ||
+    backendProvider === 'gemini' ||
+    backendProvider === 'openai' ||
+    backendProvider === 'anthropic'
+  ) {
+    return backendProvider;
+  }
+  if (isRecord(reqBody)) {
+    if ('contents' in reqBody || 'systemInstruction' in reqBody || 'system_instruction' in reqBody) {
+      return 'gemini';
+    }
+    if ('input' in reqBody && !('messages' in reqBody)) {
+      return 'openai_responses';
+    }
+  }
+  if (isRecord(respBody) && 'choices' in respBody) {
+    return 'openai';
+  }
+  return 'anthropic';
 };
 
 const normalizeExchangePair = (
   pair: RequestResponsePair,
   index: number,
   fallbackSessionId: string,
-  sequenceId?: string
+  sequenceId?: string,
+  backendMeta?: {
+    provider?: string;
+    model?: string;
+    systemPromptKey?: string;
+    usage?: ExchangeDetail['usage'];
+    toolNames?: string[];
+  }
 ): NormalizedExchange | null => {
   if (!pair.request) return null;
 
@@ -829,21 +659,23 @@ const normalizeExchangePair = (
     : null;
 
   let responseContent: unknown = rawResponse?.body;
-  const usageData: unknown = extractUsagePayload(rawResponse?.body);
 
   try {
-    const responsesFormat = isOpenAIResponsesFormat(rawRequest.body, rawRequest.url);
-    const geminiFormat = !responsesFormat && isGeminiFormat(rawRequest.body, rawRequest.url);
-    const openAIFormat = !responsesFormat && !geminiFormat && isOpenAIFormat(rawRequest.body);
-    const normalized = responsesFormat
-      ? normalizeOpenAIResponsesRequest(rawRequest.body)
-      : geminiFormat
-        ? normalizeGeminiRequest(rawRequest.body, rawRequest.url, rawResponse?.body)
-        : openAIFormat
-          ? normalizeOpenAIRequest(rawRequest.body)
-          : normalizeAnthropicRequest(rawRequest.body);
+    const provider = resolveExchangeProvider(
+      backendMeta?.provider,
+      rawRequest.body,
+      rawResponse?.body
+    );
+    const normalized =
+      provider === 'openai_responses'
+        ? normalizeOpenAIResponsesRequest(rawRequest.body)
+        : provider === 'gemini'
+          ? normalizeGeminiRequest(rawRequest.body)
+          : provider === 'openai'
+            ? normalizeOpenAIRequest(rawRequest.body)
+            : normalizeAnthropicRequest(rawRequest.body);
 
-    if (responsesFormat) {
+    if (provider === 'openai_responses') {
       // Responses API: extract blocks from the output items array
       if (isRecord(rawResponse?.body) && Array.isArray(rawResponse.body.output)) {
         const blocks: Record<string, unknown>[] = [];
@@ -877,12 +709,12 @@ const normalizeExchangePair = (
           responseContent = blocks;
         }
       }
-    } else if (geminiFormat) {
+    } else if (provider === 'gemini') {
       const blocks = extractGeminiResponseBlocks(rawResponse?.body);
       if (blocks.length > 0) {
         responseContent = blocks;
       }
-    } else if (openAIFormat) {
+    } else if (provider === 'openai') {
       if (isRecord(rawResponse?.body) && Array.isArray(rawResponse.body.choices)) {
         const choice = rawResponse.body.choices[0];
         if (isRecord(choice) && isRecord(choice.message)) {
@@ -920,8 +752,9 @@ const normalizeExchangePair = (
       responseContent = 'content' in rawResponse.body ? (rawResponse.body as Record<string, unknown>).content : rawResponse.body;
     }
 
-    const { system, messages, tools, model } = normalized;
-    const systemPromptKey = extractProviderTextContent(system);
+    const { system, messages, tools } = normalized;
+    const model = backendMeta?.model || 'unknown-model';
+    const systemPromptKey = backendMeta?.systemPromptKey || extractProviderTextContent(system);
 
     return {
       id: rawRequest.id || `${fallbackSessionId}-${sequenceId || index + 1}`,
@@ -929,15 +762,16 @@ const normalizeExchangePair = (
       timestamp: rawRequest.timestamp || new Date().toISOString(),
       latencyMs: rawResponse?.latency_ms || 0,
       statusCode: rawResponse?.status_code || 0,
+      provider,
       model,
       systemPromptKey,
-      toolNames: [],
+      toolNames: backendMeta?.toolNames || [],
       hasFullDetails: true,
       systemPrompt: system,
       messages,
       tools,
       responseContent,
-      usage: normalizeUsageMetrics(usageData),
+      usage: backendMeta?.usage ?? undefined,
       rawRequest,
       rawResponse,
     };
@@ -954,6 +788,7 @@ export const normalizeSessionOverview = (overview: SessionOverview): Session => 
     timestamp: exchange.timestamp || new Date().toISOString(),
     latencyMs: exchange.latency_ms || 0,
     statusCode: exchange.status_code || 0,
+    provider: exchange.provider || 'unknown',
     model: exchange.model || 'unknown-model',
     systemPromptKey: exchange.system_prompt_key || '',
     toolNames: exchange.tool_names || [],
@@ -962,7 +797,7 @@ export const normalizeSessionOverview = (overview: SessionOverview): Session => 
     messages: [],
     tools: [],
     responseContent: null,
-    usage: normalizeUsageMetrics(exchange.usage),
+    usage: exchange.usage,
     rawRequest: {
       type: 'request',
       id: exchange.id || `${overview.id}-${exchange.sequence_id}`,
@@ -992,7 +827,13 @@ export const normalizeSessionOverview = (overview: SessionOverview): Session => 
 };
 
 export const normalizeExchangeDetail = (detail: ExchangeDetail, sessionId: string): NormalizedExchange | null => {
-  const normalized = normalizeExchangePair(detail.pair, Number(detail.sequence_id) - 1, sessionId, detail.sequence_id);
+  const normalized = normalizeExchangePair(detail.pair, Number(detail.sequence_id) - 1, sessionId, detail.sequence_id, {
+    provider: detail.provider,
+    model: detail.model,
+    systemPromptKey: detail.system_prompt_key,
+    usage: detail.usage,
+    toolNames: detail.tool_names,
+  });
   if (!normalized) return null;
   normalized.id = detail.id || normalized.id;
   return normalized;
