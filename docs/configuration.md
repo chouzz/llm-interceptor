@@ -103,7 +103,7 @@ include_patterns = [
 | `idle_timeout_seconds` | `integer >= 0` | `300` | Seconds of inactivity before active explicit auto sessions are marked `closed` (`0` disables). |
 | `fallback` | `"conversation_prefix" \| "idle_window" \| "unassigned" \| "ignore"` | `"conversation_prefix"` | Grouping strategy when no rule, wildcard header, or `previous_response_id` matches. |
 | `fallback_idle_seconds` | `integer >= 1` | `180` | Inactivity window before `conversation_prefix` / `idle_window` fallback sessions close and roll over. |
-| `enable_builtin_rules` | `boolean` | `true` | Enable built-in agent rules (currently Claude Code `X-Claude-Code-Session-Id` & `metadata.user_id`). |
+| `enable_builtin_rules` | `boolean` | `true` | Enable built-in agent rules: Claude Code (`X-Claude-Code-Session-Id` & `metadata.user_id`) and Antigravity (requests with `User-Agent: antigravity*`, checking `request.sessionId`, `request.labels.root_cascade_id`, then `request.labels.trajectory_id` in priority order). |
 | `enable_wildcard_header` | `boolean` | `true` | Enable conservative detection of `*session*`, `*conversation*`, `*thread*` ID headers. |
 | `rules` | `list[SessionRuleConfig]` | `[]` | Custom `[[session.rules]]` evaluated before built-in rules (first match wins). |
 
