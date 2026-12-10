@@ -31,11 +31,13 @@ from lli.runner import DEFAULT_DRAIN_TIMEOUT
 )
 @click.option(
     "--include",
+    "-i",
     multiple=True,
     help="Additional URL glob pattern to capture (can be specified multiple times)",
 )
 @click.option(
     "--exclude",
+    "-x",
     multiple=True,
     help="URL glob pattern to exclude/ignore (can be specified multiple times)",
 )

@@ -33,18 +33,22 @@ from lli.watch import AutoSessionManager, WatchManager
 )
 @click.option(
     "--output-dir",
+    "--log-dir",
     "-o",
+    "output_dir",
     default=None,
     type=click.Path(),
     help="Traces directory containing lli.db (default: ~/.lli)",
 )
 @click.option(
     "--include",
+    "-i",
     multiple=True,
     help="Additional URL glob pattern to capture (can be specified multiple times)",
 )
 @click.option(
     "--exclude",
+    "-x",
     multiple=True,
     help="URL glob pattern to exclude/ignore (can be specified multiple times)",
 )
