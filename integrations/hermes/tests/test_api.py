@@ -645,9 +645,21 @@ def test_requests_tool_counts_and_tool_name_filter(
                         "message": {
                             "role": "assistant",
                             "tool_calls": [
-                                {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}},
-                                {"id": "c2", "type": "function", "function": {"name": "grep", "arguments": "{}"}},
-                                {"id": "c3", "type": "function", "function": {"name": "read_file", "arguments": "{}"}},
+                                {
+                                    "id": "c1",
+                                    "type": "function",
+                                    "function": {"name": "read_file", "arguments": "{}"},
+                                },
+                                {
+                                    "id": "c2",
+                                    "type": "function",
+                                    "function": {"name": "grep", "arguments": "{}"},
+                                },
+                                {
+                                    "id": "c3",
+                                    "type": "function",
+                                    "function": {"name": "read_file", "arguments": "{}"},
+                                },
                             ],
                         }
                     }
@@ -665,7 +677,12 @@ def test_requests_tool_counts_and_tool_name_filter(
         response_json=json.dumps(
             {
                 "content": [
-                    {"type": "tool_use", "id": "tu_1", "name": "terminal", "input": {"command": "ls"}},
+                    {
+                        "type": "tool_use",
+                        "id": "tu_1",
+                        "name": "terminal",
+                        "input": {"command": "ls"},
+                    },
                 ]
             }
         ),
@@ -684,7 +701,11 @@ def test_requests_tool_counts_and_tool_name_filter(
                         "message": {
                             "role": "assistant",
                             "tool_calls": [
-                                {"id": "c4", "type": "function", "function": {"name": "terminal", "arguments": "{}"}},
+                                {
+                                    "id": "c4",
+                                    "type": "function",
+                                    "function": {"name": "terminal", "arguments": "{}"},
+                                },
                             ],
                         }
                     }
@@ -698,7 +719,9 @@ def test_requests_tool_counts_and_tool_name_filter(
         api_request_id="req-no-tools",
         session_id="sess-tool-filter",
         assistant_tool_call_count=0,
-        response_json=json.dumps({"choices": [{"message": {"role": "assistant", "content": "done"}}]}),
+        response_json=json.dumps(
+            {"choices": [{"message": {"role": "assistant", "content": "done"}}]}
+        ),
         recorded_at=130.0,
     )
 

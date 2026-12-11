@@ -491,32 +491,37 @@ def _backfill_tool_call_summaries(conn: sqlite3.Connection, items: list[dict[str
             logger.debug("failed to backfill assistant_tool_name cache", exc_info=True)
 
 
+_BACKFILL_BATCH_SIZE = 20
+
+
 def _backfill_session_tool_names(conn: sqlite3.Connection, session_id: str) -> None:
-    """Populate assistant_tool_names JSON arrays for legacy rows in a session."""
-    rows = conn.execute(
-        """
-        SELECT id, response_json, assistant_tool_name
-        FROM requests
-        WHERE session_id = ?
-          AND assistant_tool_names IS NULL
-          AND (
-            COALESCE(assistant_tool_call_count, 0) > 0
-            OR NULLIF(assistant_tool_name, '') IS NOT NULL
-          )
-        """,
-        (session_id,),
-    ).fetchall()
-    if not rows:
-        return
-    updates: list[tuple[str, int]] = []
-    for row in rows:
-        names = _storage.extract_tool_call_names(row["response_json"])
-        if not names:
-            fallback_name = row["assistant_tool_name"]
-            if isinstance(fallback_name, str) and fallback_name.strip():
-                names = [fallback_name.strip()]
-        updates.append((json.dumps(names, ensure_ascii=False), int(row["id"])))
-    if updates:
+    """Populate assistant_tool_names JSON arrays for legacy rows in bounded batches."""
+    while True:
+        rows = conn.execute(
+            """
+            SELECT id, response_json, assistant_tool_name
+            FROM requests
+            WHERE session_id = ?
+              AND assistant_tool_names IS NULL
+              AND (
+                COALESCE(assistant_tool_call_count, 0) > 0
+                OR NULLIF(assistant_tool_name, '') IS NOT NULL
+              )
+            ORDER BY id ASC
+            LIMIT ?
+            """,
+            (session_id, _BACKFILL_BATCH_SIZE),
+        ).fetchall()
+        if not rows:
+            return
+        updates: list[tuple[str, int]] = []
+        for row in rows:
+            names = _storage.extract_tool_call_names(row["response_json"])
+            if not names:
+                fallback_name = row["assistant_tool_name"]
+                if isinstance(fallback_name, str) and fallback_name.strip():
+                    names = [fallback_name.strip()]
+            updates.append((json.dumps(names, ensure_ascii=False), int(row["id"])))
         try:
             with conn:
                 conn.executemany(
@@ -526,6 +531,7 @@ def _backfill_session_tool_names(conn: sqlite3.Connection, session_id: str) -> N
                 )
         except sqlite3.OperationalError:
             logger.debug("failed to backfill assistant_tool_names cache", exc_info=True)
+            return
 
 
 def _get_session_tool_counts(conn: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
@@ -536,7 +542,11 @@ def _get_session_tool_counts(conn: sqlite3.Connection, session_id: str) -> list[
         FROM requests
         WHERE session_id = ?
           AND (
-            (assistant_tool_names IS NOT NULL AND assistant_tool_names != '' AND assistant_tool_names != '[]')
+            (
+              assistant_tool_names IS NOT NULL
+              AND assistant_tool_names != ''
+              AND assistant_tool_names != '[]'
+            )
             OR COALESCE(assistant_tool_call_count, 0) > 0
             OR NULLIF(assistant_tool_name, '') IS NOT NULL
           )
@@ -562,7 +572,9 @@ def _get_session_tool_counts(conn: sqlite3.Connection, session_id: str) -> list[
                 counts[fallback_name.strip()] += 1
     return [
         {"name": name, "count": count}
-        for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0].lower(), item[0]))
+        for name, count in sorted(
+            counts.items(), key=lambda item: (-item[1], item[0].lower(), item[0])
+        )
     ]
 
 
