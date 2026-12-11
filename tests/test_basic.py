@@ -230,11 +230,34 @@ class TestURLFilterGlob:
         config = FilterConfig(
             include_patterns=[],
             include_globs=["*example.com*"],
-            exclude_globs=["*health*"],
+            exclude_globs=["*/health*"],
         )
         url_filter = URLFilter(config)
         assert url_filter.should_capture("https://example.com/api")
         assert not url_filter.should_capture("https://example.com/health")
+
+    def test_glob_bare_hostname_and_spoof_rejection(self) -> None:
+        """Test that host-only globs match parsed hostname and ignore query/path spoofing."""
+        config = FilterConfig(
+            include_patterns=[],
+            include_globs=["open.bigmodel.cn", "*.custom.example.com"],
+        )
+        url_filter = URLFilter(config)
+        assert url_filter.should_capture("https://open.bigmodel.cn/api/anthropic/v1/messages")
+        assert url_filter.should_capture("https://api.custom.example.com/v1/chat")
+        assert not url_filter.should_capture("https://evil.com/?redirect=open.bigmodel.cn")
+        assert not url_filter.should_capture("https://evil.com/open.bigmodel.cn")
+        assert not url_filter.should_capture("https://custom.example.com/v1/chat")
+
+    def test_glob_full_url_with_path(self) -> None:
+        """Test that globs containing scheme or path still match against the full URL."""
+        config = FilterConfig(
+            include_patterns=[],
+            include_globs=["https://open.bigmodel.cn/api/anthropic/*"],
+        )
+        url_filter = URLFilter(config)
+        assert url_filter.should_capture("https://open.bigmodel.cn/api/anthropic/v1/messages")
+        assert not url_filter.should_capture("https://open.bigmodel.cn/api/openai/v1/chat")
 
     def test_glob_wildcard_subdomain(self) -> None:
         """Test that glob patterns match subdomains."""

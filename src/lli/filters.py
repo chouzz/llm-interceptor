@@ -7,6 +7,7 @@ Provides pattern-based filtering to capture only relevant LLM API traffic.
 import fnmatch
 import re
 from re import Pattern
+from urllib.parse import urlparse
 
 from lli.config import FilterConfig
 from lli.logger import get_logger
@@ -66,6 +67,7 @@ class URLFilter:
             True if the URL should be captured, False otherwise
         """
         url_lower = url.lower()
+        hostname = (urlparse(url).hostname or "").lower()
         logged_url = log_url if log_url is not None else mask_sensitive_query_params(url)
 
         # Check exclude patterns first (highest priority)
@@ -77,7 +79,7 @@ class URLFilter:
 
         # Check glob exclude patterns
         for glob_pattern in self.exclude_globs:
-            if fnmatch.fnmatch(url_lower, glob_pattern.lower()):
+            if self._matches_glob(url_lower, hostname, glob_pattern):
                 self._logger.debug("URL excluded by glob pattern: %s", logged_url)
                 return False
 
@@ -90,12 +92,20 @@ class URLFilter:
 
         # Check glob include patterns
         for glob_pattern in self.include_globs:
-            if fnmatch.fnmatch(url_lower, glob_pattern.lower()):
+            if self._matches_glob(url_lower, hostname, glob_pattern):
                 self._logger.debug("URL matched glob include pattern: %s", logged_url)
                 return True
 
         # No match - don't capture
         return False
+
+    @staticmethod
+    def _matches_glob(url_lower: str, hostname: str, glob_pattern: str) -> bool:
+        """Match a glob against hostname (host-only) or full URL (with scheme/path)."""
+        pattern = glob_pattern.lower()
+        if "://" in pattern or "/" in pattern:
+            return fnmatch.fnmatch(url_lower, pattern)
+        return bool(hostname) and fnmatch.fnmatch(hostname, pattern)
 
     def add_include_pattern(self, pattern: str) -> None:
         """Add an include regex pattern at runtime."""
@@ -115,7 +125,9 @@ class URLFilter:
         - [seq] : matches any character in seq
         - [!seq] : matches any character not in seq
 
-        Example: "*api.example.com*" matches any URL containing "api.example.com"
+        Patterns without "://" or "/" match against the parsed hostname
+        (e.g., "api.example.com", "*.example.com"); patterns with "://" or "/"
+        match against the full URL (e.g., "https://api.example.com/v1/*").
         """
         self.include_globs.append(pattern)
 
