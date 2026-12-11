@@ -131,6 +131,7 @@ async function fetchRequests(sessionId, filters = {}) {
   if (filters.limit) params.set("limit", String(filters.limit));
   if (filters.beforeId) params.set("before_id", String(filters.beforeId));
   if (filters.status) params.set("status", filters.status);
+  if (filters.toolName) params.set("tool_name", filters.toolName);
   if (filters.q?.trim()) params.set("q", filters.q.trim());
   return getContext().rest(`/requests?${params.toString()}`);
 }
@@ -167,6 +168,29 @@ function formatTimeClock(epochSec) {
 // components/InspectorPage.tsx
 import { useCallback as useCallback3, useEffect as useEffect3, useMemo as useMemo5, useRef as useRef3, useState as useState7 } from "react";
 import { EmptyState as EmptyState7, host as host2, useQueryClient as useQueryClient2 } from "@hermes/plugin-sdk";
+
+// requestFilter.ts
+var TOOL_FILTER_PREFIX = "tool:";
+function toToolFilterValue(toolName) {
+  return `${TOOL_FILTER_PREFIX}${toolName}`;
+}
+function parseRequestFilter(filter) {
+  if (filter === "ok" || filter === "error") {
+    return { status: filter };
+  }
+  if (filter.startsWith(TOOL_FILTER_PREFIX)) {
+    const toolName = filter.slice(TOOL_FILTER_PREFIX.length).trim();
+    return toolName ? { toolName } : {};
+  }
+  return {};
+}
+function reconcileRequestFilter(filter, toolCounts) {
+  if (!filter.startsWith(TOOL_FILTER_PREFIX)) {
+    return filter;
+  }
+  const target = filter.slice(TOOL_FILTER_PREFIX.length);
+  return toolCounts.some((item) => item.name === target) ? filter : "all";
+}
 
 // queries.ts
 import { useMutation, useQuery, useQueryClient } from "@hermes/plugin-sdk";
@@ -2981,11 +3005,12 @@ function RequestList({
   isLoadingMore,
   loadMoreError,
   selectedId,
-  statusFilter,
+  filter,
+  toolCounts,
   collapsed,
   width = 280,
   onToggleCollapse,
-  onStatusChange,
+  onFilterChange,
   onSelect,
   onRefresh,
   onLoadMore,
@@ -3026,7 +3051,7 @@ function RequestList({
       maybeLoadMore();
     }
   };
-  const badgeCountLabel = statusFilter === "all" ? String(totalCount || requests.length) : `${requests.length}${hasMore ? "+" : ""}/${totalCount || requests.length}`;
+  const badgeCountLabel = filter === "all" ? String(totalCount || requests.length) : `${requests.length}${hasMore ? "+" : ""}/${totalCount || requests.length}`;
   if (collapsed) {
     return /* @__PURE__ */ jsxs8("div", { className: "lli-nosel", style: COLLAPSED_PANE_STYLE, children: [
       /* @__PURE__ */ jsx9(
@@ -3173,14 +3198,32 @@ function RequestList({
             /* @__PURE__ */ jsxs8(
               Select,
               {
-                value: statusFilter,
-                onValueChange: (val) => onStatusChange(val),
+                value: filter,
+                onValueChange: (val) => onFilterChange(val),
                 children: [
-                  /* @__PURE__ */ jsx9(SelectTrigger, { style: { height: 26, width: 92, fontSize: 11 }, children: /* @__PURE__ */ jsx9(SelectValue, { placeholder: "Status" }) }),
+                  /* @__PURE__ */ jsx9(
+                    SelectTrigger,
+                    {
+                      style: {
+                        height: 26,
+                        flex: 1,
+                        minWidth: 0,
+                        fontSize: 11,
+                        overflow: "hidden"
+                      },
+                      children: /* @__PURE__ */ jsx9(SelectValue, { placeholder: "Filter" })
+                    }
+                  ),
                   /* @__PURE__ */ jsxs8(SelectContent, { children: [
                     /* @__PURE__ */ jsx9(SelectItem, { value: "all", children: "All" }),
                     /* @__PURE__ */ jsx9(SelectItem, { value: "ok", children: "OK" }),
-                    /* @__PURE__ */ jsx9(SelectItem, { value: "error", children: "Error" })
+                    /* @__PURE__ */ jsx9(SelectItem, { value: "error", children: "Error" }),
+                    toolCounts.map((tool) => /* @__PURE__ */ jsxs8(SelectItem, { value: toToolFilterValue(tool.name), children: [
+                      tool.name,
+                      " (",
+                      tool.count,
+                      ")"
+                    ] }, tool.name))
                   ] })
                 ]
               }
@@ -4105,9 +4148,9 @@ function InspectorPage() {
   const containerRef = useRef3(null);
   const dragCleanupRef = useRef3(null);
   const [showDiagnostics, setShowDiagnostics] = useState7(false);
-  const [statusFilter, setStatusFilter] = useState7("all");
+  const [requestFilter, setRequestFilter] = useState7("all");
   useEffect3(() => () => dragCleanupRef.current?.(), []);
-  const scopeKey = `${selectedSessionId ?? ""}:${statusFilter}`;
+  const scopeKey = `${selectedSessionId ?? ""}:${requestFilter}`;
   const [pagingState, setPagingState] = useState7({
     scopeKey,
     requests: [],
@@ -4228,13 +4271,14 @@ function InspectorPage() {
       setSelectedRequestId(selectedBySessionRef.current[firstSid] ?? null);
     }
   }, [selectedSessionId, sessions]);
-  const filters = useMemo5(
-    () => ({
-      status: statusFilter === "all" ? void 0 : statusFilter,
+  const filters = useMemo5(() => {
+    const parsed = parseRequestFilter(requestFilter);
+    return {
+      status: parsed.status,
+      toolName: parsed.toolName,
       limit: 100
-    }),
-    [statusFilter]
-  );
+    };
+  }, [requestFilter]);
   const requestsQuery = useRequests(selectedSessionId, filters, !backendDisabled);
   const clearMutation = useClearData();
   const activePaging = pagingState.scopeKey === scopeKey ? pagingState : null;
@@ -4255,10 +4299,18 @@ function InspectorPage() {
   }, [requestsQuery.data?.requests, extraRequests]);
   const hasMore = activePaging?.hasMore ?? Boolean(requestsQuery.data?.has_more);
   const totalCount = requestsQuery.data?.total_count ?? mergedRequests.length;
+  const toolCounts = requestsQuery.data?.tool_counts ?? [];
+  useEffect3(() => {
+    if (!requestsQuery.data) return;
+    setRequestFilter((prev) => {
+      const next = reconcileRequestFilter(prev, requestsQuery.data?.tool_counts ?? []);
+      return next === prev ? prev : next;
+    });
+  }, [requestsQuery.data]);
   useEffect3(() => {
     if (!selectedSessionId || requestsQuery.isLoading || !requestsQuery.data) return;
     if (mergedRequests.length === 0) {
-      if (statusFilter === "all") {
+      if (requestFilter === "all") {
         setSelectedRequestId(null);
       }
       return;
@@ -4269,7 +4321,7 @@ function InspectorPage() {
       rememberRequestForSession(selectedSessionId, newestId);
       return;
     }
-    if (!hasMore && statusFilter === "all" && !mergedRequests.some((req) => req.id === selectedRequestId)) {
+    if (!hasMore && requestFilter === "all" && !mergedRequests.some((req) => req.id === selectedRequestId)) {
       const fallbackId = mergedRequests[0].id;
       setSelectedRequestId(fallbackId);
       rememberRequestForSession(selectedSessionId, fallbackId);
@@ -4281,7 +4333,7 @@ function InspectorPage() {
     mergedRequests,
     selectedRequestId,
     hasMore,
-    statusFilter,
+    requestFilter,
     rememberRequestForSession
   ]);
   const effectiveWidths = useMemo5(() => {
@@ -4345,6 +4397,7 @@ function InspectorPage() {
   const handleSelectSession = (sessionId) => {
     setSelectedSessionId(sessionId);
     setSelectedRequestId(selectedBySessionRef.current[sessionId] ?? null);
+    setRequestFilter((prev) => prev.startsWith("tool:") ? "all" : prev);
     setShowDiagnostics(false);
     try {
       getContext().storage.set("lastSessionId", sessionId);
@@ -4563,11 +4616,12 @@ function InspectorPage() {
             isLoadingMore: loadingMore,
             loadMoreError,
             selectedId: selectedRequestId,
-            statusFilter,
+            filter: requestFilter,
+            toolCounts,
             collapsed: requestsCollapsed,
             width: effectiveWidths.requests,
             onToggleCollapse: () => setRequestsCollapsed((prev) => !prev),
-            onStatusChange: setStatusFilter,
+            onFilterChange: setRequestFilter,
             onSelect: handleSelectRequest,
             onRefresh: () => invalidateInspectorQueries(queryClient),
             onLoadMore: (force) => void handleLoadMore(force),

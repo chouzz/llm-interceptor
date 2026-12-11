@@ -4,6 +4,11 @@ import { EmptyState, host, useQueryClient } from '@hermes/plugin-sdk'
 import { fetchRequests, getContext, type RequestRow } from '../api'
 import { mergeLiveSessions, resolveLiveStatusMap } from '../liveSessions'
 import {
+  parseRequestFilter,
+  reconcileRequestFilter,
+  type RequestFilter
+} from '../requestFilter'
+import {
   invalidateInspectorQueries,
   queryKeys,
   useClearData,
@@ -161,11 +166,11 @@ export function InspectorPage() {
   const containerRef = useRef<HTMLDivElement>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
   const [showDiagnostics, setShowDiagnostics] = useState(false)
-  const [statusFilter, setStatusFilter] = useState<'all' | 'ok' | 'error'>('all')
+  const [requestFilter, setRequestFilter] = useState<RequestFilter>('all')
 
   useEffect(() => () => dragCleanupRef.current?.(), [])
 
-  const scopeKey = `${selectedSessionId ?? ''}:${statusFilter}`
+  const scopeKey = `${selectedSessionId ?? ''}:${requestFilter}`
   const [pagingState, setPagingState] = useState<PagingState>({
     scopeKey,
     requests: [],
@@ -301,13 +306,14 @@ export function InspectorPage() {
     }
   }, [selectedSessionId, sessions])
 
-  const filters = useMemo(
-    () => ({
-      status: statusFilter === 'all' ? undefined : statusFilter,
+  const filters = useMemo(() => {
+    const parsed = parseRequestFilter(requestFilter)
+    return {
+      status: parsed.status,
+      toolName: parsed.toolName,
       limit: 100
-    }),
-    [statusFilter]
-  )
+    }
+  }, [requestFilter])
 
   const requestsQuery = useRequests(selectedSessionId, filters, !backendDisabled)
   const clearMutation = useClearData()
@@ -335,13 +341,22 @@ export function InspectorPage() {
 
   const hasMore = activePaging?.hasMore ?? Boolean(requestsQuery.data?.has_more)
   const totalCount = requestsQuery.data?.total_count ?? mergedRequests.length
+  const toolCounts = requestsQuery.data?.tool_counts ?? []
+
+  useEffect(() => {
+    if (!requestsQuery.data) return
+    setRequestFilter(prev => {
+      const next = reconcileRequestFilter(prev, requestsQuery.data?.tool_counts ?? [])
+      return next === prev ? prev : next
+    })
+  }, [requestsQuery.data])
 
   // Auto-select newest request when no selection is remembered for the session
   useEffect(() => {
     if (!selectedSessionId || requestsQuery.isLoading || !requestsQuery.data) return
 
     if (mergedRequests.length === 0) {
-      if (statusFilter === 'all') {
+      if (requestFilter === 'all') {
         setSelectedRequestId(null)
       }
       return
@@ -355,7 +370,7 @@ export function InspectorPage() {
     }
 
     // If all rows of the session are loaded and the remembered ID no longer exists, recover gracefully
-    if (!hasMore && statusFilter === 'all' && !mergedRequests.some(req => req.id === selectedRequestId)) {
+    if (!hasMore && requestFilter === 'all' && !mergedRequests.some(req => req.id === selectedRequestId)) {
       const fallbackId = mergedRequests[0].id
       setSelectedRequestId(fallbackId)
       rememberRequestForSession(selectedSessionId, fallbackId)
@@ -367,7 +382,7 @@ export function InspectorPage() {
     mergedRequests,
     selectedRequestId,
     hasMore,
-    statusFilter,
+    requestFilter,
     rememberRequestForSession
   ])
 
@@ -431,6 +446,7 @@ export function InspectorPage() {
   const handleSelectSession = (sessionId: string) => {
     setSelectedSessionId(sessionId)
     setSelectedRequestId(selectedBySessionRef.current[sessionId] ?? null)
+    setRequestFilter(prev => (prev.startsWith('tool:') ? 'all' : prev))
     setShowDiagnostics(false)
     try {
       getContext().storage.set('lastSessionId', sessionId)
@@ -682,11 +698,12 @@ export function InspectorPage() {
         isLoadingMore={loadingMore}
         loadMoreError={loadMoreError}
         selectedId={selectedRequestId}
-        statusFilter={statusFilter}
+        filter={requestFilter}
+        toolCounts={toolCounts}
         collapsed={requestsCollapsed}
         width={effectiveWidths.requests}
         onToggleCollapse={() => setRequestsCollapsed(prev => !prev)}
-        onStatusChange={setStatusFilter}
+        onFilterChange={setRequestFilter}
         onSelect={handleSelectRequest}
         onRefresh={() => invalidateInspectorQueries(queryClient)}
         onLoadMore={force => void handleLoadMore(force)}

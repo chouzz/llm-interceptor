@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any, cast
 
@@ -490,12 +491,100 @@ def _backfill_tool_call_summaries(conn: sqlite3.Connection, items: list[dict[str
             logger.debug("failed to backfill assistant_tool_name cache", exc_info=True)
 
 
+_BACKFILL_BATCH_SIZE = 20
+
+
+def _backfill_session_tool_names(conn: sqlite3.Connection, session_id: str) -> None:
+    """Populate assistant_tool_names JSON arrays for legacy rows in bounded batches."""
+    while True:
+        rows = conn.execute(
+            """
+            SELECT id, response_json, assistant_tool_name
+            FROM requests
+            WHERE session_id = ?
+              AND assistant_tool_names IS NULL
+              AND (
+                COALESCE(assistant_tool_call_count, 0) > 0
+                OR NULLIF(assistant_tool_name, '') IS NOT NULL
+              )
+            ORDER BY id ASC
+            LIMIT ?
+            """,
+            (session_id, _BACKFILL_BATCH_SIZE),
+        ).fetchall()
+        if not rows:
+            return
+        updates: list[tuple[str, int]] = []
+        for row in rows:
+            names = _storage.extract_tool_call_names(row["response_json"])
+            if not names:
+                fallback_name = row["assistant_tool_name"]
+                if isinstance(fallback_name, str) and fallback_name.strip():
+                    names = [fallback_name.strip()]
+            updates.append((json.dumps(names, ensure_ascii=False), int(row["id"])))
+        try:
+            with conn:
+                conn.executemany(
+                    "UPDATE requests SET assistant_tool_names = ? "
+                    "WHERE id = ? AND assistant_tool_names IS NULL",
+                    updates,
+                )
+        except sqlite3.OperationalError:
+            logger.debug("failed to backfill assistant_tool_names cache", exc_info=True)
+            return
+
+
+def _get_session_tool_counts(conn: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+    """Return per-tool call counts for a session, sorted by count descending."""
+    rows = conn.execute(
+        """
+        SELECT assistant_tool_names, assistant_tool_name
+        FROM requests
+        WHERE session_id = ?
+          AND (
+            (
+              assistant_tool_names IS NOT NULL
+              AND assistant_tool_names != ''
+              AND assistant_tool_names != '[]'
+            )
+            OR COALESCE(assistant_tool_call_count, 0) > 0
+            OR NULLIF(assistant_tool_name, '') IS NOT NULL
+          )
+        """,
+        (session_id,),
+    ).fetchall()
+    counts: Counter[str] = Counter()
+    for row in rows:
+        raw_names = row["assistant_tool_names"]
+        parsed: Any = None
+        if isinstance(raw_names, str) and raw_names:
+            try:
+                parsed = json.loads(raw_names)
+            except Exception:
+                parsed = None
+        if isinstance(parsed, list):
+            for name in parsed:
+                if isinstance(name, str) and name.strip():
+                    counts[name.strip()] += 1
+        else:
+            fallback_name = row["assistant_tool_name"]
+            if isinstance(fallback_name, str) and fallback_name.strip():
+                counts[fallback_name.strip()] += 1
+    return [
+        {"name": name, "count": count}
+        for name, count in sorted(
+            counts.items(), key=lambda item: (-item[1], item[0].lower(), item[0])
+        )
+    ]
+
+
 @router.get("/requests")
 def get_requests(
     session_id: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     before_id: int | None = Query(default=None, ge=1),
     status: str | None = Query(default=None),
+    tool_name: str | None = Query(default=None),
     q: str | None = Query(default=None),
 ) -> dict[str, Any]:
     """Return lightweight request rows for a session using keyset pagination."""
@@ -503,6 +592,8 @@ def get_requests(
         raise HTTPException(status_code=400, detail="session_id is required")
     if status is not None and status != "" and status not in {"ok", "error"}:
         raise HTTPException(status_code=400, detail="status must be 'ok' or 'error'")
+
+    clean_tool = tool_name.strip() if tool_name and tool_name.strip() else None
 
     clauses = ["session_id = ?"]
     params: list[Any] = [session_id]
@@ -512,6 +603,16 @@ def get_requests(
     if status:
         clauses.append("status = ?")
         params.append(status)
+    if clean_tool is not None:
+        clauses.append(
+            "("
+            "(requests.assistant_tool_names IS NOT NULL AND requests.assistant_tool_names != '' "
+            "AND EXISTS (SELECT 1 FROM json_each(requests.assistant_tool_names) WHERE value = ?)) "
+            "OR ((requests.assistant_tool_names IS NULL OR requests.assistant_tool_names = '') "
+            "AND requests.assistant_tool_name = ?)"
+            ")"
+        )
+        params.extend([clean_tool, clean_tool])
     if q and q.strip():
         pat = f"%{_escape_like(q.strip())}%"
         clauses.append(
@@ -520,7 +621,7 @@ def get_requests(
         )
         params.extend([pat, pat, pat, pat])
 
-    has_filters = bool(status or (q and q.strip()))
+    has_filters = bool(status or clean_tool or (q and q.strip()))
     seq_expr = (
         "(SELECT COUNT(*) FROM requests r2 "
         "WHERE r2.session_id = requests.session_id AND r2.id <= requests.id) AS session_seq, "
@@ -536,10 +637,12 @@ def get_requests(
 
     conn = _connect()
     try:
+        _backfill_session_tool_names(conn, session_id)
         total_row = conn.execute(
             "SELECT COUNT(*) FROM requests WHERE session_id = ?", (session_id,)
         ).fetchone()
         total_count = int(total_row[0] or 0) if total_row else 0
+        tool_counts = _get_session_tool_counts(conn, session_id)
         rows = conn.execute(sql, params).fetchall()
         has_more = len(rows) > limit
         items = [dict(r) for r in rows[:limit]]
@@ -562,7 +665,12 @@ def get_requests(
     finally:
         conn.close()
 
-    return {"requests": items, "has_more": has_more, "total_count": total_count}
+    return {
+        "requests": items,
+        "has_more": has_more,
+        "total_count": total_count,
+        "tool_counts": tool_counts,
+    }
 
 
 @router.get("/requests/{request_id}")
