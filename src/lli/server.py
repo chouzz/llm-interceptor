@@ -18,7 +18,7 @@ from typing import Any, Protocol
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from lli import __version__
 from lli.config import get_default_trace_dir
@@ -183,11 +183,36 @@ class ExchangeDetail(BaseModel):
     pair: RequestResponsePair
 
 
+MAX_SESSION_NOTE_LENGTH = 10_000
+MAX_REQUEST_NOTE_LENGTH = 5_000
+MAX_ANNOTATION_REQUESTS = 2_000
+MAX_ANNOTATION_REQUEST_KEY_LENGTH = 64
+
+
 class AnnotationData(BaseModel):
     """Annotation data for a session."""
 
-    session_note: str = ""
-    requests: dict[str, str] = Field(default_factory=dict)
+    session_note: str = Field(default="", max_length=MAX_SESSION_NOTE_LENGTH)
+    requests: dict[str, str] = Field(
+        default_factory=dict,
+        max_length=MAX_ANNOTATION_REQUESTS,
+    )
+
+    @field_validator("requests")
+    @classmethod
+    def _validate_request_notes(cls, value: dict[str, str]) -> dict[str, str]:
+        """Enforce bounded key and value lengths on per-request notes."""
+        for seq_id, note in value.items():
+            if len(seq_id) > MAX_ANNOTATION_REQUEST_KEY_LENGTH:
+                raise ValueError(
+                    f"Request annotation key exceeds {MAX_ANNOTATION_REQUEST_KEY_LENGTH} characters"
+                )
+            if len(note) > MAX_REQUEST_NOTE_LENGTH:
+                raise ValueError(
+                    f"Request annotation for {seq_id!r} exceeds "
+                    f"{MAX_REQUEST_NOTE_LENGTH} characters"
+                )
+        return value
 
 
 class WatchStatus(BaseModel):
