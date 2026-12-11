@@ -7,9 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-11
+
+### Added
+
+- **Built-in Antigravity session ID rules** - Added automatic session detection rules for Antigravity traffic (#135)
+- **Web UI footer version & commit display** - Displayed the running `lli` version and git commit in the sessions sidebar footer (#133)
+
+### Changed
+
+- **Architecture & module refactoring** - Introduced the `CaptureSink` seam and shared `timeutil` (#137), consolidated provider logic into `lli.providers` (#138), served normalized exchange metadata from backend to UI (#139), extracted legacy import/export from `TraceStore` and unified session stats (#140), split `watch` into `lli.capture` (#141), and split `cli` into `lli.cli` (#142)
+- **Streamlined `README.md` provider list** - Listed only verified LLM providers (Anthropic, OpenAI Chat Completions & Responses API, and Google Gemini Antigravity) (#143)
+
+### Fixed
+
+- **Web UI adaptive session & model widths** - Made session and model names adaptive and disallowed hardcoded widths via ESLint (#134)
+
 ### Removed
 
-- **Legacy JSONL commands and pipeline** - Removed `lli merge`, `lli split`, `lli resplit`, `lli stats <file.jsonl>`, `src/lli/splitter.py`, `src/lli/resplit.py`, `src/lli/storage.py`, `StreamMerger` file IO, dead `WatchAddon` / `WatchManager.write_record` JSONL fallback paths, and legacy `[storage]` JSONL config options (`output_file`, `pretty_json`, `max_file_size_mb`, `LLI_OUTPUT_FILE`). Use SQLite storage (`~/.lli/lli.db`) with `lli watch`, `lli run`, `lli serve`, `lli stats`, `lli import`, and `lli export`.
+- **Legacy JSONL commands and pipeline** - Removed `lli merge`, `lli split`, `lli resplit`, `lli stats <file.jsonl>`, `src/lli/splitter.py`, `src/lli/resplit.py`, `src/lli/storage.py`, `StreamMerger` file IO, dead `WatchAddon` / `WatchManager.write_record` JSONL fallback paths, and legacy `[storage]` JSONL config options (`output_file`, `pretty_json`, `max_file_size_mb`, `LLI_OUTPUT_FILE`). Use SQLite storage (`~/.lli/lli.db`) with `lli watch`, `lli run`, `lli serve`, `lli stats`, `lli import`, and `lli export` (#136)
 
 ## [3.0.1] - 2026-12-09
 

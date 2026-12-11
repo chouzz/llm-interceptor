@@ -64,7 +64,7 @@ jobs:
           # Ensure core Python packages are present
           required_packages = [
               "lli/__init__.py",
-              "lli/cli.py",
+              "lli/cli/__init__.py",
               "llm_interceptor/__init__.py",
           ]
           missing_pkgs = [f for f in required_packages if f not in names]
