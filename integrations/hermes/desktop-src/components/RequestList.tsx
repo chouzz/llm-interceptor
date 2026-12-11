@@ -13,7 +13,8 @@ import {
   StatusDot
 } from '@hermes/plugin-sdk'
 
-import { formatDuration, formatTimeClock, formatTokens, type RequestRow } from '../api'
+import { formatDuration, formatTimeClock, formatTokens, type RequestRow, type ToolCallCount } from '../api'
+import { toToolFilterValue, type RequestFilter } from '../requestFilter'
 import {
   COLLAPSED_PANE_STYLE,
   PANE_COLUMN_STYLE,
@@ -37,11 +38,12 @@ interface RequestListProps {
   isLoadingMore: boolean
   loadMoreError: boolean
   selectedId: number | null
-  statusFilter: 'all' | 'ok' | 'error'
+  filter: RequestFilter
+  toolCounts: ToolCallCount[]
   collapsed: boolean
   width?: number
   onToggleCollapse: () => void
-  onStatusChange: (status: 'all' | 'ok' | 'error') => void
+  onFilterChange: (filter: RequestFilter) => void
   onSelect: (id: number) => void
   onRefresh: () => void
   onLoadMore: (force?: boolean) => void
@@ -58,11 +60,12 @@ export function RequestList({
   isLoadingMore,
   loadMoreError,
   selectedId,
-  statusFilter,
+  filter,
+  toolCounts,
   collapsed,
   width = 280,
   onToggleCollapse,
-  onStatusChange,
+  onFilterChange,
   onSelect,
   onRefresh,
   onLoadMore,
@@ -110,7 +113,7 @@ export function RequestList({
   }
 
   const badgeCountLabel =
-    statusFilter === 'all'
+    filter === 'all'
       ? String(totalCount || requests.length)
       : `${requests.length}${hasMore ? '+' : ''}/${totalCount || requests.length}`
 
@@ -244,16 +247,29 @@ export function RequestList({
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
           <Select
-            value={statusFilter}
-            onValueChange={val => onStatusChange(val as 'all' | 'ok' | 'error')}
+            value={filter}
+            onValueChange={val => onFilterChange(val as RequestFilter)}
           >
-            <SelectTrigger style={{ height: 26, width: 92, fontSize: 11 }}>
-              <SelectValue placeholder="Status" />
+            <SelectTrigger
+              style={{
+                height: 26,
+                flex: 1,
+                minWidth: 0,
+                fontSize: 11,
+                overflow: 'hidden'
+              }}
+            >
+              <SelectValue placeholder="Filter" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All</SelectItem>
               <SelectItem value="ok">OK</SelectItem>
               <SelectItem value="error">Error</SelectItem>
+              {toolCounts.map(tool => (
+                <SelectItem key={tool.name} value={toToolFilterValue(tool.name)}>
+                  {tool.name} ({tool.count})
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>

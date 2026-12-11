@@ -62,6 +62,7 @@ COLUMNS: tuple[str, ...] = (
     "assistant_content_chars",
     "assistant_tool_name",
     "assistant_tool_args",
+    "assistant_tool_names",
     "is_auxiliary",
     "aux_task",
     "request_json",
@@ -111,6 +112,7 @@ CREATE TABLE IF NOT EXISTS requests (
   assistant_content_chars   INTEGER,
   assistant_tool_name       TEXT,
   assistant_tool_args       TEXT,
+  assistant_tool_names      TEXT,
   is_auxiliary              INTEGER NOT NULL DEFAULT 0,
   aux_task                  TEXT,
   request_json              TEXT,
@@ -180,6 +182,7 @@ class RequestRecord:
     assistant_content_chars: int | None = None
     assistant_tool_name: str | None = None
     assistant_tool_args: str | None = None
+    assistant_tool_names: str | None = None
     is_auxiliary: int = 0
     aux_task: str | None = None
     request: Any = None
@@ -276,6 +279,7 @@ def read_log_tail(log_path: str | Path | None, lines: int = 80) -> list[str]:
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("assistant_tool_name", "TEXT"),
     ("assistant_tool_args", "TEXT"),
+    ("assistant_tool_names", "TEXT"),
 )
 
 
@@ -515,15 +519,12 @@ def _recover_truncated_json(preview: str) -> Any | None:
         return None
 
 
-def extract_last_tool_call(
-    response_payload: Any, *, max_args_chars: int = 2000
-) -> tuple[str | None, str | None]:
-    """Extract (name, formatted_args_preview) of the last tool call in a response payload."""
+def _extract_tool_calls(response_payload: Any) -> list[tuple[str, Any]]:
     payload = response_payload
     if isinstance(payload, str):
         payload = _recover_truncated_json(payload)
     if not isinstance(payload, dict):
-        return (None, None)
+        return []
 
     candidates: list[Any] = []
     if isinstance(payload.get("_hermes_observer_assistant"), dict):
@@ -540,14 +541,29 @@ def extract_last_tool_call(
     for node in candidates:
         calls = _collect_tool_calls_from_node(node)
         if calls:
-            name, raw_args = calls[-1]
-            return (name, _format_tool_args_preview(raw_args, max_chars=max_args_chars))
+            return calls
 
     if payload.get("_truncated") is True and isinstance(payload.get("preview"), str):
         recovered = _recover_truncated_json(payload["preview"])
         if isinstance(recovered, dict):
-            return extract_last_tool_call(recovered, max_args_chars=max_args_chars)
-    return (None, None)
+            return _extract_tool_calls(recovered)
+    return []
+
+
+def extract_last_tool_call(
+    response_payload: Any, *, max_args_chars: int = 2000
+) -> tuple[str | None, str | None]:
+    """Extract (name, formatted_args_preview) of the last tool call in a response payload."""
+    calls = _extract_tool_calls(response_payload)
+    if not calls:
+        return (None, None)
+    name, raw_args = calls[-1]
+    return (name, _format_tool_args_preview(raw_args, max_chars=max_args_chars))
+
+
+def extract_tool_call_names(response_payload: Any) -> list[str]:
+    """Extract all tool call names in call order from a response payload."""
+    return [name for name, _ in _extract_tool_calls(response_payload)]
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:

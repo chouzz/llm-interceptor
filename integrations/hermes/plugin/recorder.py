@@ -577,6 +577,12 @@ class Recorder:
             tool_name, extracted_args = storage.extract_last_tool_call(enriched_response)
             if tool_args is None:
                 tool_args = extracted_args
+        tool_names = row.assistant_tool_names
+        if tool_names is None:
+            extracted_names = storage.extract_tool_call_names(enriched_response)
+            if not extracted_names and tool_name and tool_name.strip():
+                extracted_names = [tool_name.strip()]
+            tool_names = json.dumps(extracted_names, ensure_ascii=False)
         return {
             "api_request_id": row.api_request_id,
             "session_id": row.session_id,
@@ -608,6 +614,7 @@ class Recorder:
             "assistant_content_chars": row.assistant_content_chars,
             "assistant_tool_name": tool_name,
             "assistant_tool_args": tool_args,
+            "assistant_tool_names": tool_names,
             "is_auxiliary": int(bool(row.is_auxiliary)),
             "aux_task": row.aux_task,
             "request_json": to_json(_enrich_request_payload(row)),

@@ -80,10 +80,16 @@ export interface RequestDetail extends RequestRow {
   response_json: unknown
 }
 
+export interface ToolCallCount {
+  name: string
+  count: number
+}
+
 export interface RequestsPage {
   requests: RequestRow[]
   has_more: boolean
   total_count?: number
+  tool_counts?: ToolCallCount[]
 }
 
 export interface StatsAggregate {
@@ -107,6 +113,7 @@ export interface StatsResponse {
 
 export interface RequestFilters {
   status?: 'ok' | 'error'
+  toolName?: string
   q?: string
   beforeId?: number
   limit?: number
@@ -161,6 +168,7 @@ export async function fetchRequests(
   if (filters.limit) params.set('limit', String(filters.limit))
   if (filters.beforeId) params.set('before_id', String(filters.beforeId))
   if (filters.status) params.set('status', filters.status)
+  if (filters.toolName) params.set('tool_name', filters.toolName)
   if (filters.q?.trim()) params.set('q', filters.q.trim())
   return getContext().rest<RequestsPage>(`/requests?${params.toString()}`)
 }

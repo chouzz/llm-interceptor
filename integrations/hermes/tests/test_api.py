@@ -71,6 +71,7 @@ def _seed_row(db_path: str, **overrides: Any) -> int:
         "assistant_content_chars": 50,
         "assistant_tool_name": None,
         "assistant_tool_args": None,
+        "assistant_tool_names": None,
         "is_auxiliary": 0,
         "aux_task": None,
         "request_json": json.dumps({"method": "POST", "body": {"messages": []}}),
@@ -625,3 +626,110 @@ def test_requests_backfills_last_tool_name_and_args_for_legacy_rows(
     finally:
         conn.close()
     assert saved == [("legacy-multi-tool", "read_file"), ("legacy-empty-tool", "")]
+
+
+def test_requests_tool_counts_and_tool_name_filter(
+    api_client: tuple[TestClient, str],
+) -> None:
+    client, db_path = api_client
+    _seed_row(
+        db_path,
+        api_request_id="req-multi-1",
+        session_id="sess-tool-filter",
+        assistant_tool_call_count=3,
+        assistant_tool_name=None,
+        response_json=json.dumps(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}},
+                                {"id": "c2", "type": "function", "function": {"name": "grep", "arguments": "{}"}},
+                                {"id": "c3", "type": "function", "function": {"name": "read_file", "arguments": "{}"}},
+                            ],
+                        }
+                    }
+                ]
+            }
+        ),
+        recorded_at=100.0,
+    )
+    _seed_row(
+        db_path,
+        api_request_id="req-single-2",
+        session_id="sess-tool-filter",
+        assistant_tool_call_count=1,
+        assistant_tool_name=None,
+        response_json=json.dumps(
+            {
+                "content": [
+                    {"type": "tool_use", "id": "tu_1", "name": "terminal", "input": {"command": "ls"}},
+                ]
+            }
+        ),
+        recorded_at=110.0,
+    )
+    _seed_row(
+        db_path,
+        api_request_id="req-single-3",
+        session_id="sess-tool-filter",
+        assistant_tool_call_count=1,
+        assistant_tool_name=None,
+        response_json=json.dumps(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {"id": "c4", "type": "function", "function": {"name": "terminal", "arguments": "{}"}},
+                            ],
+                        }
+                    }
+                ]
+            }
+        ),
+        recorded_at=120.0,
+    )
+    _seed_row(
+        db_path,
+        api_request_id="req-no-tools",
+        session_id="sess-tool-filter",
+        assistant_tool_call_count=0,
+        response_json=json.dumps({"choices": [{"message": {"role": "assistant", "content": "done"}}]}),
+        recorded_at=130.0,
+    )
+
+    resp_all = client.get("/api/plugins/llm-interceptor/requests?session_id=sess-tool-filter")
+    assert resp_all.status_code == 200
+    body_all = resp_all.json()
+    assert body_all["total_count"] == 4
+    assert body_all["tool_counts"] == [
+        {"name": "read_file", "count": 2},
+        {"name": "terminal", "count": 2},
+        {"name": "grep", "count": 1},
+    ]
+
+    # Filtering by grep must match req-multi-1 even though grep was not the last tool call
+    resp_grep = client.get(
+        "/api/plugins/llm-interceptor/requests?session_id=sess-tool-filter&tool_name=grep"
+    )
+    assert resp_grep.status_code == 200
+    body_grep = resp_grep.json()
+    assert [r["api_request_id"] for r in body_grep["requests"]] == ["req-multi-1"]
+    assert body_grep["requests"][0]["session_seq"] == 1
+    assert body_grep["total_count"] == 4
+    assert body_grep["tool_counts"] == body_all["tool_counts"]
+
+    # Filtering by terminal returns both terminal requests
+    resp_term = client.get(
+        "/api/plugins/llm-interceptor/requests?session_id=sess-tool-filter&tool_name=terminal"
+    )
+    assert resp_term.status_code == 200
+    assert [r["api_request_id"] for r in resp_term.json()["requests"]] == [
+        "req-single-3",
+        "req-single-2",
+    ]
+
