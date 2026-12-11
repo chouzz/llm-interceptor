@@ -42,6 +42,7 @@ from lli.watch import SessionContext
 
 __all__ = [
     "AnnotationData",
+    "AnnotationUpdateRequest",
     "ExchangeDetail",
     "ExchangeSummary",
     "RequestResponsePair",
@@ -183,14 +184,21 @@ class ExchangeDetail(BaseModel):
     pair: RequestResponsePair
 
 
+class AnnotationData(BaseModel):
+    """Annotation data for a session."""
+
+    session_note: str = ""
+    requests: dict[str, str] = Field(default_factory=dict)
+
+
 MAX_SESSION_NOTE_LENGTH = 10_000
 MAX_REQUEST_NOTE_LENGTH = 5_000
 MAX_ANNOTATION_REQUESTS = 2_000
 MAX_ANNOTATION_REQUEST_KEY_LENGTH = 64
 
 
-class AnnotationData(BaseModel):
-    """Annotation data for a session."""
+class AnnotationUpdateRequest(BaseModel):
+    """Validated input payload for updating session annotations."""
 
     session_note: str = Field(default="", max_length=MAX_SESSION_NOTE_LENGTH)
     requests: dict[str, str] = Field(
@@ -482,7 +490,10 @@ def create_app(traces: TracesSource) -> FastAPI:
         return AnnotationData(**data)
 
     @app.put("/api/sessions/{session_id}/annotations", response_model=AnnotationData)
-    def update_annotations(session_id: str, annotations: AnnotationData) -> AnnotationData:
+    def update_annotations(
+        session_id: str,
+        annotations: AnnotationUpdateRequest,
+    ) -> AnnotationData:
         """Update annotations for a specific session."""
         _validate_session_id(session_id)
         saved = state.traces.store.save_annotations(
@@ -492,7 +503,10 @@ def create_app(traces: TracesSource) -> FastAPI:
         )
         if not saved:
             raise HTTPException(status_code=404, detail="Session not found")
-        return annotations
+        return AnnotationData(
+            session_note=annotations.session_note,
+            requests=annotations.requests,
+        )
 
     _ensure_static_mime_types()
 
