@@ -1317,3 +1317,110 @@ def test_exchange_detail_includes_normalized_metadata(tmp_path: Path) -> None:
         }
     finally:
         provider.close()
+
+
+def test_put_annotations_rejects_oversized_payloads(tmp_path: Path) -> None:
+    from lli.server import (
+        MAX_ANNOTATION_REQUEST_KEY_LENGTH,
+        MAX_ANNOTATION_REQUESTS,
+        MAX_REQUEST_NOTE_LENGTH,
+        MAX_SESSION_NOTE_LENGTH,
+    )
+
+    provider = StaticTracesProvider(output_dir=tmp_path)
+    try:
+        sid = "session_20261208_120000_ann_limits"
+        provider.store.create_session(session_id=sid)
+        provider.store.record_request(
+            {
+                "type": "request",
+                "id": "req_ann_1",
+                "timestamp": "2026-12-08T12:00:00Z",
+                "method": "POST",
+                "url": "https://api.anthropic.com/v1/messages",
+                "body": {"model": "claude-sonnet-4-5", "messages": []},
+            },
+            session_id=sid,
+        )
+        client = TestClient(create_app(provider))
+
+        # Oversized session_note
+        res = client.put(
+            f"/api/sessions/{sid}/annotations",
+            json={"session_note": "x" * (MAX_SESSION_NOTE_LENGTH + 1), "requests": {}},
+        )
+        assert res.status_code == 422
+
+        # Oversized per-request note
+        res = client.put(
+            f"/api/sessions/{sid}/annotations",
+            json={"session_note": "", "requests": {"001": "y" * (MAX_REQUEST_NOTE_LENGTH + 1)}},
+        )
+        assert res.status_code == 422
+
+        # Oversized request key
+        res = client.put(
+            f"/api/sessions/{sid}/annotations",
+            json={
+                "session_note": "",
+                "requests": {"k" * (MAX_ANNOTATION_REQUEST_KEY_LENGTH + 1): "ok"},
+            },
+        )
+        assert res.status_code == 422
+
+        # Too many request entries
+        too_many = {f"{i:04d}": "ok" for i in range(MAX_ANNOTATION_REQUESTS + 1)}
+        res = client.put(
+            f"/api/sessions/{sid}/annotations",
+            json={"session_note": "", "requests": too_many},
+        )
+        assert res.status_code == 422
+
+        # Valid boundary payload still succeeds
+        ok_res = client.put(
+            f"/api/sessions/{sid}/annotations",
+            json={
+                "session_note": "s" * MAX_SESSION_NOTE_LENGTH,
+                "requests": {"001": "r" * MAX_REQUEST_NOTE_LENGTH},
+            },
+        )
+        assert ok_res.status_code == 200
+    finally:
+        provider.close()
+
+
+def test_get_annotations_allows_existing_oversized_notes(tmp_path: Path) -> None:
+    from lli.server import MAX_REQUEST_NOTE_LENGTH, MAX_SESSION_NOTE_LENGTH
+
+    provider = StaticTracesProvider(output_dir=tmp_path)
+    try:
+        sid = "session_20261208_120001_legacy_notes"
+        provider.store.create_session(session_id=sid)
+        provider.store.record_request(
+            {
+                "type": "request",
+                "id": "req_legacy_note_1",
+                "timestamp": "2026-12-08T12:00:00Z",
+                "method": "POST",
+                "url": "https://api.anthropic.com/v1/messages",
+                "body": {"model": "claude-sonnet-4-5", "messages": []},
+            },
+            session_id=sid,
+        )
+        oversized_session = "s" * (MAX_SESSION_NOTE_LENGTH + 500)
+        oversized_request = "r" * (MAX_REQUEST_NOTE_LENGTH + 500)
+        assert provider.store.save_annotations(
+            sid,
+            oversized_session,
+            {"001": oversized_request},
+        )
+
+        client = TestClient(create_app(provider))
+        get_res = client.get(f"/api/sessions/{sid}/annotations")
+        assert get_res.status_code == 200
+        assert get_res.json() == {
+            "session_note": oversized_session,
+            "requests": {"001": oversized_request},
+        }
+    finally:
+        provider.close()

@@ -604,6 +604,7 @@ const RequestItem = React.memo<{
               onKeyDown={handleKeyDown}
               onBlur={handleSaveNote}
               placeholder="Add a note..."
+              maxLength={5000}
               className="w-full text-xs p-1.5 pr-6 border border-amber-300 dark:border-amber-700 rounded bg-amber-50 dark:bg-amber-950/30 text-slate-700 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-500 resize-none focus:outline-none focus:ring-1 focus:ring-amber-400 dark:focus:ring-amber-600"
               rows={2}
               onClick={(e) => e.stopPropagation()}

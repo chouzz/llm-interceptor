@@ -87,9 +87,26 @@ export function useAnnotations(options: { apiBase: string }) {
       });
       if (res.ok) {
         setAnnotations((prev) => ({ ...prev, [sessionId]: data }));
+        return;
       }
+
+      let detail = `HTTP ${res.status}`;
+      try {
+        const errBody = await res.json();
+        if (typeof errBody?.detail === 'string') {
+          detail = errBody.detail;
+        } else if (Array.isArray(errBody?.detail) && errBody.detail[0]?.msg) {
+          detail = String(errBody.detail[0].msg);
+        }
+      } catch {
+        // Ignore JSON parse errors on non-JSON error responses.
+      }
+      console.error('Failed to save annotations:', detail);
+      await fetchAnnotations(sessionId);
+      window.alert(`Failed to save note: ${detail}`);
     } catch (error) {
       console.error('Failed to save annotations', error);
+      await fetchAnnotations(sessionId);
     }
   };
 
