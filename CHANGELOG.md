@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-14
+
+### Added
+
+- **Built-in Hermes & OpenCode session headers** - Added `X-Hermes-Session-Id` (`hermes`) and `x-opencode-session` (`opencode`) to `BUILTIN_SESSION_RULES`, preserved upgrade continuity for legacy `wildcard:x-hermes-session-id` sessions, and documented Hermes Agent proxy integration in `docs/hermes-agent.md` (#148)
+- **Host-only glob filter matching** - Matched host-only `--include` / `--exclude` globs directly against parsed URL hostnames (#146)
+
+### Changed
+
+- **Server response compression** - Enabled `GZipMiddleware(minimum_size=1024)` in the FastAPI server to compress large exchange payloads and static assets (#149)
+
+### Fixed
+
+- **Annotation payload bounds** - Bounded `AnnotationData` note lengths and entry counts in the server API (#145)
+
+### Removed
+
+- **Native Hermes Agent plugin (`integrations/hermes/`)** - Removed the separate Hermes plugin codebase, `README.md` sections, and CI jobs in favor of native `lli watch` proxy capture with `X-Hermes-Session-Id` (#150)
+
 ## [3.1.0] - 2026-12-11
 
 ### Added
