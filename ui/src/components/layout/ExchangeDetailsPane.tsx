@@ -360,25 +360,25 @@ export const ExchangeDetailsPane: React.FC<{
   };
 
   return (
-    <div className="flex-1 flex flex-col bg-white dark:bg-[#0f172a] relative">
+    <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-white dark:bg-[#0f172a] relative">
       {currentExchange ? (
         <>
           {/* Header */}
-          <header className="h-[57px] border-b border-gray-200 dark:border-slate-800 flex items-center justify-between px-6 bg-white/80 dark:bg-slate-900/50 backdrop-blur sticky top-0 z-20">
-            <div className="flex flex-col justify-center h-full">
-              <div className="flex items-center gap-3">
+          <header className="min-h-[57px] md:h-[57px] border-b border-gray-200 dark:border-slate-800 flex flex-wrap md:flex-nowrap items-center justify-between gap-2 px-3 py-2 md:px-6 md:py-0 bg-white/80 dark:bg-slate-900/50 backdrop-blur sticky top-0 z-20">
+            <div className="flex flex-col justify-center">
+              <div className="flex items-center gap-2 md:gap-3 flex-wrap">
                 <span className="text-xs font-bold text-slate-500 dark:text-slate-400 bg-gray-100 dark:bg-slate-800 px-2 py-0.5 rounded border border-gray-200 dark:border-slate-700 font-mono">
                   {currentExchange.model}
                 </span>
                 <TokenBadge usage={currentExchange.usage} />
               </div>
             </div>
-            <div className="flex bg-gray-100 dark:bg-slate-800/80 p-1 rounded-lg border border-gray-200 dark:border-slate-700">
+            <div className="flex max-w-full overflow-x-auto bg-gray-100 dark:bg-slate-800/80 p-1 rounded-lg border border-gray-200 dark:border-slate-700">
               {TABS.map((tab) => (
                 <button
                   key={tab.id}
                   onClick={() => handleTabChange(tab.id)}
-                  className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
+                  className={`flex items-center gap-1.5 md:gap-2 px-2.5 md:px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-all ${
                     activeTab === tab.id
                       ? 'bg-white dark:bg-slate-600 text-slate-900 dark:text-white shadow-sm ring-1 ring-black/5 dark:ring-white/10'
                       : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-gray-200/50 dark:hover:bg-slate-700/50'
@@ -395,7 +395,7 @@ export const ExchangeDetailsPane: React.FC<{
           {/* Content Area */}
           <div
             ref={chatScrollRef}
-            className="flex-1 overflow-y-auto px-6 pb-6 scroll-smooth custom-scrollbar bg-white dark:bg-[#0f172a]"
+            className="flex-1 overflow-y-auto px-3 md:px-6 pb-6 scroll-smooth custom-scrollbar bg-white dark:bg-[#0f172a]"
           >
             {/* Chat View */}
             {activeTab === 'chat' && (

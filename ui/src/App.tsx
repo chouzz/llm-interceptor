@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { ChevronLeft, ChevronRight, ExternalLink, Menu, X } from 'lucide-react';
 import { EmptyState } from './components/layout/EmptyState';
 import { ExchangeDetailsPane } from './components/layout/ExchangeDetailsPane';
 import { MemoizedRequestsPane } from './components/layout/RequestsPane';
@@ -13,10 +14,27 @@ import { stringToColor } from './utils/ui';
 // API Base URL - empty for relative path (production), or localhost for dev
 const API_BASE = import.meta.env.DEV ? 'http://localhost:48080' : '';
 
+type DrawerTab = 'sessions' | 'requests';
+
 const App: React.FC = () => {
   const { isDarkMode, toggleTheme } = useTheme();
   const { isNewestFirst, toggleSortOrder } = useSessionListPreferences();
   const [systemPromptFilter, setSystemPromptFilter] = useState<string | null>(null);
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)').matches : false
+  );
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>('requests');
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = (e: MediaQueryListEvent) => {
+      setIsMobile(e.matches);
+      if (!e.matches) setIsDrawerOpen(false);
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   const {
     sessionsWidth,
@@ -76,11 +94,33 @@ const App: React.FC = () => {
     return deleted;
   };
 
+  const currentExchangeIndex = useMemo(() => {
+    if (!selectedExchangeId) return -1;
+    return filteredExchanges.findIndex((ex) => ex.id === selectedExchangeId);
+  }, [filteredExchanges, selectedExchangeId]);
+
+  const handleSelectSession = (sessionId: string) => {
+    setSelectedSessionId(sessionId);
+    if (isMobile) setDrawerTab('requests');
+  };
+
+  const handleSelectExchange = (exchangeId: string) => {
+    setSelectedExchangeId(exchangeId);
+    if (isMobile) setIsDrawerOpen(false);
+  };
+
+  const handleStepExchange = (delta: -1 | 1) => {
+    const nextIdx = currentExchangeIndex + delta;
+    if (nextIdx >= 0 && nextIdx < filteredExchanges.length) {
+      setSelectedExchangeId(filteredExchanges[nextIdx].id);
+    }
+  };
+
   return (
     <div
       className={`${
         isDarkMode ? 'dark' : ''
-      } h-screen w-full flex bg-gray-50 dark:bg-[#0f172a] text-slate-900 dark:text-slate-200 overflow-hidden font-sans selection:bg-blue-200 dark:selection:bg-blue-500/30 transition-colors duration-200`}
+      } h-dvh w-full flex flex-col md:flex-row bg-gray-50 dark:bg-[#0f172a] text-slate-900 dark:text-slate-200 overflow-hidden font-sans selection:bg-blue-200 dark:selection:bg-blue-500/30 transition-colors duration-200`}
     >
       {sessionList.length === 0 ? (
         <EmptyState
@@ -93,6 +133,154 @@ const App: React.FC = () => {
           recordingSessionId={watchStatus?.session_id ?? null}
           watchMode={watchStatus?.mode ?? null}
         />
+      ) : isMobile ? (
+        <>
+          {/* Mobile Top Bar */}
+          <div className="flex-shrink-0 h-12 border-b border-gray-200 dark:border-slate-800 bg-white dark:bg-[#0b1120] px-3 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setIsDrawerOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-gray-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+              aria-label="Open navigation drawer"
+            >
+              <Menu size={15} />
+              <span>Sessions</span>
+            </button>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => handleStepExchange(-1)}
+                disabled={currentExchangeIndex <= 0}
+                className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 disabled:opacity-30 hover:bg-gray-100 dark:hover:bg-slate-800"
+                title="Previous request"
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <span className="text-xs font-mono font-semibold text-slate-600 dark:text-slate-300 px-2 text-center">
+                {currentExchange?.sequenceId ? `#${currentExchange.sequenceId}` : '—'}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleStepExchange(1)}
+                disabled={currentExchangeIndex < 0 || currentExchangeIndex >= filteredExchanges.length - 1}
+                className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 disabled:opacity-30 hover:bg-gray-100 dark:hover:bg-slate-800"
+                title="Next request"
+              >
+                <ChevronRight size={16} />
+              </button>
+            </div>
+
+            <a
+              href="https://github.com/chouzz/llm-interceptor"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400"
+              title="GitHub: chouzz/llm-interceptor"
+            >
+              <span>GitHub</span>
+              <ExternalLink size={12} />
+            </a>
+          </div>
+
+          {/* Mobile Main Details View */}
+          <ExchangeDetailsPane
+            currentExchange={currentExchange}
+            sessionExchanges={filteredExchanges}
+            isLoadingSession={isLoadingSession}
+            isLoadingExchangeDetails={
+              !!currentExchange &&
+              ((!currentExchange.hasFullDetails && currentExchange.id === selectedExchangeId) ||
+                loadingExchangeSequenceId === currentExchange.sequenceId)
+            }
+          />
+
+          {/* Mobile Slide-Over Drawer */}
+          {isDrawerOpen && (
+            <div className="fixed inset-0 z-50 flex">
+              <div
+                className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
+                onClick={() => setIsDrawerOpen(false)}
+              />
+              <aside className="relative z-10 w-[85vw] max-w-sm h-full flex flex-col bg-white dark:bg-[#0b1120] border-r border-gray-200 dark:border-slate-800 shadow-2xl">
+                <div className="flex-shrink-0 px-3 py-2 border-b border-gray-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                  <div className="flex flex-1 bg-gray-100 dark:bg-slate-800 p-0.5 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setDrawerTab('sessions')}
+                      className={`flex-1 py-1 text-xs font-medium rounded-md transition-colors ${
+                        drawerTab === 'sessions'
+                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      Sessions ({sessionList.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDrawerTab('requests')}
+                      className={`flex-1 py-1 text-xs font-medium rounded-md transition-colors ${
+                        drawerTab === 'requests'
+                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      Requests ({filteredExchanges.length})
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsDrawerOpen(false)}
+                    className="p-1.5 rounded-md text-slate-500 hover:bg-gray-100 dark:hover:bg-slate-800"
+                    aria-label="Close drawer"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+
+                <div className="flex-1 min-h-0 flex">
+                  {drawerTab === 'sessions' ? (
+                    <SessionsSidebar
+                      width="100%"
+                      isCollapsed={false}
+                      setIsCollapsed={setIsSessionsCollapsed}
+                      onStartResize={startResizingSessions}
+                      sessionList={sessionList}
+                      selectedSessionId={selectedSessionId}
+                      onSelectSession={handleSelectSession}
+                      isDarkMode={isDarkMode}
+                      onToggleTheme={toggleTheme}
+                      isNewestFirst={isNewestFirst}
+                      onToggleSortOrder={toggleSortOrder}
+                      annotations={annotations}
+                      onUpdateSessionNote={updateSessionNote}
+                      onDeleteSession={handleDeleteSession}
+                      appVersion={watchStatus?.version}
+                      appCommit={watchStatus?.commit || __BUILD_COMMIT__ || null}
+                    />
+                  ) : (
+                    <MemoizedRequestsPane
+                      width="100%"
+                      isCollapsed={false}
+                      setIsCollapsed={setIsRequestsCollapsed}
+                      onStartResize={startResizingRequests}
+                      currentSessionName={currentSession?.name}
+                      filteredExchanges={filteredExchanges}
+                      isLoadingSession={isLoadingSession}
+                      selectedExchangeId={selectedExchangeId}
+                      onSelectExchange={handleSelectExchange}
+                      systemPromptFilter={systemPromptFilter}
+                      setSystemPromptFilter={setSystemPromptFilter}
+                      selectedSessionId={selectedSessionId}
+                      annotations={annotations}
+                      onUpdateRequestNote={updateRequestNote}
+                    />
+                  )}
+                </div>
+              </aside>
+            </div>
+          )}
+        </>
       ) : (
         <>
           <SessionsSidebar
@@ -102,7 +290,7 @@ const App: React.FC = () => {
             onStartResize={startResizingSessions}
             sessionList={sessionList}
             selectedSessionId={selectedSessionId}
-            onSelectSession={setSelectedSessionId}
+            onSelectSession={handleSelectSession}
             isDarkMode={isDarkMode}
             onToggleTheme={toggleTheme}
             isNewestFirst={isNewestFirst}
@@ -123,7 +311,7 @@ const App: React.FC = () => {
             filteredExchanges={filteredExchanges}
             isLoadingSession={isLoadingSession}
             selectedExchangeId={selectedExchangeId}
-            onSelectExchange={setSelectedExchangeId}
+            onSelectExchange={handleSelectExchange}
             systemPromptFilter={systemPromptFilter}
             setSystemPromptFilter={setSystemPromptFilter}
             selectedSessionId={selectedSessionId}

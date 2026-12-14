@@ -20,7 +20,7 @@ import { copyToClipboard } from '../../utils/ui';
 import { Tooltip } from '../common/Tooltip';
 
 export const SessionsSidebar: React.FC<{
-  width: number;
+  width: number | string;
   isCollapsed: boolean;
   setIsCollapsed: (v: boolean) => void;
   onStartResize: (e: React.MouseEvent) => void;
@@ -208,7 +208,7 @@ export const SessionsSidebar: React.FC<{
       {/* Resizer Handle */}
       {!isCollapsed && (
         <div
-          className="absolute top-0 right-0 w-1 h-full cursor-col-resize hover:bg-blue-500/50 transition-colors z-10 flex items-center justify-center group"
+          className="hidden md:flex absolute top-0 right-0 w-1 h-full cursor-col-resize hover:bg-blue-500/50 transition-colors z-10 items-center justify-center group"
           onMouseDown={onStartResize}
         >
           <div className="w-[1px] h-full bg-gray-200 dark:bg-slate-800 group-hover:bg-blue-500"></div>
