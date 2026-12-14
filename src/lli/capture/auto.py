@@ -250,7 +250,17 @@ class AutoSessionManager:
                 in_flight=0,
             )
             self._sessions_by_key[canonical_key] = state
+            # Preserve continuity for Hermes sessions saved via wildcard-header before
+            # X-Hermes-Session-Id became a built-in rule.
+            if canonical_key.startswith("wildcard:x-hermes-session-id:"):
+                legacy_suffix = canonical_key.removeprefix("wildcard:x-hermes-session-id:")
+                self._sessions_by_key.setdefault(f"hermes:{legacy_suffix}", state)
             self._sessions_by_id[session_id] = state
+
+    def _evict_session_key_aliases(self, state: AutoSessionState) -> None:
+        """Remove all canonical_key index entries (including legacy aliases) pointing to state."""
+        for key in [k for k, v in self._sessions_by_key.items() if v is state]:
+            self._sessions_by_key.pop(key, None)
 
     def _enqueue_task(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         """Queue a SQLite write task onto the sequential background writer."""
@@ -551,8 +561,7 @@ class AutoSessionManager:
         with self._lock:
             state = self._sessions_by_id.pop(session_id, None)
             if state is not None:
-                if self._sessions_by_key.get(state.canonical_key) is state:
-                    self._sessions_by_key.pop(state.canonical_key, None)
+                self._evict_session_key_aliases(state)
                 self.resolver.forget_canonical_key(state.canonical_key)
 
         self.flush(timeout=5.0)
@@ -584,8 +593,7 @@ class AutoSessionManager:
         with self._lock:
             state = self._sessions_by_id.pop(session_id, None)
             if state is not None:
-                if self._sessions_by_key.get(state.canonical_key) is state:
-                    self._sessions_by_key.pop(state.canonical_key, None)
+                self._evict_session_key_aliases(state)
                 self.resolver.forget_canonical_key(state.canonical_key)
 
             writer_alive = self._writer_thread is not None and self._writer_thread.is_alive()
