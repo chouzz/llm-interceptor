@@ -302,6 +302,64 @@ class TestAutoSessionManager:
         finally:
             mgr2.shutdown()
 
+    def test_restart_resumes_legacy_wildcard_hermes_session(self, tmp_path: Path) -> None:
+        clock = FakeClock()
+        mgr1 = AutoSessionManager(output_dir=tmp_path, clock=clock, reaper_interval=60.0)
+        mgr1.initialize()
+        # Simulate a session recorded before X-Hermes-Session-Id became a built-in rule.
+        legacy_id = "session_20261214_025730_hermes_7f53e46c"
+        mgr1.store.upsert_auto_session(
+            session_id=legacy_id,
+            canonical_key="wildcard:x-hermes-session-id:gwk_upgrade_123",
+            external_session_id="gwk_upgrade_123",
+            agent="hermes",
+            rule="wildcard-header",
+            match_source="header:x-hermes-session-id",
+            started_at=clock().isoformat(),
+            last_activity_at=clock().isoformat(),
+            status="closed",
+            ended_at=clock().isoformat(),
+        )
+        mgr1.store.record_request(
+            {
+                "id": "legacy-ex-1",
+                "timestamp": clock().isoformat(),
+                "method": "POST",
+                "url": "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions",
+                "provider": "openai_chat",
+                "model": "glm-5.4",
+                "request": {"headers": {"x-hermes-session-id": "gwk_upgrade_123"}, "body": {}},
+                "response": {"status_code": 200, "headers": {}, "body": {}},
+            },
+            session_id=legacy_id,
+            sequence_num=1,
+        )
+        mgr1.shutdown()
+
+        clock.advance(600)
+        config = LLIConfig()
+        config.filter.include_globs.append("*open.bigmodel.cn*")
+        mgr2 = AutoSessionManager(output_dir=tmp_path, clock=clock, reaper_interval=60.0)
+        mgr2.initialize()
+        try:
+            addon2 = WatchAddon(config, mgr2, URLFilter(config.filter))
+            f2 = _make_flow(
+                "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions",
+                {"X-Hermes-Session-Id": "gwk_upgrade_123"},
+                {"model": "glm-5.4", "messages": [{"role": "user", "content": "turn 2"}]},
+            )
+            addon2.request(f2)
+            addon2.response(f2)
+            mgr2.flush()
+
+            sessions = mgr2.store.list_sessions()
+            assert len(sessions) == 1
+            assert sessions[0]["id"] == legacy_id
+            exchanges = mgr2.store.get_session_exchanges(legacy_id)
+            assert [e["sequence_id"] for e in exchanges] == ["001", "002"]
+        finally:
+            mgr2.shutdown()
+
     def test_idle_reaper_soft_closes_explicit_and_rolls_over_fallback(self, tmp_path: Path) -> None:
         clock = FakeClock()
         cfg = SessionConfig(idle_timeout_seconds=100, fallback_idle_seconds=50)

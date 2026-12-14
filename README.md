@@ -122,6 +122,7 @@ lli import ./traces
 | [Capture Modes & Storage](docs/capture-modes-and-storage.md) | Auto session resolution priority, fallback strategies, manual `--manual` mode, `lli.db` schema, `import` / `export` |
 | [CLI Reference](docs/cli-reference.md) | Every command and flag (`watch`, `run`, `serve`, `stats`, `import`, `export`, `config`) |
 | [Configuration](docs/configuration.md) | Config file discovery order, full `lli.toml` / YAML schema, and `LLI_*` environment variables |
+| [Hermes Agent Integration](docs/hermes-agent.md) | Capturing Hermes Agent Gateway, WebUI, and CLI traffic with `lli` and `X-Hermes-Session-Id` |
 | [Troubleshooting](docs/troubleshooting.md) | SSL errors, Node.js proxy/CA issues, corporate TLS handshakes, port conflicts (`48080` / `9090`), missing traces |
 
 ## 🔧 Supported LLM Providers

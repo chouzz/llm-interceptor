@@ -53,6 +53,32 @@ class TestSessionResolver:
         assert resolved.external_session_id == "126a9410-d031-4d97-bb40-d3cccef40ceb"
         assert resolved.match_source == "header:X-Claude-Code-Session-Id"
 
+    def test_hermes_and_opencode_headers_builtin(self) -> None:
+        resolver = SessionResolver()
+        hermes = resolver.resolve(
+            "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions",
+            {"x-hermes-session-id": "hermes-conv-123"},
+            {"model": "glm-5.4", "messages": []},
+        )
+        assert hermes is not None
+        assert hermes.is_explicit is True
+        assert hermes.agent == "hermes"
+        assert hermes.rule == "hermes"
+        assert hermes.external_session_id == "hermes-conv-123"
+        assert hermes.match_source == "header:X-Hermes-Session-Id"
+
+        opencode = resolver.resolve(
+            "https://opencode.ai/zen/v1/chat/completions",
+            {"X-OpenCode-Session": "oc-sess-456"},
+            {"model": "gpt-5", "messages": []},
+        )
+        assert opencode is not None
+        assert opencode.is_explicit is True
+        assert opencode.agent == "opencode"
+        assert opencode.rule == "opencode"
+        assert opencode.external_session_id == "oc-sess-456"
+        assert opencode.match_source == "header:x-opencode-session"
+
     def test_claude_code_body_metadata_user_id_variants(self) -> None:
         resolver = SessionResolver()
         legacy_body = {
