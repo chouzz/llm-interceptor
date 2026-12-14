@@ -18,7 +18,7 @@ import { stringToColor } from '../../utils/ui';
 import { Tooltip } from '../common/Tooltip';
 
 export const RequestsPane: React.FC<{
-  width: number;
+  width: number | string;
   isCollapsed: boolean;
   setIsCollapsed: (v: boolean) => void;
   onStartResize: (e: React.MouseEvent) => void;
@@ -286,7 +286,7 @@ export const RequestsPane: React.FC<{
           )}
           <button
             onClick={handleToggleCollapse}
-            className="p-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 rounded text-slate-500 dark:text-slate-400 transition-colors"
+            className="hidden md:inline-flex p-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 rounded text-slate-500 dark:text-slate-400 transition-colors"
             type="button"
           >
             {isCollapsed ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
@@ -330,7 +330,7 @@ export const RequestsPane: React.FC<{
       {/* Resizer Handle */}
       {!isCollapsed && (
         <div
-          className="absolute top-0 right-0 w-1 h-full cursor-col-resize hover:bg-blue-500/50 transition-colors z-10 flex items-center justify-center group"
+          className="hidden md:flex absolute top-0 right-0 w-1 h-full cursor-col-resize hover:bg-blue-500/50 transition-colors z-10 items-center justify-center group"
           onMouseDown={onStartResize}
         >
           <div className="w-[1px] h-full bg-gray-200 dark:bg-slate-800 group-hover:bg-blue-500"></div>
@@ -413,11 +413,13 @@ const RequestItem = React.memo<{
     onSetIsCollapsed(false);
   }, [exchange.id, onSelectExchange, onSetIsCollapsed]);
 
-  const handleToggleEdit = useCallback(() => {
+  const handleToggleEdit = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
     onSetEditingRequestNote(isEditingRequest ? null : seqId);
   }, [isEditingRequest, seqId, onSetEditingRequestNote]);
 
-  const handleFilterBySystemPrompt = useCallback(() => {
+  const handleFilterBySystemPrompt = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
     onSetSystemPromptFilter(systemHashColor);
   }, [systemHashColor, onSetSystemPromptFilter]);
 
