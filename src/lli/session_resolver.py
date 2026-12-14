@@ -35,6 +35,8 @@ WILDCARD_SESSION_HEADER_RE = re.compile(
 
 BUILTIN_SESSION_RULES: tuple[SessionRuleConfig, ...] = (
     SessionRuleConfig(name="claude-code", header="X-Claude-Code-Session-Id"),
+    SessionRuleConfig(name="hermes", header="X-Hermes-Session-Id"),
+    SessionRuleConfig(name="opencode", header="x-opencode-session"),
     SessionRuleConfig(
         name="claude-code",
         body_path="metadata.user_id",
