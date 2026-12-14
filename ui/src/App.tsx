@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, ExternalLink, Menu, X } from 'lucide-react';
 import { EmptyState } from './components/layout/EmptyState';
 import { ExchangeDetailsPane } from './components/layout/ExchangeDetailsPane';
@@ -25,6 +25,10 @@ const App: React.FC = () => {
   );
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('requests');
+  const drawerTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const wasDrawerOpenRef = useRef(false);
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 767px)');
@@ -35,6 +39,44 @@ const App: React.FC = () => {
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
+
+  useEffect(() => {
+    if (isDrawerOpen) {
+      wasDrawerOpenRef.current = true;
+      drawerCloseRef.current?.focus();
+
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          setIsDrawerOpen(false);
+          return;
+        }
+        if (e.key !== 'Tab' || !drawerRef.current) return;
+        const focusables = Array.from(
+          drawerRef.current.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      };
+
+      document.addEventListener('keydown', onKeyDown);
+      return () => document.removeEventListener('keydown', onKeyDown);
+    }
+
+    if (wasDrawerOpenRef.current) {
+      wasDrawerOpenRef.current = false;
+      drawerTriggerRef.current?.focus();
+    }
+  }, [isDrawerOpen]);
 
   const {
     sessionsWidth,
@@ -136,10 +178,15 @@ const App: React.FC = () => {
       ) : isMobile ? (
         <>
           {/* Mobile Top Bar */}
-          <div className="flex-shrink-0 h-12 border-b border-gray-200 dark:border-slate-800 bg-white dark:bg-[#0b1120] px-3 flex items-center justify-between gap-2">
+          <div
+            aria-hidden={isDrawerOpen || undefined}
+            className="flex-shrink-0 h-12 border-b border-gray-200 dark:border-slate-800 bg-white dark:bg-[#0b1120] px-3 flex items-center justify-between gap-2"
+          >
             <button
+              ref={drawerTriggerRef}
               type="button"
               onClick={() => setIsDrawerOpen(true)}
+              aria-expanded={isDrawerOpen}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-gray-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
               aria-label="Open navigation drawer"
             >
@@ -184,16 +231,21 @@ const App: React.FC = () => {
           </div>
 
           {/* Mobile Main Details View */}
-          <ExchangeDetailsPane
-            currentExchange={currentExchange}
-            sessionExchanges={filteredExchanges}
-            isLoadingSession={isLoadingSession}
-            isLoadingExchangeDetails={
-              !!currentExchange &&
-              ((!currentExchange.hasFullDetails && currentExchange.id === selectedExchangeId) ||
-                loadingExchangeSequenceId === currentExchange.sequenceId)
-            }
-          />
+          <div
+            aria-hidden={isDrawerOpen || undefined}
+            className="flex-1 min-w-0 min-h-0 flex"
+          >
+            <ExchangeDetailsPane
+              currentExchange={currentExchange}
+              sessionExchanges={filteredExchanges}
+              isLoadingSession={isLoadingSession}
+              isLoadingExchangeDetails={
+                !!currentExchange &&
+                ((!currentExchange.hasFullDetails && currentExchange.id === selectedExchangeId) ||
+                  loadingExchangeSequenceId === currentExchange.sequenceId)
+              }
+            />
+          </div>
 
           {/* Mobile Slide-Over Drawer */}
           {isDrawerOpen && (
@@ -202,7 +254,13 @@ const App: React.FC = () => {
                 className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
                 onClick={() => setIsDrawerOpen(false)}
               />
-              <aside className="relative z-10 w-[85vw] max-w-sm h-full flex flex-col bg-white dark:bg-[#0b1120] border-r border-gray-200 dark:border-slate-800 shadow-2xl">
+              <aside
+                ref={drawerRef}
+                role="dialog"
+                aria-modal="true"
+                aria-label="Sessions and requests navigation"
+                className="relative z-10 w-[85vw] max-w-sm h-full flex flex-col bg-white dark:bg-[#0b1120] border-r border-gray-200 dark:border-slate-800 shadow-2xl"
+              >
                 <div className="flex-shrink-0 px-3 py-2 border-b border-gray-200 dark:border-slate-800 flex items-center justify-between gap-2">
                   <div className="flex flex-1 bg-gray-100 dark:bg-slate-800 p-0.5 rounded-lg">
                     <button
@@ -229,6 +287,7 @@ const App: React.FC = () => {
                     </button>
                   </div>
                   <button
+                    ref={drawerCloseRef}
                     type="button"
                     onClick={() => setIsDrawerOpen(false)}
                     className="p-1.5 rounded-md text-slate-500 hover:bg-gray-100 dark:hover:bg-slate-800"

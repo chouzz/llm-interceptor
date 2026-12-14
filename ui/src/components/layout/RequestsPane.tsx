@@ -286,7 +286,7 @@ export const RequestsPane: React.FC<{
           )}
           <button
             onClick={handleToggleCollapse}
-            className="p-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 rounded text-slate-500 dark:text-slate-400 transition-colors"
+            className="hidden md:inline-flex p-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 rounded text-slate-500 dark:text-slate-400 transition-colors"
             type="button"
           >
             {isCollapsed ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
@@ -413,11 +413,13 @@ const RequestItem = React.memo<{
     onSetIsCollapsed(false);
   }, [exchange.id, onSelectExchange, onSetIsCollapsed]);
 
-  const handleToggleEdit = useCallback(() => {
+  const handleToggleEdit = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
     onSetEditingRequestNote(isEditingRequest ? null : seqId);
   }, [isEditingRequest, seqId, onSetEditingRequestNote]);
 
-  const handleFilterBySystemPrompt = useCallback(() => {
+  const handleFilterBySystemPrompt = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
     onSetSystemPromptFilter(systemHashColor);
   }, [systemHashColor, onSetSystemPromptFilter]);
 

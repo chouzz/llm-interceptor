@@ -144,7 +144,7 @@ export const SessionsSidebar: React.FC<{
         <div className={`flex ${isCollapsed ? 'flex-col gap-3' : 'gap-1'}`}>
           <button
             onClick={handleToggleCollapse}
-            className="p-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 rounded text-slate-500 dark:text-slate-400 transition-colors"
+            className="hidden md:inline-flex p-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 rounded text-slate-500 dark:text-slate-400 transition-colors"
             title={isCollapsed ? 'Expand' : 'Collapse'}
             type="button"
           >
