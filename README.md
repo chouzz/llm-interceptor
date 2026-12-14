@@ -20,7 +20,6 @@
 - **Multi-Provider Support** — Works out of the box with Anthropic, OpenAI (Chat Completions & Responses API), and Google Gemini (Antigravity)
 - **One-Shot Capture (`lli run`)** — Wraps any command with an ephemeral proxy and automatic CA trust injection for scripted runs and benchmarks
 - **Agent Skill (`lli-trace-analysis`)** — Teaches coding agents to analyze `lli.db` traces with zero-dependency reporting scripts
-- **Native Hermes Agent Plugin** — Zero-proxy observer plugin in [`integrations/hermes/`](integrations/hermes/README.md) for inspecting Hermes Agent inside Hermes Desktop
 - **Automatic Secret Masking** — Masks API keys, auth headers, and sensitive query parameters before saving
 
 ## 📦 Installation
@@ -149,17 +148,6 @@ npx skills add chouzz/llm-interceptor --skill lli-trace-analysis -a claude-code 
 ```
 
 Once installed, ask your agent to *"summarize token usage in `~/.lli/lli.db`"* or *"run `lli run -- claude -p "..."` and analyze the capture"*.
-
-## 🪶 Native Hermes Agent Plugin
-
-Inspect [Hermes Agent](https://github.com/NousResearch/hermes-agent) system prompts, tool schemas, multi-turn calls, and token usage directly in **Hermes Desktop** without an HTTP proxy or MITM certificates:
-
-```bash
-hermes plugins install chouzz/llm-interceptor#integrations/hermes/plugin --enable
-hermes gateway restart
-```
-
-For full un-truncated tool schemas (`Raw JSON` / `Tools` tabs), raise the hook payload cap in `~/.hermes/.env` (`HERMES_PLUGIN_PAYLOAD_MAX_CHARS=500000`) and restart Hermes. See [`integrations/hermes/README.md`](integrations/hermes/README.md) for settings and local development.
 
 ## 📜 License
 

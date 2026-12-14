@@ -30,18 +30,14 @@ jobs:
         run: uv sync --all-extras --dev
 
       - name: Run linting with ruff
-        run: |
-          uv run ruff check src/ integrations/hermes/
-          uv run ruff format --check integrations/hermes/
+        run: uv run ruff check src/
 
       - name: Run type checking with mypy
-        run: |
-          uv run mypy src/lli --ignore-missing-imports
-          uv run mypy integrations/hermes/plugin --ignore-missing-imports
+        run: uv run mypy src/lli --ignore-missing-imports
         continue-on-error: true
 
       - name: Run tests
-        run: uv run pytest tests/ integrations/hermes/tests/ -v --tb=short
+        run: uv run pytest tests/ -v --tb=short
         continue-on-error: true
 
       - name: Verify CLI works
@@ -82,15 +78,6 @@ jobs:
       - name: Build UI
         run: npm run build
         working-directory: ui
-
-      - name: Verify Hermes plugin Desktop UI bundle
-        run: |
-          npm ci
-          npm test
-          npm run typecheck
-          npm run build
-          git diff --exit-code ../plugin/desktop/plugin.js
-        working-directory: integrations/hermes/desktop-src
 
       - name: Build package
         run: uv build
