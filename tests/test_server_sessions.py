@@ -1424,3 +1424,35 @@ def test_get_annotations_allows_existing_oversized_notes(tmp_path: Path) -> None
         }
     finally:
         provider.close()
+
+
+def test_exchange_detail_supports_gzip_compression(tmp_path: Path) -> None:
+    provider = StaticTracesProvider(output_dir=tmp_path)
+    try:
+        sid = "session_20261214_120000_gzip_test"
+        provider.store.create_session(session_id=sid)
+        provider.store.record_request(
+            {
+                "type": "request",
+                "id": "req_gzip_1",
+                "timestamp": "2026-12-14T12:00:00Z",
+                "method": "POST",
+                "url": "https://api.openai.com/v1/chat/completions",
+                "body": {
+                    "model": "gpt-5",
+                    "messages": [{"role": "user", "content": "hello " * 500}],
+                },
+            },
+            session_id=sid,
+        )
+
+        client = TestClient(create_app(provider))
+        res = client.get(
+            f"/api/sessions/{sid}/exchanges/001",
+            headers={"Accept-Encoding": "gzip"},
+        )
+        assert res.status_code == 200
+        assert res.headers.get("content-encoding") == "gzip"
+        assert res.json()["id"] == "req_gzip_1"
+    finally:
+        provider.close()
