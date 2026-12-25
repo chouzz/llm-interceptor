@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-25
+
+### Added
+
+- **Mobile slide-over drawer and request stepper** - Added a responsive mobile layout with a slide-over sessions/requests drawer and previous/next request stepper controls (#152)
+
+### Changed
+
+- **CI test matrix** - Temporarily disabled `macos-latest` and streamlined the Python matrix to `3.11` across `ubuntu-latest` and `windows-latest` to avoid runner queueing (#154)
+
+### Fixed
+
+- **Request list spacing on live updates** - Preserved measured virtualized request item heights across `collapsed`/`expanded` modes, pruned only removed IDs on list updates, scoped scroll resets to session/filter/collapse changes, and lowered expanded `estimatedRowHeight` from `156` to `96` (#153)
+
 ## [3.2.0] - 2026-12-14
 
 ### Added
