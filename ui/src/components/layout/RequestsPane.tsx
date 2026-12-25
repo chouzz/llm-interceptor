@@ -56,9 +56,13 @@ export const RequestsPane: React.FC<{
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
   const [heightVersion, setHeightVersion] = useState(0);
-  const itemHeightsRef = useRef<Record<string, number>>({});
+  const itemHeightsRef = useRef<{
+    collapsed: Record<string, number>;
+    expanded: Record<string, number>;
+  }>({ collapsed: {}, expanded: {} });
 
-  const estimatedRowHeight = isCollapsed ? 48 : 156;
+  const heightMode = isCollapsed ? 'collapsed' : 'expanded';
+  const estimatedRowHeight = isCollapsed ? 48 : 96;
   const overscanRows = isCollapsed ? 12 : 6;
 
   // Cache expensive color calculations
@@ -107,21 +111,40 @@ export const RequestsPane: React.FC<{
   }, []);
 
   useEffect(() => {
-    itemHeightsRef.current = {};
-    setHeightVersion((version) => version + 1);
+    const validIds = new Set(exchangeListKey ? exchangeListKey.split('|') : []);
+    let pruned = false;
+    for (const mode of ['collapsed', 'expanded'] as const) {
+      const heights = itemHeightsRef.current[mode];
+      for (const id of Object.keys(heights)) {
+        if (!validIds.has(id)) {
+          delete heights[id];
+          pruned = true;
+        }
+      }
+    }
+    if (pruned) {
+      setHeightVersion((version) => version + 1);
+    }
+  }, [exchangeListKey]);
+
+  useEffect(() => {
     setScrollTop(0);
     scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
-  }, [exchangeListKey, isCollapsed]);
+  }, [selectedSessionId, systemPromptFilter, isCollapsed]);
 
-  const handleItemHeightChange = useCallback((exchangeId: string, height: number) => {
-    const nextHeight = Math.ceil(height);
-    if (itemHeightsRef.current[exchangeId] === nextHeight) {
-      return;
-    }
+  const handleItemHeightChange = useCallback(
+    (exchangeId: string, height: number) => {
+      const nextHeight = Math.ceil(height);
+      const heights = itemHeightsRef.current[heightMode];
+      if (heights[exchangeId] === nextHeight) {
+        return;
+      }
 
-    itemHeightsRef.current[exchangeId] = nextHeight;
-    setHeightVersion((version) => version + 1);
-  }, []);
+      heights[exchangeId] = nextHeight;
+      setHeightVersion((version) => version + 1);
+    },
+    [heightMode]
+  );
 
   // Memoize computed values
   const requestCount = useMemo(() => filteredExchanges.length, [filteredExchanges.length]);
@@ -144,13 +167,14 @@ export const RequestsPane: React.FC<{
 
   const itemMetrics = useMemo(() => {
     let offset = 0;
+    const heights = itemHeightsRef.current[heightMode];
     return filteredExchanges.map((exchange) => {
-      const height = itemHeightsRef.current[exchange.id] ?? estimatedRowHeight;
+      const height = heights[exchange.id] ?? estimatedRowHeight;
       const metric = { id: exchange.id, top: offset, height, bottom: offset + height };
       offset += height;
       return metric;
     });
-  }, [estimatedRowHeight, filteredExchanges, heightVersion]);
+  }, [estimatedRowHeight, filteredExchanges, heightMode, heightVersion]);
 
   const totalHeight = itemMetrics.length > 0 ? itemMetrics[itemMetrics.length - 1].bottom : 0;
 
