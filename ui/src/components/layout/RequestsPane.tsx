@@ -278,11 +278,11 @@ export const RequestsPane: React.FC<{
       {/* Requests Header */}
       <div
         className={`p-4 border-b border-gray-200 dark:border-slate-800 h-[57px] flex items-center bg-white dark:bg-[#0f172a] ${
-          isCollapsed ? 'justify-center' : 'justify-between'
+          isCollapsed ? 'justify-center' : 'justify-between gap-2'
         }`}
       >
         {!isCollapsed && (
-          <div className="flex flex-col overflow-hidden">
+          <div className="flex flex-col min-w-0 overflow-hidden">
             <h2 className="font-bold text-xs tracking-wide text-slate-500 dark:text-slate-400 uppercase">
               Requests
             </h2>
@@ -291,20 +291,20 @@ export const RequestsPane: React.FC<{
             </div>
           </div>
         )}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-shrink-0">
           {!isCollapsed && (
-            <span className="text-[10px] bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400 px-2 py-0.5 rounded-full border border-gray-200 dark:border-slate-700 shadow-sm">
+            <span className="whitespace-nowrap text-[10px] bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400 px-2 py-0.5 rounded-full border border-gray-200 dark:border-slate-700 shadow-sm">
               {requestCount}
             </span>
           )}
           {!isCollapsed && (
-            <span className="text-[10px] bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400 px-2 py-0.5 rounded-full border border-gray-200 dark:border-slate-700 shadow-sm inline-flex items-center gap-1">
+            <span className="whitespace-nowrap text-[10px] bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400 px-2 py-0.5 rounded-full border border-gray-200 dark:border-slate-700 shadow-sm inline-flex items-center gap-1">
               <Clock size={10} />
               {formatDuration(totalLatencyMs)}
             </span>
           )}
           {!isCollapsed && failedCount > 0 && (
-            <span className="text-[10px] bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 px-2 py-0.5 rounded-full border border-red-200 dark:border-red-900/40 shadow-sm">
+            <span className="whitespace-nowrap text-[10px] bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 px-2 py-0.5 rounded-full border border-red-200 dark:border-red-900/40 shadow-sm">
               {failedCount} failed
             </span>
           )}
