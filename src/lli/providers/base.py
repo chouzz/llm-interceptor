@@ -232,15 +232,17 @@ def extract_cache_tokens(raw_usage: object) -> tuple[int | None, int | None]:
     if not isinstance(raw_usage, dict):
         return None, None
 
+    details = raw_usage.get("prompt_tokens_details") or raw_usage.get("input_tokens_details")
+
     cache_read = _safe_number(raw_usage.get("cache_read_input_tokens"))
     if cache_read is None:
         cache_read = _safe_number(raw_usage.get("cachedContentTokenCount"))
     if cache_read is None:
         cache_read = _safe_number(raw_usage.get("cached_content_token_count"))
-    if cache_read is None:
-        details = raw_usage.get("prompt_tokens_details") or raw_usage.get("input_tokens_details")
-        if isinstance(details, dict):
-            cache_read = _safe_number(details.get("cached_tokens"))
+    if cache_read is None and isinstance(details, dict):
+        cache_read = _safe_number(details.get("cached_tokens"))
 
     cache_write = _safe_number(raw_usage.get("cache_creation_input_tokens"))
+    if cache_write is None and isinstance(details, dict):
+        cache_write = _safe_number(details.get("created_cache_tokens"))
     return cache_read, cache_write
