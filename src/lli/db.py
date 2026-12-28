@@ -319,24 +319,39 @@ class TraceStore:
                 "ADD COLUMN response_tool_calls_json TEXT NOT NULL DEFAULT '[]'"
             )
 
-        rows = conn.execute(
-            """
-            SELECT e.id, p.response_json
-            FROM exchanges e
-            JOIN exchange_payloads p ON p.exchange_id = e.id
-            WHERE e.has_response = 1 AND p.response_json IS NOT NULL
-            """
-        ).fetchall()
-        for row in rows:
-            resp = _json_loads_safe(row["response_json"])
-            body = resp.get("body") if isinstance(resp, dict) else resp
-            if not isinstance(body, dict | list):
-                continue
-            calls = extract_response_tool_calls(body)
-            if calls:
-                conn.execute(
+        batch_size = 100
+        last_id = ""
+        while True:
+            rows = conn.execute(
+                """
+                SELECT e.id, p.response_json
+                FROM exchanges e
+                JOIN exchange_payloads p ON p.exchange_id = e.id
+                WHERE e.has_response = 1
+                  AND p.response_json IS NOT NULL
+                  AND e.id > ?
+                ORDER BY e.id ASC
+                LIMIT ?
+                """,
+                (last_id, batch_size),
+            ).fetchall()
+            if not rows:
+                break
+            updates: list[tuple[str, str]] = []
+            for row in rows:
+                row_id = str(row["id"])
+                last_id = row_id
+                resp = _json_loads_safe(row["response_json"])
+                body = resp.get("body") if isinstance(resp, dict) else resp
+                if not isinstance(body, dict | list):
+                    continue
+                calls = extract_response_tool_calls(body)
+                if calls:
+                    updates.append((_json_dumps(calls), row_id))
+            if updates:
+                conn.executemany(
                     "UPDATE exchanges SET response_tool_calls_json = ? WHERE id = ?",
-                    (_json_dumps(calls), row["id"]),
+                    updates,
                 )
 
     @contextmanager

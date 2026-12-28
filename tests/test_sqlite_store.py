@@ -1219,9 +1219,6 @@ def test_v3_migration_backfills_response_tool_calls(tmp_path: Path) -> None:
     import sqlite3
 
     db_path = tmp_path / "legacy_v2.db"
-    store = TraceStore(db_path)
-    store.close()
-
     resp_record = {
         "type": "response",
         "request_id": "ex-v2",
@@ -1238,8 +1235,74 @@ def test_v3_migration_backfills_response_tool_calls(tmp_path: Path) -> None:
         },
     }
 
+    # Build a genuine v2 schema fixture WITHOUT response_tool_calls_json
     conn = sqlite3.connect(db_path)
     try:
+        conn.executescript(
+            """
+            CREATE TABLE sessions (
+                id                  TEXT PRIMARY KEY,
+                source              TEXT NOT NULL DEFAULT 'watch',
+                capture_mode        TEXT,
+                status              TEXT NOT NULL DEFAULT 'active',
+                canonical_key       TEXT,
+                external_session_id TEXT,
+                agent               TEXT,
+                rule                TEXT,
+                match_source        TEXT,
+                started_at          TEXT NOT NULL,
+                last_activity_at    TEXT,
+                ended_at            TEXT,
+                duration_ms         INTEGER NOT NULL DEFAULT 0,
+                request_count       INTEGER NOT NULL DEFAULT 0,
+                failed_count        INTEGER NOT NULL DEFAULT 0,
+                total_latency_ms    REAL NOT NULL DEFAULT 0.0,
+                total_input_tokens  INTEGER NOT NULL DEFAULT 0,
+                total_output_tokens INTEGER NOT NULL DEFAULT 0,
+                total_tokens        INTEGER NOT NULL DEFAULT 0,
+                label               TEXT,
+                note                TEXT NOT NULL DEFAULT '',
+                meta_json           TEXT NOT NULL DEFAULT '{}',
+                created_at          REAL NOT NULL,
+                updated_at          REAL NOT NULL
+            );
+            CREATE TABLE exchanges (
+                id                  TEXT PRIMARY KEY,
+                session_id          TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+                sequence_num        INTEGER NOT NULL,
+                sequence_id         TEXT NOT NULL,
+                timestamp           TEXT NOT NULL,
+                response_timestamp  TEXT,
+                method              TEXT NOT NULL DEFAULT 'POST',
+                url                 TEXT NOT NULL DEFAULT '',
+                provider            TEXT NOT NULL DEFAULT 'unknown',
+                model               TEXT NOT NULL DEFAULT 'unknown-model',
+                response_model      TEXT,
+                status_code         INTEGER,
+                latency_ms          REAL NOT NULL DEFAULT 0.0,
+                is_streaming        INTEGER NOT NULL DEFAULT 0,
+                has_response        INTEGER NOT NULL DEFAULT 0,
+                chunk_count         INTEGER NOT NULL DEFAULT 0,
+                error               TEXT,
+                system_prompt_key   TEXT NOT NULL DEFAULT '',
+                tool_names_json     TEXT NOT NULL DEFAULT '[]',
+                input_tokens        INTEGER,
+                output_tokens       INTEGER,
+                total_tokens        INTEGER,
+                cache_read_tokens   INTEGER,
+                cache_write_tokens  INTEGER,
+                client_session_id   TEXT,
+                note                TEXT NOT NULL DEFAULT '',
+                created_at          REAL NOT NULL
+            );
+            CREATE TABLE exchange_payloads (
+                exchange_id       TEXT PRIMARY KEY REFERENCES exchanges(id) ON DELETE CASCADE,
+                request_json      TEXT,
+                response_json     TEXT,
+                payload_encoding  TEXT NOT NULL DEFAULT 'json'
+            );
+            """
+        )
         conn.execute(
             """
             INSERT INTO sessions (
@@ -1264,7 +1327,6 @@ def test_v3_migration_backfills_response_tool_calls(tmp_path: Path) -> None:
             """,
             (json.dumps(resp_record),),
         )
-        conn.execute("UPDATE exchanges SET response_tool_calls_json = '[]'")
         conn.execute("PRAGMA user_version = 2")
         conn.commit()
     finally:
@@ -1272,6 +1334,14 @@ def test_v3_migration_backfills_response_tool_calls(tmp_path: Path) -> None:
 
     migrated = TraceStore(db_path)
     try:
+        # Verify column was added by ALTER TABLE
+        check_conn = sqlite3.connect(db_path)
+        try:
+            cols = {row[1] for row in check_conn.execute("PRAGMA table_info(exchanges)").fetchall()}
+            assert "response_tool_calls_json" in cols
+        finally:
+            check_conn.close()
+
         exchanges = migrated.get_session_exchanges("sess-v2")
         assert len(exchanges) == 1
         assert exchanges[0]["response_tool_calls"] == [

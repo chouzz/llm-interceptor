@@ -715,41 +715,67 @@ const TokenUsageInline: React.FC<{
   );
 };
 
-const MAX_TOOL_CALLS_IN_TOOLTIP = 12;
-
 // Compact inline display of response tool calls with hover popover showing full list & args preview
 const ToolCallsInline: React.FC<{
   toolCalls: ResponseToolCall[];
   isSelected: boolean;
 }> = ({ toolCalls, isSelected }) => {
   const [showTooltip, setShowTooltip] = useState(false);
-  const [tooltipPos, setTooltipPos] = useState<{ left: number; top?: number; bottom?: number }>({
+  const [tooltipPos, setTooltipPos] = useState<{
+    left: number;
+    width: number;
+    maxListHeight: number;
+    top?: number;
+    bottom?: number;
+  }>({
     left: 0,
+    width: 384,
+    maxListHeight: 320,
     top: 0,
   });
+  const hideTimerRef = useRef<number | null>(null);
+
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearHideTimer(), [clearHideTimer]);
 
   const handleMouseEnter = (e: React.MouseEvent<HTMLDivElement>) => {
+    clearHideTimer();
     const rect = e.currentTarget.getBoundingClientRect();
-    const maxWidth = 384; // matches max-w-sm
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - maxWidth - 8));
-    const spaceBelow = window.innerHeight - rect.bottom;
-    if (spaceBelow < 240 && rect.top > spaceBelow) {
-      setTooltipPos({ left, bottom: window.innerHeight - rect.top + 6 });
-    } else {
-      setTooltipPos({ left, top: rect.bottom + 6 });
-    }
+    const margin = 8;
+    const gap = 6;
+    const chromeHeight = 84; // header + padding + optional footer hint
+    const width = Math.min(384, Math.max(200, window.innerWidth - margin * 2));
+    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
+    const spaceBelow = window.innerHeight - rect.bottom - margin - gap;
+    const spaceAbove = rect.top - margin - gap;
+    const openAbove = spaceBelow < 360 && spaceAbove > spaceBelow;
+    const availableSpace = openAbove ? spaceAbove : spaceBelow;
+    const maxListHeight = Math.max(80, Math.min(320, availableSpace - chromeHeight));
+
+    setTooltipPos(
+      openAbove
+        ? { left, width, maxListHeight, bottom: window.innerHeight - rect.top + gap }
+        : { left, width, maxListHeight, top: rect.bottom + gap }
+    );
     setShowTooltip(true);
   };
 
   const handleMouseLeave = () => {
-    setShowTooltip(false);
+    clearHideTimer();
+    hideTimerRef.current = window.setTimeout(() => {
+      setShowTooltip(false);
+    }, 120);
   };
 
   const firstCall = toolCalls[0];
   const extraCount = toolCalls.length - 1;
-  const visibleCalls = toolCalls.slice(0, MAX_TOOL_CALLS_IN_TOOLTIP);
-  const hiddenCount = toolCalls.length - visibleCalls.length;
-  const hasTruncated = visibleCalls.some((tc) => tc.args_truncated);
+  const hasTruncated = toolCalls.some((tc) => tc.args_truncated);
 
   return (
     <div
@@ -775,9 +801,13 @@ const ToolCallsInline: React.FC<{
       {showTooltip &&
         createPortal(
           <div
-            className="fixed z-50 pointer-events-none w-[384px] max-w-[calc(100vw-16px)] p-2.5 text-xs bg-slate-900 dark:bg-slate-800 text-slate-100 rounded-lg shadow-xl border border-slate-700/80"
+            onMouseEnter={clearHideTimer}
+            onMouseLeave={handleMouseLeave}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-50 p-2.5 text-xs bg-slate-900 dark:bg-slate-800 text-slate-100 rounded-lg shadow-xl border border-slate-700/80"
             style={{
               left: tooltipPos.left,
+              width: tooltipPos.width,
               top: tooltipPos.top,
               bottom: tooltipPos.bottom,
             }}
@@ -788,34 +818,32 @@ const ToolCallsInline: React.FC<{
                 Tool calls ({toolCalls.length})
               </span>
             </div>
-            <div className="flex flex-col gap-2 max-h-[320px] overflow-hidden">
-              {visibleCalls.map((tc, idx) => (
+            <div
+              className="flex flex-col gap-2 overflow-y-auto pr-1 custom-scrollbar"
+              style={{ maxHeight: tooltipPos.maxListHeight }}
+            >
+              {toolCalls.map((tc, idx) => (
                 <div key={`${tc.id || tc.name}-${idx}`} className="flex flex-col gap-0.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono font-semibold text-amber-300 truncate">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="font-mono font-semibold text-amber-300 truncate min-w-0">
                       {toolCalls.length > 1 ? `${idx + 1}. ` : ''}
                       {tc.name}
                     </span>
                     {tc.id && (
-                      <span className="font-mono text-[10px] text-slate-400 truncate max-w-[140px]">
+                      <span className="font-mono text-[10px] text-slate-400 truncate max-w-[40%] flex-shrink-0">
                         {tc.id}
                       </span>
                     )}
                   </div>
                   {tc.args_preview && (
-                    <pre className="font-mono text-[10px] leading-snug text-slate-300 bg-slate-950/60 px-1.5 py-1 rounded whitespace-pre-wrap break-all line-clamp-3">
+                    <pre className="font-mono text-[10px] leading-snug text-slate-300 bg-slate-950/60 px-1.5 py-1 rounded whitespace-pre-wrap break-all line-clamp-2">
                       {tc.args_preview}
                     </pre>
                   )}
                 </div>
               ))}
-              {hiddenCount > 0 && (
-                <div className="text-[10px] text-slate-400 italic">
-                  ...and {hiddenCount} more tool call{hiddenCount > 1 ? 's' : ''}
-                </div>
-              )}
             </div>
-            {(hasTruncated || hiddenCount > 0) && (
+            {hasTruncated && (
               <div className="mt-2 pt-1.5 border-t border-slate-700 text-[10px] text-slate-400">
                 Click request to view full arguments
               </div>
