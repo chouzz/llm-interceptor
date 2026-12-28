@@ -966,12 +966,12 @@ export const ExchangeDetailsPane: React.FC<{
                             />
                             <Line
                               yAxisId="rate"
-                              type="monotone"
+                              type="linear"
                               dataKey="cacheHitRate"
                               name="Hit Rate (%)"
                               stroke="#06b6d4"
                               strokeWidth={2}
-                              dot={false}
+                              dot={{ r: 2.5, strokeWidth: 1, fill: '#06b6d4' }}
                               activeDot={{ r: 4 }}
                               isAnimationActive={false}
                             />
