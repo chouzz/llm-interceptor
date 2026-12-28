@@ -26,6 +26,7 @@ from lli.providers import (
     extract_request_model,
     extract_request_tool_names,
     extract_response_model,
+    extract_response_tool_calls,
     extract_response_tool_names,
     extract_response_usage_dict,
     extract_system_prompt_key,
@@ -33,7 +34,7 @@ from lli.providers import (
 )
 
 DEFAULT_DB_FILENAME = "lli.db"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _DDL_STATEMENTS: tuple[str, ...] = (
     """
@@ -95,6 +96,7 @@ _DDL_STATEMENTS: tuple[str, ...] = (
         error               TEXT,
         system_prompt_key   TEXT NOT NULL DEFAULT '',
         tool_names_json     TEXT NOT NULL DEFAULT '[]',
+        response_tool_calls_json TEXT NOT NULL DEFAULT '[]',
         input_tokens        INTEGER,
         output_tokens       INTEGER,
         total_tokens        INTEGER,
@@ -263,6 +265,8 @@ class TraceStore:
                             conn.execute(stmt)
                     if db_version < 2:
                         self._migrate_v2_anthropic_total_tokens(conn)
+                    if db_version < 3:
+                        self._migrate_v3_response_tool_calls(conn)
                     if db_version < SCHEMA_VERSION:
                         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                     conn.execute("COMMIT")
@@ -304,6 +308,51 @@ class TraceStore:
                 )
                 """
             )
+
+    @staticmethod
+    def _migrate_v3_response_tool_calls(conn: sqlite3.Connection) -> None:
+        """Add response_tool_calls_json column and backfill from stored response payloads."""
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(exchanges)").fetchall()}
+        if "response_tool_calls_json" not in cols:
+            conn.execute(
+                "ALTER TABLE exchanges "
+                "ADD COLUMN response_tool_calls_json TEXT NOT NULL DEFAULT '[]'"
+            )
+
+        batch_size = 100
+        last_id = ""
+        while True:
+            rows = conn.execute(
+                """
+                SELECT e.id, p.response_json
+                FROM exchanges e
+                JOIN exchange_payloads p ON p.exchange_id = e.id
+                WHERE e.has_response = 1
+                  AND p.response_json IS NOT NULL
+                  AND e.id > ?
+                ORDER BY e.id ASC
+                LIMIT ?
+                """,
+                (last_id, batch_size),
+            ).fetchall()
+            if not rows:
+                break
+            updates: list[tuple[str, str]] = []
+            for row in rows:
+                row_id = str(row["id"])
+                last_id = row_id
+                resp = _json_loads_safe(row["response_json"])
+                body = resp.get("body") if isinstance(resp, dict) else resp
+                if not isinstance(body, dict | list):
+                    continue
+                calls = extract_response_tool_calls(body)
+                if calls:
+                    updates.append((_json_dumps(calls), row_id))
+            if updates:
+                conn.executemany(
+                    "UPDATE exchanges SET response_tool_calls_json = ? WHERE id = ?",
+                    updates,
+                )
 
     @contextmanager
     def _connection(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
@@ -814,6 +863,9 @@ class TraceStore:
         tool_names = (
             _dedupe_strs(extract_response_tool_names(body)) if isinstance(body, dict | list) else []
         )
+        response_tool_calls = (
+            extract_response_tool_calls(body) if isinstance(body, dict | list) else []
+        )
 
         error_val = record.get("error")
         error_text: str | None = None
@@ -829,6 +881,7 @@ class TraceStore:
             "latency_ms": latency_ms if latency_ms is not None else 0.0,
             "response_model": resp_model,
             "tool_names": tool_names,
+            "response_tool_calls": response_tool_calls,
             "input_tokens": usage.input_tokens if usage is not None else None,
             "output_tokens": usage.output_tokens if usage is not None else None,
             "total_tokens": usage.total_tokens if usage is not None else None,
@@ -1018,6 +1071,7 @@ class TraceStore:
                         chunk_count = ?,
                         error = COALESCE(?, error),
                         tool_names_json = ?,
+                        response_tool_calls_json = ?,
                         input_tokens = ?,
                         output_tokens = ?,
                         total_tokens = ?,
@@ -1035,6 +1089,7 @@ class TraceStore:
                         eff_chunk_count,
                         fields["error"],
                         _json_dumps(merged_tools),
+                        _json_dumps(fields["response_tool_calls"]),
                         inp_tok,
                         out_tok,
                         tot_tok,
@@ -1084,11 +1139,12 @@ class TraceStore:
                         timestamp, response_timestamp, method, url, provider,
                         model, response_model, status_code, latency_ms,
                         is_streaming, has_response, chunk_count, error,
-                        tool_names_json, input_tokens, output_tokens, total_tokens,
+                        tool_names_json, response_tool_calls_json,
+                        input_tokens, output_tokens, total_tokens,
                         cache_read_tokens, cache_write_tokens, created_at
                     ) VALUES (
                         ?, ?, ?, ?, ?, ?, 'POST', '', 'unknown',
-                        ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                        ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                     )
                     """,
                     (
@@ -1106,6 +1162,7 @@ class TraceStore:
                         eff_chunk_count,
                         fields["error"],
                         _json_dumps(fields["tool_names"]),
+                        _json_dumps(fields["response_tool_calls"]),
                         fields["input_tokens"],
                         fields["output_tokens"],
                         fields["total_tokens"],
@@ -1288,6 +1345,7 @@ class TraceStore:
                     provider, model, response_model, status_code,
                     latency_ms, is_streaming, has_response, chunk_count,
                     error, system_prompt_key, tool_names_json,
+                    response_tool_calls_json,
                     input_tokens, output_tokens, total_tokens,
                     cache_read_tokens, cache_write_tokens,
                     client_session_id, note
@@ -1303,6 +1361,8 @@ class TraceStore:
             item = dict(row)
             tools = _json_loads_safe(item.pop("tool_names_json", "[]"))
             item["tool_names"] = tools if isinstance(tools, list) else []
+            resp_calls = _json_loads_safe(item.pop("response_tool_calls_json", "[]"))
+            item["response_tool_calls"] = resp_calls if isinstance(resp_calls, list) else []
             exchanges.append(item)
         return exchanges
 
@@ -1318,6 +1378,7 @@ class TraceStore:
                 SELECT
                     e.id, e.sequence_id, e.provider, e.model,
                     e.system_prompt_key, e.tool_names_json,
+                    e.response_tool_calls_json,
                     e.input_tokens, e.output_tokens, e.total_tokens,
                     e.cache_read_tokens, e.cache_write_tokens,
                     p.request_json, p.response_json
@@ -1334,6 +1395,7 @@ class TraceStore:
         req = _json_loads_safe(row["request_json"])
         resp = _json_loads_safe(row["response_json"])
         tools = _json_loads_safe(row["tool_names_json"])
+        resp_calls = _json_loads_safe(row["response_tool_calls_json"])
         return {
             "id": str(row["id"]),
             "sequence_id": str(row["sequence_id"]),
@@ -1341,6 +1403,7 @@ class TraceStore:
             "model": str(row["model"] or "unknown-model"),
             "system_prompt_key": str(row["system_prompt_key"] or ""),
             "tool_names": tools if isinstance(tools, list) else [],
+            "response_tool_calls": resp_calls if isinstance(resp_calls, list) else [],
             "input_tokens": row["input_tokens"],
             "output_tokens": row["output_tokens"],
             "total_tokens": row["total_tokens"],
@@ -1695,12 +1758,13 @@ class TraceStore:
                         model, response_model, status_code, latency_ms,
                         is_streaming, has_response, chunk_count, error,
                         system_prompt_key, tool_names_json,
+                        response_tool_calls_json,
                         input_tokens, output_tokens, total_tokens,
                         cache_read_tokens, cache_write_tokens,
                         client_session_id, note, created_at
                     ) VALUES (
                         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                        0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                        0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                     )
                     """,
                     (
@@ -1721,6 +1785,7 @@ class TraceStore:
                         resp_fields["error"] if resp_fields else None,
                         req_fields["system_prompt_key"],
                         _json_dumps(tools),
+                        _json_dumps(resp_fields["response_tool_calls"] if resp_fields else []),
                         inp_tok,
                         out_tok,
                         tot_tok,

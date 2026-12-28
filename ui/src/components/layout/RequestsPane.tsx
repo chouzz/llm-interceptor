@@ -10,9 +10,10 @@ import {
   Filter,
   MessageCircle,
   Pencil,
+  Wrench,
   X,
 } from 'lucide-react';
-import type { AnnotationData, NormalizedExchange } from '../../types';
+import type { AnnotationData, NormalizedExchange, ResponseToolCall } from '../../types';
 import { formatDuration, formatTimestamp } from '../../utils';
 import { computeCacheBreakdown } from '../../utils/cache';
 import { stringToColor } from '../../utils/ui';
@@ -612,6 +613,11 @@ const RequestItem = React.memo<{
           </div>
         </div>
 
+        {/* Response Tool Calls - compact summary with hover details */}
+        {exchange.responseToolCalls.length > 0 && (
+          <ToolCallsInline toolCalls={exchange.responseToolCalls} isSelected={isSelected} />
+        )}
+
         {/* Note Section - inside the card */}
         {!isEditingRequest && hasRequestNote && (
           <Tooltip text={requestNote}>
@@ -737,5 +743,145 @@ const TokenUsageInline: React.FC<{
           document.body
         )}
     </span>
+  );
+};
+
+// Compact inline display of response tool calls with hover popover showing full list & args preview
+const ToolCallsInline: React.FC<{
+  toolCalls: ResponseToolCall[];
+  isSelected: boolean;
+}> = ({ toolCalls, isSelected }) => {
+  const [showTooltip, setShowTooltip] = useState(false);
+  const [tooltipPos, setTooltipPos] = useState<{
+    left: number;
+    width: number;
+    maxListHeight: number;
+    top?: number;
+    bottom?: number;
+  }>({
+    left: 0,
+    width: 384,
+    maxListHeight: 320,
+    top: 0,
+  });
+  const hideTimerRef = useRef<number | null>(null);
+
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearHideTimer(), [clearHideTimer]);
+
+  const handleMouseEnter = (e: React.MouseEvent<HTMLDivElement>) => {
+    clearHideTimer();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const margin = 8;
+    const gap = 6;
+    const chromeHeight = 84; // header + padding + optional footer hint
+    const width = Math.min(384, Math.max(200, window.innerWidth - margin * 2));
+    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
+    const spaceBelow = window.innerHeight - rect.bottom - margin - gap;
+    const spaceAbove = rect.top - margin - gap;
+    const openAbove = spaceBelow < 360 && spaceAbove > spaceBelow;
+    const availableSpace = openAbove ? spaceAbove : spaceBelow;
+    const maxListHeight = Math.max(80, Math.min(320, availableSpace - chromeHeight));
+
+    setTooltipPos(
+      openAbove
+        ? { left, width, maxListHeight, bottom: window.innerHeight - rect.top + gap }
+        : { left, width, maxListHeight, top: rect.bottom + gap }
+    );
+    setShowTooltip(true);
+  };
+
+  const handleMouseLeave = () => {
+    clearHideTimer();
+    hideTimerRef.current = window.setTimeout(() => {
+      setShowTooltip(false);
+    }, 120);
+  };
+
+  const firstCall = toolCalls[0];
+  const extraCount = toolCalls.length - 1;
+  const hasTruncated = toolCalls.some((tc) => tc.args_truncated);
+
+  return (
+    <div
+      className="mt-1.5 pl-2 flex items-center gap-1.5 min-w-0"
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+    >
+      <span
+        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono min-w-0 max-w-full border ${
+          isSelected
+            ? 'bg-indigo-100/80 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-700/60'
+            : 'bg-indigo-50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 border-indigo-200/70 dark:border-indigo-900/50'
+        }`}
+      >
+        <Wrench size={9} className="flex-shrink-0" />
+        <span className="truncate">{firstCall.name}</span>
+      </span>
+      {extraCount > 0 && (
+        <span className="flex-shrink-0 whitespace-nowrap text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+          +{extraCount}
+        </span>
+      )}
+      {showTooltip &&
+        createPortal(
+          <div
+            onMouseEnter={clearHideTimer}
+            onMouseLeave={handleMouseLeave}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-50 p-2.5 text-xs bg-slate-900 dark:bg-slate-800 text-slate-100 rounded-lg shadow-xl border border-slate-700/80"
+            style={{
+              left: tooltipPos.left,
+              width: tooltipPos.width,
+              top: tooltipPos.top,
+              bottom: tooltipPos.bottom,
+            }}
+          >
+            <div className="flex items-center justify-between mb-2 pb-1.5 border-b border-slate-700">
+              <span className="font-semibold text-indigo-300 inline-flex items-center gap-1.5">
+                <Wrench size={11} />
+                Tool calls ({toolCalls.length})
+              </span>
+            </div>
+            <div
+              className="flex flex-col gap-2 overflow-y-auto pr-1 custom-scrollbar"
+              style={{ maxHeight: tooltipPos.maxListHeight }}
+            >
+              {toolCalls.map((tc, idx) => (
+                <div key={`${tc.id || tc.name}-${idx}`} className="flex flex-col gap-0.5">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="font-mono font-semibold text-amber-300 truncate min-w-0">
+                      {toolCalls.length > 1 ? `${idx + 1}. ` : ''}
+                      {tc.name}
+                    </span>
+                    {tc.id && (
+                      <span className="font-mono text-[10px] text-slate-400 truncate max-w-[40%] flex-shrink-0">
+                        {tc.id}
+                      </span>
+                    )}
+                  </div>
+                  {tc.args_preview && (
+                    <pre className="font-mono text-[10px] leading-snug text-slate-300 bg-slate-950/60 px-1.5 py-1 rounded whitespace-pre-wrap break-all line-clamp-2">
+                      {tc.args_preview}
+                    </pre>
+                  )}
+                </div>
+              ))}
+            </div>
+            {hasTruncated && (
+              <div className="mt-2 pt-1.5 border-t border-slate-700 text-[10px] text-slate-400">
+                Click request to view full arguments
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
+    </div>
   );
 };

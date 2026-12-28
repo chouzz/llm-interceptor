@@ -6,6 +6,7 @@ from collections import defaultdict
 from typing import Any
 
 from lli.providers.base import (
+    build_response_tool_call,
     build_stream_response_record,
     clean_model_name,
     extract_first_chunk_envelope,
@@ -202,12 +203,15 @@ class OpenAIChatProvider:
         return names
 
     def extract_response_tool_names(self, body: object) -> list[str]:
+        return [tc["name"] for tc in self.extract_response_tool_calls(body)]
+
+    def extract_response_tool_calls(self, body: object) -> list[dict[str, Any]]:
         if not isinstance(body, dict):
             return []
         choices = body.get("choices")
         if not isinstance(choices, list):
             return []
-        names: list[str] = []
+        calls: list[dict[str, Any]] = []
         for choice in choices:
             if not isinstance(choice, dict):
                 continue
@@ -225,8 +229,14 @@ class OpenAIChatProvider:
                     continue
                 name = function.get("name")
                 if isinstance(name, str) and name.strip():
-                    names.append(name)
-        return names
+                    calls.append(
+                        build_response_tool_call(
+                            name,
+                            call_id=tool_call.get("id"),
+                            args=function.get("arguments"),
+                        )
+                    )
+        return calls
 
     def extract_response_model(self, body: object) -> str | None:
         if not isinstance(body, dict):

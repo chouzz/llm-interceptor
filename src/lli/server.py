@@ -140,6 +140,15 @@ class SessionSummary(BaseModel):
     session_note: str = ""
 
 
+class ResponseToolCall(BaseModel):
+    """Lightweight summary of a tool call emitted in a model response."""
+
+    name: str
+    id: str | None = None
+    args_preview: str = ""
+    args_truncated: bool = False
+
+
 class ExchangeSummary(BaseModel):
     """Lightweight exchange metadata for the requests list."""
 
@@ -156,6 +165,7 @@ class ExchangeSummary(BaseModel):
     usage: UsageMetrics | None = None
     has_response: bool = False
     tool_names: list[str] = Field(default_factory=list)
+    response_tool_calls: list[ResponseToolCall] = Field(default_factory=list)
 
 
 class SessionOverview(BaseModel):
@@ -182,6 +192,7 @@ class ExchangeDetail(BaseModel):
     system_prompt_key: str = ""
     usage: UsageMetrics | None = None
     tool_names: list[str] = Field(default_factory=list)
+    response_tool_calls: list[ResponseToolCall] = Field(default_factory=list)
     pair: RequestResponsePair
 
 
@@ -334,6 +345,25 @@ def _build_usage_metrics(row: dict[str, Any]) -> UsageMetrics | None:
     )
 
 
+def _parse_response_tool_calls(raw: object) -> list[ResponseToolCall]:
+    if not isinstance(raw, list):
+        return []
+    result: list[ResponseToolCall] = []
+    for item in raw:
+        if isinstance(item, ResponseToolCall):
+            result.append(item)
+        elif isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip():
+            result.append(
+                ResponseToolCall(
+                    name=item["name"],
+                    id=item.get("id") if isinstance(item.get("id"), str) else None,
+                    args_preview=str(item.get("args_preview") or ""),
+                    args_truncated=bool(item.get("args_truncated")),
+                )
+            )
+    return result
+
+
 def _row_to_exchange_summary(row: dict[str, Any]) -> ExchangeSummary:
     return ExchangeSummary(
         id=str(row["id"]),
@@ -349,6 +379,7 @@ def _row_to_exchange_summary(row: dict[str, Any]) -> ExchangeSummary:
         usage=_build_usage_metrics(row),
         has_response=bool(row.get("has_response")),
         tool_names=list(row.get("tool_names") or []),
+        response_tool_calls=_parse_response_tool_calls(row.get("response_tool_calls")),
     )
 
 
@@ -449,6 +480,7 @@ def create_app(traces: TracesSource) -> FastAPI:
             system_prompt_key=detail["system_prompt_key"],
             usage=_build_usage_metrics(detail),
             tool_names=detail["tool_names"],
+            response_tool_calls=_parse_response_tool_calls(detail.get("response_tool_calls")),
             pair=RequestResponsePair(request=detail["request"], response=detail["response"]),
         )
 

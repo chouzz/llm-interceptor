@@ -102,3 +102,105 @@ def test_provider_stream_merge_and_non_streaming_normalization() -> None:
     }
     normalized = normalize_non_streaming_response(raw_array_resp)
     assert normalized["body"]["candidates"][0]["content"]["parts"] == [{"text": "ab"}]
+
+
+def test_extract_response_tool_calls_all_providers() -> None:
+    from lli.providers import extract_response_tool_calls, extract_response_tool_names
+
+    # OpenAI Chat (preserves order and duplicate names)
+    openai_chat = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "read_file", "arguments": '{"path": "a.py"}'},
+                        },
+                        {
+                            "id": "call_2",
+                            "type": "function",
+                            "function": {"name": "read_file", "arguments": '{"path": "b.py"}'},
+                        },
+                    ],
+                }
+            }
+        ]
+    }
+    assert extract_response_tool_calls(openai_chat) == [
+        {"name": "read_file", "id": "call_1", "args_preview": '{"path": "a.py"}'},
+        {"name": "read_file", "id": "call_2", "args_preview": '{"path": "b.py"}'},
+    ]
+    assert extract_response_tool_names(openai_chat) == ["read_file", "read_file"]
+
+    # Anthropic Messages
+    anthropic = {
+        "content": [
+            {"type": "text", "text": "Let me check."},
+            {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "run_command",
+                "input": {"cmd": "pytest"},
+            },
+        ]
+    }
+    assert extract_response_tool_calls(anthropic) == [
+        {"name": "run_command", "id": "toolu_1", "args_preview": '{"cmd": "pytest"}'},
+    ]
+
+    # OpenAI Responses
+    responses = {
+        "output": [
+            {
+                "type": "function_call",
+                "call_id": "fc_1",
+                "name": "search_code",
+                "arguments": '{"query": "foo"}',
+            }
+        ]
+    }
+    assert extract_response_tool_calls(responses) == [
+        {"name": "search_code", "id": "fc_1", "args_preview": '{"query": "foo"}'},
+    ]
+
+    # Gemini
+    gemini = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {"functionCall": {"name": "lookup", "args": {"key": "k1"}}},
+                    ]
+                }
+            }
+        ]
+    }
+    assert extract_response_tool_calls(gemini) == [
+        {"name": "lookup", "args_preview": '{"key": "k1"}'},
+    ]
+
+
+def test_extract_response_tool_calls_truncates_long_args() -> None:
+    from lli.providers import extract_response_tool_calls
+    from lli.providers.base import TOOL_CALL_ARGS_PREVIEW_LIMIT
+
+    body = {
+        "content": [
+            {
+                "type": "tool_use",
+                "id": "toolu_big",
+                "name": "write_file",
+                "input": {"content": "x" * 1000},
+            }
+        ]
+    }
+    calls = extract_response_tool_calls(body)
+    assert len(calls) == 1
+    assert calls[0]["name"] == "write_file"
+    assert calls[0]["id"] == "toolu_big"
+    assert calls[0]["args_truncated"] is True
+    assert len(calls[0]["args_preview"]) == TOOL_CALL_ARGS_PREVIEW_LIMIT
+    assert calls[0]["args_preview"].endswith("…")

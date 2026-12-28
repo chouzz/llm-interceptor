@@ -7,6 +7,7 @@ from collections import defaultdict
 from typing import Any
 
 from lli.providers.base import (
+    build_response_tool_call,
     build_stream_response_record,
     clean_model_name,
     extract_first_chunk_envelope,
@@ -172,19 +173,28 @@ class AnthropicProvider:
         return names
 
     def extract_response_tool_names(self, body: object) -> list[str]:
+        return [tc["name"] for tc in self.extract_response_tool_calls(body)]
+
+    def extract_response_tool_calls(self, body: object) -> list[dict[str, Any]]:
         if not isinstance(body, dict):
             return []
         content = body.get("content")
         if not isinstance(content, list):
             return []
-        names: list[str] = []
+        calls: list[dict[str, Any]] = []
         for block in content:
             if not isinstance(block, dict) or block.get("type") != "tool_use":
                 continue
             name = block.get("name")
             if isinstance(name, str) and name.strip():
-                names.append(name)
-        return names
+                calls.append(
+                    build_response_tool_call(
+                        name,
+                        call_id=block.get("id"),
+                        args=block.get("input"),
+                    )
+                )
+        return calls
 
     def extract_response_model(self, body: object) -> str | None:
         if not isinstance(body, dict):
