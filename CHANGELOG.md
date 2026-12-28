@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-28
+
+### Added
+
+- **Response tool calls on request cards** - Extracted lightweight response tool call summaries (with truncated argument previews) across OpenAI Chat, OpenAI Responses, Anthropic, and Gemini, added SQLite schema v3 (`response_tool_calls_json`) with batched migration backfill, exposed `response_tool_calls` in session APIs, and rendered inline tool call badges (`+N` for parallel calls) with a scrollable hover popover in the Requests list (#157)
+- **Cache token usage and hit rate chart** - Exposed cache token metrics in the session API and added cache token breakdown and hit rate visualization in the Web UI (#158)
+
+### Fixed
+
+- **Requests header badge wrapping** - Prevented the request count, total duration, and `failed` badges in the Requests pane header from wrapping onto two lines when the session name is long or the pane is narrow (#156)
+
 ## [3.3.0] - 2026-12-25
 
 ### Added
