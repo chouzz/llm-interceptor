@@ -1213,3 +1213,73 @@ def test_v2_migration_backfills_anthropic_cache_tokens(tmp_path: Path) -> None:
         assert exchanges[0]["total_tokens"] == 220
     finally:
         migrated.close()
+
+
+def test_v3_migration_backfills_response_tool_calls(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "legacy_v2.db"
+    store = TraceStore(db_path)
+    store.close()
+
+    resp_record = {
+        "type": "response",
+        "request_id": "ex-v2",
+        "status_code": 200,
+        "body": {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "read_file",
+                    "input": {"path": "README.md"},
+                }
+            ]
+        },
+    }
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO sessions (
+                id, started_at, status, request_count, total_tokens, created_at, updated_at
+            )
+            VALUES ('sess-v2', '2026-12-08T12:00:00Z', 'completed', 1, 0, 1.0, 1.0)
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO exchanges (
+                id, session_id, sequence_num, sequence_id, timestamp, provider,
+                has_response, created_at
+            )
+            VALUES ('ex-v2', 'sess-v2', 1, '001', '2026-12-08T12:00:00Z', 'anthropic', 1, 1.0)
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO exchange_payloads (exchange_id, response_json, payload_encoding)
+            VALUES ('ex-v2', ?, 'json')
+            """,
+            (json.dumps(resp_record),),
+        )
+        conn.execute("UPDATE exchanges SET response_tool_calls_json = '[]'")
+        conn.execute("PRAGMA user_version = 2")
+        conn.commit()
+    finally:
+        conn.close()
+
+    migrated = TraceStore(db_path)
+    try:
+        exchanges = migrated.get_session_exchanges("sess-v2")
+        assert len(exchanges) == 1
+        assert exchanges[0]["response_tool_calls"] == [
+            {
+                "name": "read_file",
+                "id": "toolu_1",
+                "args_preview": '{"path": "README.md"}',
+            }
+        ]
+    finally:
+        migrated.close()

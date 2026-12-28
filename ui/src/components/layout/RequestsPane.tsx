@@ -10,9 +10,10 @@ import {
   Filter,
   MessageCircle,
   Pencil,
+  Wrench,
   X,
 } from 'lucide-react';
-import type { AnnotationData, NormalizedExchange } from '../../types';
+import type { AnnotationData, NormalizedExchange, ResponseToolCall } from '../../types';
 import { formatDuration, formatTimestamp } from '../../utils';
 import { stringToColor } from '../../utils/ui';
 import { Tooltip } from '../common/Tooltip';
@@ -607,6 +608,11 @@ const RequestItem = React.memo<{
           </div>
         </div>
 
+        {/* Response Tool Calls - compact summary with hover details */}
+        {exchange.responseToolCalls.length > 0 && (
+          <ToolCallsInline toolCalls={exchange.responseToolCalls} isSelected={isSelected} />
+        )}
+
         {/* Note Section - inside the card */}
         {!isEditingRequest && hasRequestNote && (
           <Tooltip text={requestNote}>
@@ -706,5 +712,117 @@ const TokenUsageInline: React.FC<{
           document.body
         )}
     </span>
+  );
+};
+
+const MAX_TOOL_CALLS_IN_TOOLTIP = 12;
+
+// Compact inline display of response tool calls with hover popover showing full list & args preview
+const ToolCallsInline: React.FC<{
+  toolCalls: ResponseToolCall[];
+  isSelected: boolean;
+}> = ({ toolCalls, isSelected }) => {
+  const [showTooltip, setShowTooltip] = useState(false);
+  const [tooltipPos, setTooltipPos] = useState<{ left: number; top?: number; bottom?: number }>({
+    left: 0,
+    top: 0,
+  });
+
+  const handleMouseEnter = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const maxWidth = 384; // matches max-w-sm
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - maxWidth - 8));
+    const spaceBelow = window.innerHeight - rect.bottom;
+    if (spaceBelow < 240 && rect.top > spaceBelow) {
+      setTooltipPos({ left, bottom: window.innerHeight - rect.top + 6 });
+    } else {
+      setTooltipPos({ left, top: rect.bottom + 6 });
+    }
+    setShowTooltip(true);
+  };
+
+  const handleMouseLeave = () => {
+    setShowTooltip(false);
+  };
+
+  const firstCall = toolCalls[0];
+  const extraCount = toolCalls.length - 1;
+  const visibleCalls = toolCalls.slice(0, MAX_TOOL_CALLS_IN_TOOLTIP);
+  const hiddenCount = toolCalls.length - visibleCalls.length;
+  const hasTruncated = visibleCalls.some((tc) => tc.args_truncated);
+
+  return (
+    <div
+      className="mt-1.5 pl-2 flex items-center gap-1.5 min-w-0"
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+    >
+      <span
+        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono min-w-0 max-w-full border ${
+          isSelected
+            ? 'bg-indigo-100/80 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-700/60'
+            : 'bg-indigo-50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 border-indigo-200/70 dark:border-indigo-900/50'
+        }`}
+      >
+        <Wrench size={9} className="flex-shrink-0" />
+        <span className="truncate">{firstCall.name}</span>
+      </span>
+      {extraCount > 0 && (
+        <span className="flex-shrink-0 whitespace-nowrap text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+          +{extraCount}
+        </span>
+      )}
+      {showTooltip &&
+        createPortal(
+          <div
+            className="fixed z-50 pointer-events-none w-[384px] max-w-[calc(100vw-16px)] p-2.5 text-xs bg-slate-900 dark:bg-slate-800 text-slate-100 rounded-lg shadow-xl border border-slate-700/80"
+            style={{
+              left: tooltipPos.left,
+              top: tooltipPos.top,
+              bottom: tooltipPos.bottom,
+            }}
+          >
+            <div className="flex items-center justify-between mb-2 pb-1.5 border-b border-slate-700">
+              <span className="font-semibold text-indigo-300 inline-flex items-center gap-1.5">
+                <Wrench size={11} />
+                Tool calls ({toolCalls.length})
+              </span>
+            </div>
+            <div className="flex flex-col gap-2 max-h-[320px] overflow-hidden">
+              {visibleCalls.map((tc, idx) => (
+                <div key={`${tc.id || tc.name}-${idx}`} className="flex flex-col gap-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-amber-300 truncate">
+                      {toolCalls.length > 1 ? `${idx + 1}. ` : ''}
+                      {tc.name}
+                    </span>
+                    {tc.id && (
+                      <span className="font-mono text-[10px] text-slate-400 truncate max-w-[140px]">
+                        {tc.id}
+                      </span>
+                    )}
+                  </div>
+                  {tc.args_preview && (
+                    <pre className="font-mono text-[10px] leading-snug text-slate-300 bg-slate-950/60 px-1.5 py-1 rounded whitespace-pre-wrap break-all line-clamp-3">
+                      {tc.args_preview}
+                    </pre>
+                  )}
+                </div>
+              ))}
+              {hiddenCount > 0 && (
+                <div className="text-[10px] text-slate-400 italic">
+                  ...and {hiddenCount} more tool call{hiddenCount > 1 ? 's' : ''}
+                </div>
+              )}
+            </div>
+            {(hasTruncated || hiddenCount > 0) && (
+              <div className="mt-2 pt-1.5 border-t border-slate-700 text-[10px] text-slate-400">
+                Click request to view full arguments
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
+    </div>
   );
 };

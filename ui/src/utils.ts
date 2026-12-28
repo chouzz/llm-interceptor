@@ -633,6 +633,7 @@ const normalizeExchangePair = (
     systemPromptKey?: string;
     usage?: ExchangeDetail['usage'];
     toolNames?: string[];
+    responseToolCalls?: ExchangeDetail['response_tool_calls'];
   }
 ): NormalizedExchange | null => {
   if (!pair.request) return null;
@@ -766,6 +767,7 @@ const normalizeExchangePair = (
       model,
       systemPromptKey,
       toolNames: backendMeta?.toolNames || [],
+      responseToolCalls: backendMeta?.responseToolCalls || [],
       hasFullDetails: true,
       systemPrompt: system,
       messages,
@@ -792,6 +794,7 @@ export const normalizeSessionOverview = (overview: SessionOverview): Session => 
     model: exchange.model || 'unknown-model',
     systemPromptKey: exchange.system_prompt_key || '',
     toolNames: exchange.tool_names || [],
+    responseToolCalls: exchange.response_tool_calls || [],
     hasFullDetails: false,
     systemPrompt: undefined,
     messages: [],
@@ -833,6 +836,7 @@ export const normalizeExchangeDetail = (detail: ExchangeDetail, sessionId: strin
     systemPromptKey: detail.system_prompt_key,
     usage: detail.usage,
     toolNames: detail.tool_names,
+    responseToolCalls: detail.response_tool_calls,
   });
   if (!normalized) return null;
   normalized.id = detail.id || normalized.id;
@@ -851,6 +855,10 @@ export const mergeExchangeDetail = (
           ...detailedExchange,
           systemPromptKey: exchange.systemPromptKey || detailedExchange.systemPromptKey,
           toolNames: exchange.toolNames.length > 0 ? exchange.toolNames : detailedExchange.toolNames,
+          responseToolCalls:
+            detailedExchange.responseToolCalls.length > 0
+              ? detailedExchange.responseToolCalls
+              : exchange.responseToolCalls,
           hasFullDetails: true,
         }
       : exchange

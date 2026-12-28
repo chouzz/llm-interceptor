@@ -10,6 +10,7 @@ from typing import Any
 from lli.models import ToolCall
 from lli.providers.anthropic import ANTHROPIC_EVENT_TYPES
 from lli.providers.base import (
+    build_response_tool_call,
     build_stream_response_record,
     clean_model_name,
     extract_first_chunk_envelope,
@@ -428,18 +429,21 @@ class GeminiProvider:
         return names
 
     def extract_response_tool_names(self, body: object) -> list[str]:
+        return [tc["name"] for tc in self.extract_response_tool_calls(body)]
+
+    def extract_response_tool_calls(self, body: object) -> list[dict[str, Any]]:
         if isinstance(body, list):
-            names: list[str] = []
+            calls: list[dict[str, Any]] = []
             for item in body:
-                names.extend(self.extract_response_tool_names(item))
-            return names
+                calls.extend(self.extract_response_tool_calls(item))
+            return calls
         if not isinstance(body, dict):
             return []
         inner = unwrap_gemini_response(body)
         candidates = inner.get("candidates")
         if not isinstance(candidates, list):
             return []
-        names = []
+        calls = []
         for cand in candidates:
             if not isinstance(cand, dict):
                 continue
@@ -456,8 +460,14 @@ class GeminiProvider:
                 if isinstance(fc, dict):
                     name = fc.get("name")
                     if isinstance(name, str) and name.strip():
-                        names.append(name)
-        return names
+                        calls.append(
+                            build_response_tool_call(
+                                name,
+                                call_id=fc.get("id"),
+                                args=fc.get("args"),
+                            )
+                        )
+        return calls
 
     def extract_response_model(self, body: object) -> str | None:
         if isinstance(body, list):

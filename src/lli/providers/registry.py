@@ -148,14 +148,19 @@ def extract_request_tool_names(body: object, url: str | None = None) -> list[str
 
 def extract_response_tool_names(body: object) -> list[str]:
     """Collect tool-use names emitted by the model response."""
+    return [tc["name"] for tc in extract_response_tool_calls(body)]
+
+
+def extract_response_tool_calls(body: object) -> list[dict[str, Any]]:
+    """Collect lightweight tool call summaries emitted by the model response."""
     if isinstance(body, list):
-        return _GEMINI.extract_response_tool_names(body)
+        return _GEMINI.extract_response_tool_calls(body)
     if not isinstance(body, dict):
         return []
     for provider in (_OPENAI_CHAT, _OPENAI_RESPONSES, _ANTHROPIC, _GEMINI):
-        names = provider.extract_response_tool_names(body)
-        if names:
-            return names
+        calls = provider.extract_response_tool_calls(body)
+        if calls:
+            return calls
     return []
 
 
@@ -190,6 +195,7 @@ __all__ = [
     "extract_request_model",
     "extract_request_tool_names",
     "extract_response_model",
+    "extract_response_tool_calls",
     "extract_response_tool_names",
     "extract_response_usage_dict",
     "extract_system_prompt_key",

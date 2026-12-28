@@ -60,6 +60,10 @@ class Provider(Protocol):
         """Collect tool names emitted in a response body."""
         ...
 
+    def extract_response_tool_calls(self, body: object) -> list[dict[str, Any]]:
+        """Collect lightweight tool call summaries emitted in a response body."""
+        ...
+
     def extract_response_model(self, body: object) -> str | None:
         """Extract the model name from a response body."""
         ...
@@ -109,6 +113,54 @@ def stringify_content(value: object) -> str:
 def hash_system_prompt(raw_text: str) -> str:
     """Hash non-empty system prompt text with SHA-1."""
     return hashlib.sha1(raw_text.encode("utf-8")).hexdigest() if raw_text else ""
+
+
+TOOL_CALL_ARGS_PREVIEW_LIMIT = 300
+
+
+def format_tool_args_preview(
+    args: object,
+    max_chars: int = TOOL_CALL_ARGS_PREVIEW_LIMIT,
+) -> tuple[str, bool]:
+    """Serialize tool call arguments to a compact preview string and truncation flag."""
+    if args is None:
+        return "", False
+    if isinstance(args, str):
+        raw = args.strip()
+        if not raw:
+            return "", False
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            text = raw
+        else:
+            text = json.dumps(parsed, ensure_ascii=False)
+    elif isinstance(args, dict | list):
+        text = json.dumps(args, ensure_ascii=False)
+    else:
+        text = str(args)
+
+    if len(text) > max_chars:
+        return text[: max_chars - 1] + "…", True
+    return text, False
+
+
+def build_response_tool_call(
+    name: str,
+    *,
+    call_id: object = None,
+    args: object = None,
+) -> dict[str, Any]:
+    """Build a normalized lightweight response tool call summary dict."""
+    args_preview, truncated = format_tool_args_preview(args)
+    entry: dict[str, Any] = {"name": name.strip()}
+    if isinstance(call_id, str) and call_id.strip():
+        entry["id"] = call_id.strip()
+    if args_preview:
+        entry["args_preview"] = args_preview
+    if truncated:
+        entry["args_truncated"] = True
+    return entry
 
 
 def extract_first_chunk_envelope(

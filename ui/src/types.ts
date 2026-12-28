@@ -60,6 +60,13 @@ export interface UsageMetrics {
   total_tokens: number;
 }
 
+export interface ResponseToolCall {
+  name: string;
+  id?: string | null;
+  args_preview?: string;
+  args_truncated?: boolean;
+}
+
 export interface ExchangeSummary {
   id: string;
   sequence_id: string;
@@ -74,6 +81,7 @@ export interface ExchangeSummary {
   usage?: UsageMetrics;
   has_response: boolean;
   tool_names: string[];
+  response_tool_calls?: ResponseToolCall[];
 }
 
 export interface SessionOverview {
@@ -89,6 +97,7 @@ export interface ExchangeDetail {
   system_prompt_key?: string;
   usage?: UsageMetrics | null;
   tool_names?: string[];
+  response_tool_calls?: ResponseToolCall[];
   pair: RequestResponsePair;
 }
 
@@ -136,6 +145,7 @@ export interface NormalizedExchange {
   model: string;
   systemPromptKey: string;
   toolNames: string[];
+  responseToolCalls: ResponseToolCall[];
   hasFullDetails: boolean;
 
   // Grouped Data
