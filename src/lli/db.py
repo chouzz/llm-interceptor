@@ -1319,6 +1319,7 @@ class TraceStore:
                     e.id, e.sequence_id, e.provider, e.model,
                     e.system_prompt_key, e.tool_names_json,
                     e.input_tokens, e.output_tokens, e.total_tokens,
+                    e.cache_read_tokens, e.cache_write_tokens,
                     p.request_json, p.response_json
                 FROM exchanges e
                 LEFT JOIN exchange_payloads p ON p.exchange_id = e.id
@@ -1343,6 +1344,8 @@ class TraceStore:
             "input_tokens": row["input_tokens"],
             "output_tokens": row["output_tokens"],
             "total_tokens": row["total_tokens"],
+            "cache_read_tokens": row["cache_read_tokens"],
+            "cache_write_tokens": row["cache_write_tokens"],
             "request": req if isinstance(req, dict) else None,
             "response": resp if isinstance(resp, dict) else None,
         }

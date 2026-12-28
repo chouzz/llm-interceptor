@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Any, Protocol, runtime_checkable
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_serializer
 
 
 class UsageMetrics(BaseModel):
@@ -15,6 +15,17 @@ class UsageMetrics(BaseModel):
     input_tokens: int
     output_tokens: int
     total_tokens: int
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: Any) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if data.get("cache_read_tokens") is None:
+            data.pop("cache_read_tokens", None)
+        if data.get("cache_write_tokens") is None:
+            data.pop("cache_write_tokens", None)
+        return data
 
 
 @runtime_checkable

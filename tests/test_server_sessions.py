@@ -549,6 +549,7 @@ def test_api_sessions_support_gemini_ai_studio_payloads(tmp_path: Path) -> None:
             "input_tokens": 100,
             "output_tokens": 100,
             "total_tokens": 200,
+            "cache_read_tokens": 25,
         }
     finally:
         provider.close()
@@ -1304,6 +1305,14 @@ def test_exchange_detail_includes_normalized_metadata(tmp_path: Path) -> None:
         assert summary["model"] == "claude-sonnet-4-5"
 
         detail = client.get(f"/api/sessions/{sid}/exchanges/{summary['sequence_id']}")
+        assert summary["usage"] == {
+            "input_tokens": 100,
+            "output_tokens": 25,
+            "total_tokens": 175,
+            "cache_read_tokens": 50,
+        }
+
+        detail = client.get(f"/api/sessions/{sid}/exchanges/{summary['sequence_id']}")
         assert detail.status_code == 200
         payload = detail.json()
         assert payload["provider"] == "anthropic"
@@ -1314,6 +1323,7 @@ def test_exchange_detail_includes_normalized_metadata(tmp_path: Path) -> None:
             "input_tokens": 100,
             "output_tokens": 25,
             "total_tokens": 175,
+            "cache_read_tokens": 50,
         }
     finally:
         provider.close()
