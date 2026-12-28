@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Box,
   ChevronDown,
+  Database,
   FileJson,
   LineChart as LineChartIcon,
   MessageSquare,
@@ -19,6 +20,7 @@ import {
   Brush,
   CartesianGrid,
   ComposedChart,
+  Legend,
   Line,
   LineChart,
   ResponsiveContainer,
@@ -28,6 +30,7 @@ import {
   YAxis,
 } from 'recharts';
 import type { NormalizedExchange } from '../../types';
+import { computeCacheBreakdown } from '../../utils/cache';
 import { extractTextContent, safeJSONStringify } from '../../utils/ui';
 import { ChatBubble } from '../chat/ChatBubble';
 import { CopyButton } from '../common/CopyButton';
@@ -49,6 +52,8 @@ const DEFAULT_BRUSH_VISIBLE_POINTS = 50;
 const formatSecondsFromMs = (ms: number, maximumFractionDigits = 3) =>
   (ms / 1000).toLocaleString(undefined, { maximumFractionDigits });
 const formatInteger = (value: number) => value.toLocaleString();
+const formatPercent = (value: number, maximumFractionDigits = 1) =>
+  `${value.toLocaleString(undefined, { maximumFractionDigits })}%`;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 const asToolName = (value: unknown) =>
@@ -81,6 +86,10 @@ export const ExchangeDetailsPane: React.FC<{
     endIndex: number;
   } | null>(null);
   const [tokenBrushRange, setTokenBrushRange] = useState<{
+    startIndex: number;
+    endIndex: number;
+  } | null>(null);
+  const [cacheBrushRange, setCacheBrushRange] = useState<{
     startIndex: number;
     endIndex: number;
   } | null>(null);
@@ -200,6 +209,60 @@ export const ExchangeDetailsPane: React.FC<{
     };
   }, [sessionExchanges, shouldComputeStats]);
 
+  const cacheChartData = useMemo(
+    () =>
+      shouldComputeStats
+        ? sessionExchanges.map((exchange, index) => {
+            const breakdown = computeCacheBreakdown(exchange.usage, exchange.provider);
+            return {
+              id: exchange.id,
+              requestIndex: index + 1,
+              hasCacheData: breakdown.hasCacheData,
+              cacheReadTokens: breakdown.cacheReadTokens,
+              cacheWriteTokens: breakdown.cacheWriteTokens,
+              uncachedInputTokens: breakdown.uncachedInputTokens,
+              totalPromptTokens: breakdown.totalPromptTokens,
+              cacheHitRate: breakdown.cacheHitRate,
+            };
+          })
+        : [],
+    [sessionExchanges, shouldComputeStats]
+  );
+
+  const hasAnyCacheData = useMemo(
+    () => cacheChartData.some((row) => row.hasCacheData),
+    [cacheChartData]
+  );
+
+  const cacheSummary = useMemo(() => {
+    if (!shouldComputeStats || cacheChartData.length === 0) {
+      return {
+        totalCacheRead: 0,
+        totalCacheWrite: 0,
+        totalUncachedInput: 0,
+        totalPrompt: 0,
+        cacheHitRate: 0,
+      };
+    }
+
+    const totals = cacheChartData.reduce(
+      (acc, row) => {
+        acc.totalCacheRead += row.cacheReadTokens;
+        acc.totalCacheWrite += row.cacheWriteTokens;
+        acc.totalUncachedInput += row.uncachedInputTokens;
+        acc.totalPrompt += row.totalPromptTokens;
+        return acc;
+      },
+      { totalCacheRead: 0, totalCacheWrite: 0, totalUncachedInput: 0, totalPrompt: 0 }
+    );
+
+    return {
+      ...totals,
+      cacheHitRate:
+        totals.totalPrompt > 0 ? (totals.totalCacheRead / totals.totalPrompt) * 100 : 0,
+    };
+  }, [cacheChartData, shouldComputeStats]);
+
   const toolTimelineData = useMemo(() => {
     if (!shouldComputeStats) {
       return [];
@@ -284,6 +347,7 @@ export const ExchangeDetailsPane: React.FC<{
     if (sessionExchanges.length === 0) {
       setLatencyBrushRange(null);
       setTokenBrushRange(null);
+      setCacheBrushRange(null);
       setToolBrushRange(null);
       return;
     }
@@ -292,6 +356,7 @@ export const ExchangeDetailsPane: React.FC<{
     const startIndex = Math.max(0, sessionExchanges.length - DEFAULT_BRUSH_VISIBLE_POINTS);
     setLatencyBrushRange({ startIndex, endIndex });
     setTokenBrushRange({ startIndex, endIndex });
+    setCacheBrushRange({ startIndex, endIndex });
   }, [sessionExchanges]);
 
   useEffect(() => {
@@ -321,6 +386,16 @@ export const ExchangeDetailsPane: React.FC<{
         return;
       }
       setTokenBrushRange({ startIndex: range.startIndex, endIndex: range.endIndex });
+    },
+    []
+  );
+
+  const handleCacheBrushChange = useCallback(
+    (range: { startIndex?: number; endIndex?: number }) => {
+      if (typeof range.startIndex !== 'number' || typeof range.endIndex !== 'number') {
+        return;
+      }
+      setCacheBrushRange({ startIndex: range.startIndex, endIndex: range.endIndex });
     },
     []
   );
@@ -370,7 +445,7 @@ export const ExchangeDetailsPane: React.FC<{
                 <span className="text-xs font-bold text-slate-500 dark:text-slate-400 bg-gray-100 dark:bg-slate-800 px-2 py-0.5 rounded border border-gray-200 dark:border-slate-700 font-mono">
                   {currentExchange.model}
                 </span>
-                <TokenBadge usage={currentExchange.usage} />
+                <TokenBadge usage={currentExchange.usage} provider={currentExchange.provider} />
               </div>
             </div>
             <div className="flex max-w-full overflow-x-auto bg-gray-100 dark:bg-slate-800/80 p-1 rounded-lg border border-gray-200 dark:border-slate-700">
@@ -753,6 +828,202 @@ export const ExchangeDetailsPane: React.FC<{
                       </p>
                     </div>
                   </div>
+
+                  <div className="mt-6">
+                    <div className="flex items-center justify-between mb-4">
+                      <h3 className="text-sm font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2">
+                        <Database size={16} className="text-emerald-500" />
+                        Request Cache Token Usage
+                      </h3>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        Y: Prompt Tokens / Hit Rate (%) · X: Request #
+                      </span>
+                    </div>
+
+                    {cacheChartData.length > 0 && hasAnyCacheData ? (
+                      <div className="rounded-lg border border-gray-100 dark:border-slate-800 bg-gray-50 dark:bg-slate-900/30 p-3 h-[340px]">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <ComposedChart
+                            data={cacheChartData}
+                            margin={{ top: 14, right: 16, left: 8, bottom: 12 }}
+                            barCategoryGap={0}
+                            barGap={0}
+                          >
+                            <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.3} />
+                            <XAxis
+                              dataKey="requestIndex"
+                              tick={{ fontSize: 11, fill: '#64748b' }}
+                              tickLine={false}
+                              axisLine={{ stroke: '#94a3b8', strokeOpacity: 0.3 }}
+                              minTickGap={20}
+                            />
+                            <YAxis
+                              yAxisId="tokens"
+                              tick={{ fontSize: 11, fill: '#64748b' }}
+                              tickLine={false}
+                              axisLine={{ stroke: '#94a3b8', strokeOpacity: 0.3 }}
+                              tickFormatter={(value: number) => formatInteger(value)}
+                              width={72}
+                              label={{
+                                value: 'Prompt Tokens',
+                                angle: -90,
+                                position: 'insideLeft',
+                                offset: -4,
+                                fill: '#64748b',
+                                fontSize: 12,
+                              }}
+                            />
+                            <YAxis
+                              yAxisId="rate"
+                              orientation="right"
+                              domain={[0, 100]}
+                              tick={{ fontSize: 11, fill: '#0891b2' }}
+                              tickLine={false}
+                              axisLine={{ stroke: '#94a3b8', strokeOpacity: 0.3 }}
+                              tickFormatter={(value: number) => `${value}%`}
+                              width={52}
+                              label={{
+                                value: 'Hit Rate (%)',
+                                angle: 90,
+                                position: 'insideRight',
+                                offset: 6,
+                                fill: '#0891b2',
+                                fontSize: 12,
+                              }}
+                            />
+                            <Tooltip
+                              content={({ active, payload, label }) => {
+                                if (!active || !payload || payload.length === 0) {
+                                  return null;
+                                }
+                                const row = payload[0]?.payload as (typeof cacheChartData)[number] | undefined;
+                                if (!row) return null;
+                                return (
+                                  <div className="rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 shadow-lg text-xs font-mono">
+                                    <div className="font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+                                      Request #{String(label ?? '-')}
+                                    </div>
+                                    <div className="flex flex-col gap-1">
+                                      <div className="flex items-center justify-between gap-4">
+                                        <span className="text-cyan-600 dark:text-cyan-400">Hit Rate:</span>
+                                        <span className="font-bold text-slate-800 dark:text-slate-100">
+                                          {formatPercent(row.cacheHitRate, 1)}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center justify-between gap-4">
+                                        <span className="text-emerald-600 dark:text-emerald-400">Cache Read:</span>
+                                        <span className="text-slate-800 dark:text-slate-100">
+                                          {formatInteger(row.cacheReadTokens)}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center justify-between gap-4">
+                                        <span className="text-amber-600 dark:text-amber-400">Cache Write:</span>
+                                        <span className="text-slate-800 dark:text-slate-100">
+                                          {formatInteger(row.cacheWriteTokens)}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center justify-between gap-4">
+                                        <span className="text-slate-500 dark:text-slate-400">Uncached Input:</span>
+                                        <span className="text-slate-800 dark:text-slate-100">
+                                          {formatInteger(row.uncachedInputTokens)}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center justify-between gap-4 border-t border-gray-200 dark:border-slate-700 pt-1 mt-0.5">
+                                        <span className="text-slate-600 dark:text-slate-300">Total Prompt:</span>
+                                        <span className="font-bold text-slate-800 dark:text-slate-100">
+                                          {formatInteger(row.totalPromptTokens)}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              }}
+                            />
+                            <Legend wrapperStyle={{ fontSize: 11 }} />
+                            <Bar
+                              yAxisId="tokens"
+                              dataKey="cacheReadTokens"
+                              name="Cache Read"
+                              stackId="prompt"
+                              fill="#10b981"
+                              isAnimationActive={false}
+                            />
+                            <Bar
+                              yAxisId="tokens"
+                              dataKey="cacheWriteTokens"
+                              name="Cache Write"
+                              stackId="prompt"
+                              fill="#f59e0b"
+                              isAnimationActive={false}
+                            />
+                            <Bar
+                              yAxisId="tokens"
+                              dataKey="uncachedInputTokens"
+                              name="Uncached Input"
+                              stackId="prompt"
+                              fill="#94a3b8"
+                              isAnimationActive={false}
+                            />
+                            <Line
+                              yAxisId="rate"
+                              type="linear"
+                              dataKey="cacheHitRate"
+                              name="Hit Rate (%)"
+                              stroke="#06b6d4"
+                              strokeWidth={2}
+                              dot={{ r: 2.5, strokeWidth: 1, fill: '#06b6d4' }}
+                              activeDot={{ r: 4 }}
+                              isAnimationActive={false}
+                            />
+                            {cacheBrushRange && (
+                              <Brush
+                                dataKey="requestIndex"
+                                height={30}
+                                travellerWidth={10}
+                                stroke="#10b981"
+                                startIndex={cacheBrushRange.startIndex}
+                                endIndex={cacheBrushRange.endIndex}
+                                onChange={handleCacheBrushChange}
+                              />
+                            )}
+                          </ComposedChart>
+                        </ResponsiveContainer>
+                      </div>
+                    ) : (
+                      <div className="rounded-lg border border-dashed border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-900/20 text-sm text-slate-500 italic text-center py-8">
+                        No cache token data reported by the provider in this session.
+                      </div>
+                    )}
+                  </div>
+
+                  {hasAnyCacheData && (
+                    <div className="grid grid-cols-4 gap-3 mt-5">
+                      <div className="rounded-lg border border-gray-200 dark:border-slate-700 p-3 bg-white dark:bg-slate-900/40">
+                        <p className="text-xs text-slate-500 dark:text-slate-400">Cache Hit Rate</p>
+                        <p className={`text-lg font-semibold ${cacheSummary.cacheHitRate > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-800 dark:text-slate-100'}`}>
+                          {formatPercent(cacheSummary.cacheHitRate, 1)}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-gray-200 dark:border-slate-700 p-3 bg-white dark:bg-slate-900/40">
+                        <p className="text-xs text-slate-500 dark:text-slate-400">Cache Read</p>
+                        <p className="text-lg font-semibold text-slate-800 dark:text-slate-100">
+                          {formatInteger(cacheSummary.totalCacheRead)}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-gray-200 dark:border-slate-700 p-3 bg-white dark:bg-slate-900/40">
+                        <p className="text-xs text-slate-500 dark:text-slate-400">Cache Write</p>
+                        <p className="text-lg font-semibold text-slate-800 dark:text-slate-100">
+                          {formatInteger(cacheSummary.totalCacheWrite)}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-gray-200 dark:border-slate-700 p-3 bg-white dark:bg-slate-900/40">
+                        <p className="text-xs text-slate-500 dark:text-slate-400">Uncached Input</p>
+                        <p className="text-lg font-semibold text-slate-800 dark:text-slate-100">
+                          {formatInteger(cacheSummary.totalUncachedInput)}
+                        </p>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="mt-6">
                     <div className="flex items-center justify-between mb-4">

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { AnnotationData, NormalizedExchange } from '../../types';
 import { formatDuration, formatTimestamp } from '../../utils';
+import { computeCacheBreakdown } from '../../utils/cache';
 import { stringToColor } from '../../utils/ui';
 import { Tooltip } from '../common/Tooltip';
 
@@ -582,7 +583,11 @@ const RequestItem = React.memo<{
           </div>
           <div className="flex items-center gap-1.5 flex-shrink-0">
             {exchange.usage && (
-              <TokenUsageInline usage={exchange.usage} isSelected={isSelected} />
+              <TokenUsageInline
+                usage={exchange.usage}
+                provider={exchange.provider}
+                isSelected={isSelected}
+              />
             )}
             {exchange.latencyMs > 0 && (
               <span className={`${isSelected ? 'dark:text-slate-300' : 'text-slate-500 dark:text-slate-600'}`}>
@@ -652,12 +657,20 @@ const RequestItem = React.memo<{
 
 // Inline token usage display with hover tooltip showing breakdown
 const TokenUsageInline: React.FC<{
-  usage: { input_tokens: number; output_tokens: number; total_tokens: number };
+  usage: {
+    input_tokens: number;
+    output_tokens: number;
+    total_tokens: number;
+    cache_read_tokens?: number | null;
+    cache_write_tokens?: number | null;
+  };
+  provider?: string;
   isSelected: boolean;
-}> = ({ usage, isSelected }) => {
+}> = ({ usage, provider, isSelected }) => {
   const [showTooltip, setShowTooltip] = useState(false);
   const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 });
   const ref = useRef<HTMLSpanElement>(null);
+  const cache = computeCacheBreakdown(usage, provider);
 
   const handleMouseEnter = (e: React.MouseEvent) => {
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -697,6 +710,24 @@ const TokenUsageInline: React.FC<{
                 <span className="text-purple-300">Completion Tokens:</span>
                 <span className="font-bold">{usage.output_tokens.toLocaleString()}</span>
               </div>
+              {cache.hasCacheData && (
+                <>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-emerald-300">Cache Read:</span>
+                    <span className="font-bold">{cache.cacheReadTokens.toLocaleString()}</span>
+                  </div>
+                  {cache.cacheWriteTokens > 0 && (
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="text-amber-300">Cache Write:</span>
+                      <span className="font-bold">{cache.cacheWriteTokens.toLocaleString()}</span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-cyan-300">Cache Hit Rate:</span>
+                    <span className="font-bold">{cache.cacheHitRate.toFixed(1)}%</span>
+                  </div>
+                </>
+              )}
               <div className="flex items-center justify-between gap-4 border-t border-slate-600 pt-1.5">
                 <span className="text-cyan-300">Total Tokens:</span>
                 <span className="font-bold">{usage.total_tokens.toLocaleString()}</span>

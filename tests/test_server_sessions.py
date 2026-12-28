@@ -549,6 +549,7 @@ def test_api_sessions_support_gemini_ai_studio_payloads(tmp_path: Path) -> None:
             "input_tokens": 100,
             "output_tokens": 100,
             "total_tokens": 200,
+            "cache_read_tokens": 25,
         }
     finally:
         provider.close()
@@ -1304,6 +1305,14 @@ def test_exchange_detail_includes_normalized_metadata(tmp_path: Path) -> None:
         assert summary["model"] == "claude-sonnet-4-5"
 
         detail = client.get(f"/api/sessions/{sid}/exchanges/{summary['sequence_id']}")
+        assert summary["usage"] == {
+            "input_tokens": 100,
+            "output_tokens": 25,
+            "total_tokens": 175,
+            "cache_read_tokens": 50,
+        }
+
+        detail = client.get(f"/api/sessions/{sid}/exchanges/{summary['sequence_id']}")
         assert detail.status_code == 200
         payload = detail.json()
         assert payload["provider"] == "anthropic"
@@ -1314,7 +1323,82 @@ def test_exchange_detail_includes_normalized_metadata(tmp_path: Path) -> None:
             "input_tokens": 100,
             "output_tokens": 25,
             "total_tokens": 175,
+            "cache_read_tokens": 50,
         }
+    finally:
+        provider.close()
+
+
+def test_api_sessions_extract_vllm_created_cache_tokens(tmp_path: Path) -> None:
+    """OpenAI-compatible vLLM payloads expose prompt_tokens_details.created_cache_tokens."""
+    provider = StaticTracesProvider(output_dir=tmp_path)
+    try:
+        sid = "session_20261228_035305_000001"
+        provider.store.create_session(sid, status="completed", started_at="2026-12-28T03:53:05Z")
+        provider.store.record_request(
+            {
+                "type": "request",
+                "id": "req_vllm_1",
+                "timestamp": "2026-12-28T03:53:05Z",
+                "method": "POST",
+                "url": "http://localhost:8000/v1/chat/completions",
+                "body": {
+                    "model": "Qwen-3.8-27B-200k",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+            },
+            session_id=sid,
+        )
+        provider.store.record_response(
+            {
+                "type": "response",
+                "request_id": "req_vllm_1",
+                "timestamp": "2026-12-28T03:53:06Z",
+                "status_code": 200,
+                "latency_ms": 1000.0,
+                "body": {
+                    "object": "chat.completion",
+                    "model": "Qwen-3.8-27B-200k",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "hello"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 17126,
+                        "completion_tokens": 16480,
+                        "total_tokens": 33606,
+                        "prompt_tokens_details": {
+                            "cached_tokens": 0,
+                            "created_cache_tokens": 16640,
+                        },
+                        "completion_tokens_details": {
+                            "reasoning_tokens": 7062,
+                        },
+                    },
+                },
+            },
+            request_id="req_vllm_1",
+            session_id=sid,
+        )
+
+        client = TestClient(create_app(provider))
+        overview = client.get(f"/api/sessions/{sid}")
+        assert overview.status_code == 200
+        summary = overview.json()["exchanges"][0]
+        assert summary["usage"] == {
+            "input_tokens": 17126,
+            "output_tokens": 16480,
+            "total_tokens": 33606,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 16640,
+        }
+
+        detail = client.get(f"/api/sessions/{sid}/exchanges/{summary['sequence_id']}")
+        assert detail.status_code == 200
+        assert detail.json()["usage"] == summary["usage"]
     finally:
         provider.close()
 

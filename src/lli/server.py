@@ -321,12 +321,16 @@ def _build_usage_metrics(row: dict[str, Any]) -> UsageMetrics | None:
     inp = row.get("input_tokens")
     out = row.get("output_tokens")
     tot = row.get("total_tokens")
+    cache_read = row.get("cache_read_tokens")
+    cache_write = row.get("cache_write_tokens")
     if inp is None and out is None and tot is None:
         return None
     return UsageMetrics(
         input_tokens=int(inp or 0),
         output_tokens=int(out or 0),
         total_tokens=int(tot or 0),
+        cache_read_tokens=int(cache_read) if cache_read is not None else None,
+        cache_write_tokens=int(cache_write) if cache_write is not None else None,
     )
 
 

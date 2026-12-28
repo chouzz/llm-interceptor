@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Any, Protocol, runtime_checkable
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_serializer
 
 
 class UsageMetrics(BaseModel):
@@ -15,6 +15,17 @@ class UsageMetrics(BaseModel):
     input_tokens: int
     output_tokens: int
     total_tokens: int
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: Any) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if data.get("cache_read_tokens") is None:
+            data.pop("cache_read_tokens", None)
+        if data.get("cache_write_tokens") is None:
+            data.pop("cache_write_tokens", None)
+        return data
 
 
 @runtime_checkable
@@ -221,15 +232,17 @@ def extract_cache_tokens(raw_usage: object) -> tuple[int | None, int | None]:
     if not isinstance(raw_usage, dict):
         return None, None
 
+    details = raw_usage.get("prompt_tokens_details") or raw_usage.get("input_tokens_details")
+
     cache_read = _safe_number(raw_usage.get("cache_read_input_tokens"))
     if cache_read is None:
         cache_read = _safe_number(raw_usage.get("cachedContentTokenCount"))
     if cache_read is None:
         cache_read = _safe_number(raw_usage.get("cached_content_token_count"))
-    if cache_read is None:
-        details = raw_usage.get("prompt_tokens_details") or raw_usage.get("input_tokens_details")
-        if isinstance(details, dict):
-            cache_read = _safe_number(details.get("cached_tokens"))
+    if cache_read is None and isinstance(details, dict):
+        cache_read = _safe_number(details.get("cached_tokens"))
 
     cache_write = _safe_number(raw_usage.get("cache_creation_input_tokens"))
+    if cache_write is None and isinstance(details, dict):
+        cache_write = _safe_number(details.get("created_cache_tokens"))
     return cache_read, cache_write

@@ -58,6 +58,8 @@ export interface UsageMetrics {
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
+  cache_read_tokens?: number | null;
+  cache_write_tokens?: number | null;
 }
 
 export interface ExchangeSummary {
@@ -144,11 +146,7 @@ export interface NormalizedExchange {
   tools?: NormalizedTool[]; // Tools defined in the request
 
   responseContent: unknown; // The answer FROM the model (provider-dependent)
-  usage?: {
-    input_tokens: number;
-    output_tokens: number;
-    total_tokens: number;
-  };
+  usage?: UsageMetrics;
 
   // Original raw data for debugging
   rawRequest: RawRequest;
