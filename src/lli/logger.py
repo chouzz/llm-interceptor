@@ -93,6 +93,16 @@ def get_logger() -> logging.Logger:
     return logging.getLogger(LOGGER_NAME)
 
 
+def update_log_level(level: str) -> None:
+    """Update the active logger and Rich console handler level in place."""
+    numeric_level = getattr(logging, level.upper(), logging.INFO)
+    logger = logging.getLogger(LOGGER_NAME)
+    logger.setLevel(numeric_level)
+    if _rich_handler is not None:
+        _rich_handler.setLevel(numeric_level)
+        _rich_handler.tracebacks_show_locals = level.upper() == "DEBUG"
+
+
 class LogContext:
     """Context manager for temporary log level changes."""
 

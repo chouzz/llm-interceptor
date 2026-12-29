@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from contextlib import redirect_stdout
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -76,6 +77,13 @@ class WatchAddon:
         # Track in-flight requests keyed by id(flow)
         self._in_flight: dict[int, _InFlightFlow] = {}
 
+    def update_config(self, config: LLIConfig) -> None:
+        """Atomically replace filter and masking configuration on the running addon."""
+        new_filter = URLFilter(config.filter)
+        self.config = config
+        self.url_filter = new_filter
+        self.masking_config = config.masking
+
     def request(self, flow: http.HTTPFlow) -> None:
         """Handle an outgoing request."""
         url = flow.request.pretty_url
@@ -140,14 +148,18 @@ class WatchAddon:
         method = flow.request.method
         status_code = flow.response.status_code
 
-        # Determine if we should capture this response
-        should_capture = self.url_filter.should_capture(url, log_url=masked_url)
-
         flow_id = id(flow)
         in_flight = self._in_flight.get(flow_id)
         request_id = in_flight.request_id if in_flight else str(uuid4())
         start_time = in_flight.started_at if in_flight else time.time()
         latency_ms = (time.time() - start_time) * 1000
+        has_active_ticket = in_flight is not None and in_flight.ticket is not None
+
+        # Honor the request's capture decision if a ticket is already open so
+        # mid-flight filter reloads never strand in-flight session counters.
+        should_capture = (
+            True if has_active_ticket else self.url_filter.should_capture(url, log_url=masked_url)
+        )
 
         # Log summary for all responses
         log_request_summary(
@@ -168,7 +180,6 @@ class WatchAddon:
             if in_flight is not None and in_flight.ticket is not None
             else CaptureTicket(request_id=request_id)
         )
-        has_active_ticket = in_flight is not None and in_flight.ticket is not None
         response_handed_off = False
 
         try:
@@ -457,6 +468,30 @@ def _suppress_mitmproxy_logs() -> None:
     mitmproxy_console_logger.propagate = False
 
 
+def apply_proxy_options(master: DumpMaster, config: LLIConfig) -> None:
+    """Apply hot-reloadable mitmproxy options (`ssl_insecure`, `no_proxy`, `upstream_ca_cert`)."""
+    logger = get_logger()
+    updates: dict[str, Any] = {
+        "ssl_insecure": config.proxy.ssl_insecure,
+        "ignore_hosts": list(config.proxy.no_proxy) if config.proxy.no_proxy else [],
+    }
+    if config.proxy.upstream_ca_cert:
+        ca_path = Path(config.proxy.upstream_ca_cert)
+        if not ca_path.exists():
+            raise FileNotFoundError(
+                f"Upstream CA cert path does not exist: {config.proxy.upstream_ca_cert}"
+            )
+        if config.proxy.ssl_insecure:
+            logger.warning(
+                "Upstream CA cert is set but ssl_insecure=true; "
+                "upstream verification will be skipped, reducing benefit of the CA."
+            )
+        updates["ssl_verify_upstream_trusted_ca"] = str(ca_path.resolve())
+    else:
+        updates["ssl_verify_upstream_trusted_ca"] = None
+    master.options.update(**updates)
+
+
 def create_watch_master(
     config: LLIConfig,
     watch_manager: CaptureSink,
@@ -535,6 +570,8 @@ def create_watch_master(
 async def run_watch_proxy(
     config: LLIConfig,
     watch_manager: CaptureSink,
+    *,
+    on_ready: Callable[[DumpMaster, WatchAddon], None] | None = None,
 ) -> None:
     """
     Start the mitmproxy server in watch mode.
@@ -542,11 +579,14 @@ async def run_watch_proxy(
     Args:
         config: LLI configuration
         watch_manager: WatchManager instance for session management
+        on_ready: Optional callback invoked with ``(master, addon)`` once created
     """
     logger = get_logger()
     logger.info("Starting watch proxy on %s:%d", config.proxy.host, config.proxy.port)
 
-    master, _ = create_watch_master(config, watch_manager)
+    master, addon = create_watch_master(config, watch_manager)
+    if on_ready is not None:
+        on_ready(master, addon)
 
     logger.info("Watch proxy initialized, monitoring traffic...")
 

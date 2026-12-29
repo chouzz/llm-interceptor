@@ -149,6 +149,41 @@ class LLIConfig(BaseModel):
     session: SessionConfig = Field(default_factory=SessionConfig)
 
 
+def get_config_search_paths(config_path: str | Path | None = None) -> list[Path]:
+    """Return ordered candidate configuration file paths."""
+    if config_path:
+        return [Path(config_path).expanduser()]
+
+    search_paths: list[Path] = [Path("lli.toml"), Path("lli.yaml"), Path("lli.yml")]
+    # Unified user LLI directory (~/.lli/)
+    lli_dir = get_default_lli_dir()
+    search_paths.extend(
+        [
+            lli_dir / "config.toml",
+            lli_dir / "config.yaml",
+            lli_dir / "config.yml",
+        ]
+    )
+    # Legacy XDG user config directory
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    search_paths.extend(
+        [
+            config_home / "lli" / "config.toml",
+            config_home / "lli" / "config.yaml",
+            config_home / "lli" / "config.yml",
+        ]
+    )
+    return search_paths
+
+
+def resolve_config_path(config_path: str | Path | None = None) -> Path | None:
+    """Return the first existing configuration file path, or None if none exist."""
+    for path in get_config_search_paths(config_path):
+        if path.exists():
+            return path
+    return None
+
+
 def load_config(config_path: str | Path | None = None) -> LLIConfig:
     """
     Load configuration from file or create default.
@@ -169,38 +204,9 @@ def load_config(config_path: str | Path | None = None) -> LLIConfig:
     """
     config_data: dict[str, Any] = {}
 
-    # Search paths for config files
-    search_paths: list[Path] = []
-
-    if config_path:
-        search_paths.append(Path(config_path).expanduser())
-    else:
-        # Current directory
-        search_paths.extend([Path("lli.toml"), Path("lli.yaml"), Path("lli.yml")])
-        # Unified user LLI directory (~/.lli/)
-        lli_dir = get_default_lli_dir()
-        search_paths.extend(
-            [
-                lli_dir / "config.toml",
-                lli_dir / "config.yaml",
-                lli_dir / "config.yml",
-            ]
-        )
-        # Legacy XDG user config directory
-        config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-        search_paths.extend(
-            [
-                config_home / "lli" / "config.toml",
-                config_home / "lli" / "config.yaml",
-                config_home / "lli" / "config.yml",
-            ]
-        )
-
-    # Try to load from file
-    for path in search_paths:
-        if path.exists():
-            config_data = _load_file(path)
-            break
+    resolved = resolve_config_path(config_path)
+    if resolved is not None:
+        config_data = _load_file(resolved)
 
     # Apply environment variable overrides
     config_data = _apply_env_overrides(config_data)

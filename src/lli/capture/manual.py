@@ -93,6 +93,16 @@ class WatchManager:
         """Watch capture mode identifier."""
         return "manual"
 
+    def update_runtime_config(
+        self,
+        *,
+        save_raw_chunks: bool,
+        capture_idle: bool,
+    ) -> None:
+        """Hot-update storage flags for manual watch mode."""
+        self.save_raw_chunks = save_raw_chunks
+        self.capture_idle = capture_idle
+
     @property
     def active_session_ids(self) -> list[str]:
         """List of currently active session IDs."""

@@ -159,6 +159,28 @@ class AutoSessionManager:
         """Watch capture mode identifier."""
         return "auto"
 
+    def update_runtime_config(
+        self,
+        *,
+        session_config: SessionConfig,
+        masking_config: MaskingConfig,
+        save_raw_chunks: bool,
+        capture_idle: bool,
+    ) -> None:
+        """Hot-update session, masking, and storage flags without losing active state."""
+        candidates = [session_config.fallback_idle_seconds]
+        if session_config.idle_timeout_seconds > 0:
+            candidates.append(session_config.idle_timeout_seconds)
+        new_reaper_interval = min(5.0, max(0.5, min(candidates) / 4.0))
+
+        self.resolver.update_config(session_config, masking_config=masking_config)
+        with self._lock:
+            self.session_config = session_config
+            self.masking_config = masking_config
+            self.save_raw_chunks = save_raw_chunks
+            self.capture_idle = capture_idle
+            self._reaper_interval = new_reaper_interval
+
     @property
     def store(self) -> TraceStore:
         """Return the active TraceStore, lazily opening it if accessed before initialize()."""
