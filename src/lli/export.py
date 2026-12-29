@@ -19,10 +19,14 @@ def parse_split_file(file_path: Path) -> tuple[str, str] | None:
     """Parse ``{seq}_{request|response}_*.json`` filenames into ``(seq, record_type)``."""
     if file_path.name in EXPORT_META_FILES:
         return None
+    if file_path.suffix != ".json":
+        return None
     parts = file_path.stem.split("_", 2)
-    if len(parts) < 2:
+    if len(parts) < 3 or not parts[2]:
         return None
     seq_id, record_type = parts[0], parts[1]
+    if not seq_id.isdigit():
+        return None
     if record_type not in {"request", "response"}:
         return None
     return seq_id, record_type
