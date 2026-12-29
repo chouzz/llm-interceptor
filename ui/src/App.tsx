@@ -244,6 +244,7 @@ const App: React.FC = () => {
                 ((!currentExchange.hasFullDetails && currentExchange.id === selectedExchangeId) ||
                   loadingExchangeSequenceId === currentExchange.sequenceId)
               }
+              onSelectExchange={handleSelectExchange}
             />
           </div>
 
@@ -387,6 +388,7 @@ const App: React.FC = () => {
               ((!currentExchange.hasFullDetails && currentExchange.id === selectedExchangeId) ||
                 loadingExchangeSequenceId === currentExchange.sequenceId)
             }
+            onSelectExchange={handleSelectExchange}
           />
         </>
       )}

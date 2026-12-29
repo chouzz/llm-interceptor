@@ -58,6 +58,11 @@ export const RequestsPane: React.FC<{
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
   const [heightVersion, setHeightVersion] = useState(0);
+  const [highlightedExchangeId, setHighlightedExchangeId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const prevSelectedExchangeIdRef = useRef<string | null>(null);
+  const pendingScrollExchangeIdRef = useRef<string | null>(null);
+  const scrollAdjustAttemptsRef = useRef(0);
   const itemHeightsRef = useRef<{
     collapsed: Record<string, number>;
     expanded: Record<string, number>;
@@ -213,6 +218,86 @@ export const RequestsPane: React.FC<{
     };
   }, [estimatedRowHeight, itemMetrics, overscanRows, scrollTop, viewportHeight]);
 
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Cancel pending programmatic scroll as soon as the user interacts with scrolling
+  const cancelPendingScroll = useCallback(() => {
+    pendingScrollExchangeIdRef.current = null;
+  }, []);
+
+  // Scroll selected request into view and keep adjusting until measured row heights settle
+  useEffect(() => {
+    if (!selectedExchangeId) {
+      prevSelectedExchangeIdRef.current = null;
+      pendingScrollExchangeIdRef.current = null;
+      scrollAdjustAttemptsRef.current = 0;
+      return;
+    }
+
+    const isNewSelection = prevSelectedExchangeIdRef.current !== selectedExchangeId;
+    if (isNewSelection) {
+      prevSelectedExchangeIdRef.current = selectedExchangeId;
+      scrollAdjustAttemptsRef.current = 0;
+      pendingScrollExchangeIdRef.current = selectedExchangeId;
+    }
+
+    if (pendingScrollExchangeIdRef.current !== selectedExchangeId) {
+      return;
+    }
+
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    const metric = itemMetrics.find((item) => item.id === selectedExchangeId);
+    if (!metric) return;
+
+    const viewTop = container.scrollTop;
+    const viewHeight = container.clientHeight;
+    if (viewHeight <= 0) return;
+
+    const viewBottom = viewTop + viewHeight;
+    const isTargetMeasured = itemHeightsRef.current[heightMode][selectedExchangeId] !== undefined;
+    const isFullyVisible = metric.top >= viewTop && metric.bottom <= viewBottom;
+
+    if (isFullyVisible && isTargetMeasured) {
+      pendingScrollExchangeIdRef.current = null;
+      return;
+    }
+
+    if (scrollAdjustAttemptsRef.current >= 5) {
+      pendingScrollExchangeIdRef.current = null;
+      return;
+    }
+
+    const maxScrollTop = Math.max(0, totalHeight - viewHeight);
+    const targetTop = Math.min(
+      maxScrollTop,
+      Math.max(0, metric.top - (viewHeight - metric.height) / 2)
+    );
+    const isFirstAttempt = scrollAdjustAttemptsRef.current === 0;
+    scrollAdjustAttemptsRef.current += 1;
+
+    container.scrollTo({ top: targetTop, behavior: isFirstAttempt ? 'smooth' : 'auto' });
+    setScrollTop(targetTop);
+
+    if (isFirstAttempt) {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      setHighlightedExchangeId(selectedExchangeId);
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedExchangeId(null);
+        highlightTimerRef.current = null;
+      }, 1400);
+    }
+  }, [heightMode, heightVersion, itemMetrics, selectedExchangeId, totalHeight]);
+
   const renderedRequests = useMemo(() => {
     if (endIndex < startIndex) {
       return [];
@@ -223,6 +308,7 @@ export const RequestsPane: React.FC<{
       const metric = itemMetrics[itemIndex];
       const systemHashColor = exchangeColors[exchange.id];
       const isSelected = selectedExchangeId === exchange.id;
+      const isHighlighted = highlightedExchangeId === exchange.id;
       const seqId = exchange.sequenceId || exchange.id;
       const requestNote = selectedSessionId ? annotations[selectedSessionId]?.requests?.[seqId] || '' : '';
       const hasRequestNote = requestNote.length > 0;
@@ -238,6 +324,7 @@ export const RequestsPane: React.FC<{
           <RequestItem
             exchange={exchange}
             isSelected={isSelected}
+            isHighlighted={isHighlighted}
             isCollapsed={isCollapsed}
             systemHashColor={systemHashColor}
             requestNote={requestNote}
@@ -261,6 +348,7 @@ export const RequestsPane: React.FC<{
     exchangeColors,
     filteredExchanges,
     handleItemHeightChange,
+    highlightedExchangeId,
     isCollapsed,
     itemMetrics,
     onSelectExchange,
@@ -336,6 +424,9 @@ export const RequestsPane: React.FC<{
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
+        onWheel={cancelPendingScroll}
+        onTouchMove={cancelPendingScroll}
+        onPointerDown={cancelPendingScroll}
         className="overflow-y-auto flex-1 custom-scrollbar bg-white dark:bg-[#0f172a]"
       >
         {isLoadingSession && filteredExchanges.length === 0 ? (
@@ -402,6 +493,7 @@ const VirtualizedRequestRow: React.FC<{
 const RequestItem = React.memo<{
   exchange: NormalizedExchange;
   isSelected: boolean;
+  isHighlighted: boolean;
   isCollapsed: boolean;
   systemHashColor: string;
   requestNote: string;
@@ -416,6 +508,7 @@ const RequestItem = React.memo<{
 }>(({
   exchange,
   isSelected,
+  isHighlighted,
   isCollapsed,
   systemHashColor,
   requestNote,
@@ -492,9 +585,9 @@ const RequestItem = React.memo<{
     <div>
       <div
         onClick={handleSelectExchange}
-        className={`px-4 py-3 border-b border-gray-100 dark:border-slate-800/50 cursor-pointer transition-colors group relative ${
+        className={`px-4 py-3 border-b border-gray-100 dark:border-slate-800/50 cursor-pointer transition-all group relative ${
           isSelected ? 'bg-blue-50 dark:bg-slate-800/80 shadow-md z-10' : 'hover:bg-gray-50 dark:hover:bg-slate-800/30'
-        }`}
+        } ${isHighlighted ? 'ring-2 ring-inset ring-blue-400/70 dark:ring-blue-500/70' : ''}`}
       >
         {/* Colored indicator for System Prompt grouping */}
         <div
