@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session, SessionSummary, WatchStatus, NormalizedExchange } from '../types';
 import { mergeExchangeDetail, normalizeExchangeDetail, normalizeSessionOverview } from '../utils';
+import { getNextSessionIdAfterRemoval, orderSessionIds } from '../utils/sessionSelection';
 
 function mergeLiveSessionOverview(prev: Session, incoming: Session): Session {
   const existingByKey = new Map<string, NormalizedExchange>();
@@ -70,12 +71,23 @@ export function useSessions(options: { apiBase: string; pollMs?: number; isNewes
   const liveRefreshAbortRef = useRef<AbortController | null>(null);
   const exchangeAbortRef = useRef<AbortController | null>(null);
   const selectedSessionIdRef = useRef<string | null>(selectedSessionId);
+  const sessionListRef = useRef<SessionSummary[]>(sessionList);
+  const isNewestFirstRef = useRef<boolean>(isNewestFirst);
+  const prevOrderedSessionIdsRef = useRef<string[]>([]);
   const selectedSummarySigRef = useRef<string | null>(null);
   const hasPendingExchangeRef = useRef(false);
 
   useEffect(() => {
     selectedSessionIdRef.current = selectedSessionId;
   }, [selectedSessionId]);
+
+  useEffect(() => {
+    sessionListRef.current = sessionList;
+  }, [sessionList]);
+
+  useEffect(() => {
+    isNewestFirstRef.current = isNewestFirst;
+  }, [isNewestFirst]);
 
   useEffect(() => {
     hasPendingExchangeRef.current =
@@ -273,11 +285,19 @@ export function useSessions(options: { apiBase: string; pollMs?: number; isNewes
         return false;
       }
 
+      const currentOrderedIds = orderSessionIds(
+        sessionListRef.current.map((session) => session.id),
+        isNewestFirstRef.current
+      );
+      const isDeletingSelectedSession = selectedSessionIdRef.current === sessionId;
+      const nextSelectedSessionId = isDeletingSelectedSession
+        ? getNextSessionIdAfterRemoval(currentOrderedIds, sessionId)
+        : selectedSessionIdRef.current;
+
       setSessionList((prev) => prev.filter((session) => session.id !== sessionId));
 
-      const isDeletingSelectedSession = selectedSessionId === sessionId;
-      setSelectedSessionId((prevSelected) => (prevSelected === sessionId ? null : prevSelected));
       if (isDeletingSelectedSession) {
+        setSelectedSessionId(nextSelectedSessionId);
         setSelectedExchangeId(null);
       }
       setCurrentSession((prev) => (prev?.id === sessionId ? null : prev));
@@ -286,7 +306,7 @@ export function useSessions(options: { apiBase: string; pollMs?: number; isNewes
       console.error('Failed to delete session', error);
       return false;
     }
-  }, [apiBase, selectedSessionId]);
+  }, [apiBase]);
 
   // Poll for session list updates
   useEffect(() => {
@@ -353,10 +373,16 @@ export function useSessions(options: { apiBase: string; pollMs?: number; isNewes
     fetchExchangeDetails(selectedSessionId, selectedExchange.id, selectedExchange.sequenceId);
   }, [currentSession, fetchExchangeDetails, selectedExchangeId, selectedSessionId, selectedExchange]);
 
-  // Auto-select a session once the list loads, and handle removed sessions.
-  // Selection follows UI sort preference when no current valid selection exists.
+  // Auto-select a session once the list loads, and handle externally removed sessions.
+  // When the active session disappears, prefer its visual neighbor over jumping to the top.
   useEffect(() => {
-    if (sessionList.length === 0) {
+    const orderedIds = orderSessionIds(
+      sessionList.map((session) => session.id),
+      isNewestFirst
+    );
+
+    if (orderedIds.length === 0) {
+      prevOrderedSessionIdsRef.current = [];
       if (selectedSessionId !== null) {
         setSelectedSessionId(null);
       }
@@ -364,12 +390,21 @@ export function useSessions(options: { apiBase: string; pollMs?: number; isNewes
       return;
     }
 
-    const hasSelection =
-      selectedSessionId && sessionList.some((session) => session.id === selectedSessionId);
+    const availableIds = new Set(orderedIds);
+    const hasSelection = selectedSessionId !== null && availableIds.has(selectedSessionId);
     if (!hasSelection) {
-      const fallbackIndex = isNewestFirst ? sessionList.length - 1 : 0;
-      setSelectedSessionId(sessionList[fallbackIndex].id);
+      const nextId =
+        selectedSessionId !== null
+          ? getNextSessionIdAfterRemoval(
+              prevOrderedSessionIdsRef.current,
+              selectedSessionId,
+              availableIds
+            )
+          : null;
+      setSelectedSessionId(nextId ?? orderedIds[0]);
     }
+
+    prevOrderedSessionIdsRef.current = orderedIds;
   }, [isNewestFirst, sessionList, selectedSessionId]);
 
   useEffect(() => {

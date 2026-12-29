@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useEffect, useMemo } from 'react';
 import {
   Activity,
   ArrowDown,
@@ -13,6 +13,7 @@ import {
   Pencil,
   Sun,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { AnnotationData, SessionSummary } from '../../types';
 import { formatDuration, formatTimestamp } from '../../utils';
@@ -58,7 +59,63 @@ export const SessionsSidebar: React.FC<{
   appCommit,
 }) => {
   const [editingSessionNote, setEditingSessionNote] = useState<string | null>(null);
+  const [pendingDeleteSessionId, setPendingDeleteSessionId] = useState<string | null>(null);
+  const [deletingSessionIds, setDeletingSessionIds] = useState<Set<string>>(() => new Set());
   const [copiedVersion, setCopiedVersion] = useState(false);
+
+  // Auto-cancel inline delete confirmation after a short idle window
+  useEffect(() => {
+    if (!pendingDeleteSessionId) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setPendingDeleteSessionId((current) =>
+        current === pendingDeleteSessionId ? null : current
+      );
+    }, 4000);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPendingDeleteSessionId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [pendingDeleteSessionId]);
+
+  const handleRequestDeleteSession = useCallback((sessionId: string) => {
+    setEditingSessionNote(null);
+    setPendingDeleteSessionId(sessionId);
+  }, []);
+
+  const handleCancelDeleteSession = useCallback(() => {
+    setPendingDeleteSessionId(null);
+  }, []);
+
+  const handleConfirmDeleteSession = useCallback(async (sessionId: string) => {
+    setPendingDeleteSessionId((current) => (current === sessionId ? null : current));
+    setDeletingSessionIds((prev) => {
+      if (prev.has(sessionId)) return prev;
+      const next = new Set(prev);
+      next.add(sessionId);
+      return next;
+    });
+    try {
+      await onDeleteSession(sessionId);
+    } finally {
+      setDeletingSessionIds((prev) => {
+        if (!prev.has(sessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(sessionId);
+        return next;
+      });
+    }
+  }, [onDeleteSession]);
 
   const versionLabel = appVersion
     ? `lli v${appVersion}${appCommit ? ` (${appCommit})` : ''}`
@@ -90,6 +147,8 @@ export const SessionsSidebar: React.FC<{
       const hasNote = sessionNote.length > 0;
       const isEditing = editingSessionNote === session.id;
       const isSelected = selectedSessionId === session.id;
+      const isPendingDelete = pendingDeleteSessionId === session.id;
+      const isDeleting = deletingSessionIds.has(session.id);
 
       return (
         <SessionItem
@@ -98,13 +157,17 @@ export const SessionsSidebar: React.FC<{
           isCollapsed={isCollapsed}
           isSelected={isSelected}
           isEditing={isEditing}
+          isPendingDelete={isPendingDelete}
+          isDeleting={isDeleting}
           sessionNote={sessionNote}
           hasNote={hasNote}
           onSelectSession={onSelectSession}
           onSetIsCollapsed={setIsCollapsed}
           onSetEditingSessionNote={setEditingSessionNote}
           onUpdateSessionNote={onUpdateSessionNote}
-          onDeleteSession={onDeleteSession}
+          onRequestDeleteSession={handleRequestDeleteSession}
+          onCancelDeleteSession={handleCancelDeleteSession}
+          onConfirmDeleteSession={handleConfirmDeleteSession}
         />
       );
     });
@@ -113,12 +176,16 @@ export const SessionsSidebar: React.FC<{
     isNewestFirst,
     annotations,
     editingSessionNote,
+    pendingDeleteSessionId,
+    deletingSessionIds,
     selectedSessionId,
     isCollapsed,
     onSelectSession,
     setIsCollapsed,
     onUpdateSessionNote,
-    onDeleteSession,
+    handleRequestDeleteSession,
+    handleCancelDeleteSession,
+    handleConfirmDeleteSession,
   ]);
 
   return (
@@ -223,25 +290,33 @@ const SessionItem = React.memo<{
   isCollapsed: boolean;
   isSelected: boolean;
   isEditing: boolean;
+  isPendingDelete: boolean;
+  isDeleting: boolean;
   sessionNote: string;
   hasNote: boolean;
   onSelectSession: (sessionId: string) => void;
   onSetIsCollapsed: (collapsed: boolean) => void;
   onSetEditingSessionNote: (sessionId: string | null) => void;
   onUpdateSessionNote: (sessionId: string, note: string) => void;
-  onDeleteSession: (sessionId: string) => Promise<boolean>;
+  onRequestDeleteSession: (sessionId: string) => void;
+  onCancelDeleteSession: () => void;
+  onConfirmDeleteSession: (sessionId: string) => Promise<void>;
 }>(({
   session,
   isCollapsed,
   isSelected,
   isEditing,
+  isPendingDelete,
+  isDeleting,
   sessionNote,
   hasNote,
   onSelectSession,
   onSetIsCollapsed,
   onSetEditingSessionNote,
   onUpdateSessionNote,
-  onDeleteSession,
+  onRequestDeleteSession,
+  onCancelDeleteSession,
+  onConfirmDeleteSession,
 }) => {
   const handleSelectSession = useCallback(() => {
     onSelectSession(session.id);
@@ -273,15 +348,20 @@ const SessionItem = React.memo<{
     onSetEditingSessionNote(session.id);
   }, [session.id, onSetEditingSessionNote]);
 
-  const handleDeleteSession = useCallback(async (e: React.MouseEvent<HTMLButtonElement>) => {
+  const handleRequestDelete = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
-    const confirmed = window.confirm(`Delete ${session.id}? This will remove local files and cannot be undone.`);
-    if (!confirmed) {
-      return;
-    }
+    onRequestDeleteSession(session.id);
+  }, [session.id, onRequestDeleteSession]);
 
-    await onDeleteSession(session.id);
-  }, [session.id, onDeleteSession]);
+  const handleCancelDelete = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    onCancelDeleteSession();
+  }, [onCancelDeleteSession]);
+
+  const handleConfirmDelete = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    void onConfirmDeleteSession(session.id);
+  }, [session.id, onConfirmDeleteSession]);
 
   const isSessionActive = session.status === 'active';
   const sessionTooltip = [
@@ -322,28 +402,63 @@ const SessionItem = React.memo<{
           <div
             onClick={handleSelectSession}
             className={`px-3 py-3 border-b border-gray-100 dark:border-slate-800/50 cursor-pointer transition-colors group relative rounded-lg mb-1 ${
-              isSelected ? 'bg-blue-50 dark:bg-slate-800/80 shadow-md z-10' : 'hover:bg-gray-50 dark:hover:bg-slate-800/30'
+              isPendingDelete || isDeleting
+                ? 'bg-red-50/70 dark:bg-red-950/25 ring-1 ring-red-300/80 dark:ring-red-800/70 z-10'
+                : isSelected
+                  ? 'bg-blue-50 dark:bg-slate-800/80 shadow-md z-10'
+                  : 'hover:bg-gray-50 dark:hover:bg-slate-800/30'
             }`}
             title={sessionTooltip}
           >
-            {/* Action Buttons (appear on hover) */}
-            <div className="absolute right-2 top-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-20">
-              <button
-                onClick={(e) => { e.stopPropagation(); handleToggleEdit(); }}
-                className="p-1.5 bg-white dark:bg-slate-700 rounded shadow-sm hover:scale-110"
-                title="Edit note"
-                type="button"
-              >
-                <Pencil size={12} className="text-slate-500 dark:text-slate-300" />
-              </button>
-              <button
-                onClick={handleDeleteSession}
-                className="p-1.5 bg-white dark:bg-slate-700 rounded shadow-sm hover:scale-110"
-                title="Delete session"
-                type="button"
-              >
-                <Trash2 size={12} className="text-red-500 dark:text-red-400" />
-              </button>
+            {/* Action Buttons (appear on hover, stay visible while confirming or deleting) */}
+            <div
+              className={`absolute right-2 top-2 flex items-center gap-1 transition-opacity z-20 ${
+                isPendingDelete || isDeleting ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+              }`}
+            >
+              {isPendingDelete || isDeleting ? (
+                <>
+                  <button
+                    onClick={handleConfirmDelete}
+                    disabled={isDeleting}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white rounded shadow-sm transition-colors"
+                    title="Confirm delete (removes local files permanently)"
+                    type="button"
+                  >
+                    <Trash2 size={11} />
+                    <span>{isDeleting ? 'Deleting…' : 'Delete'}</span>
+                  </button>
+                  <button
+                    onClick={handleCancelDelete}
+                    disabled={isDeleting}
+                    className="p-1 bg-white dark:bg-slate-700 hover:bg-gray-100 dark:hover:bg-slate-600 disabled:opacity-60 rounded shadow-sm transition-colors"
+                    title="Cancel (Esc)"
+                    aria-label="Cancel delete"
+                    type="button"
+                  >
+                    <X size={12} className="text-slate-500 dark:text-slate-300" />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    onClick={(e) => { e.stopPropagation(); handleToggleEdit(); }}
+                    className="p-1.5 bg-white dark:bg-slate-700 rounded shadow-sm hover:scale-110"
+                    title="Edit note"
+                    type="button"
+                  >
+                    <Pencil size={12} className="text-slate-500 dark:text-slate-300" />
+                  </button>
+                  <button
+                    onClick={handleRequestDelete}
+                    className="p-1.5 bg-white dark:bg-slate-700 rounded shadow-sm hover:scale-110"
+                    title="Delete session"
+                    type="button"
+                  >
+                    <Trash2 size={12} className="text-red-500 dark:text-red-400" />
+                  </button>
+                </>
+              )}
             </div>
 
             {/* Selection indicator */}
