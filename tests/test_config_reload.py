@@ -19,6 +19,8 @@ def test_diff_configs_classifies_reloadable_and_restart_required() -> None:
     new.filter.include_globs.append("*example.com*")
     new.masking.mask_pattern = "[REDACTED]"
     new.logging.level = "DEBUG"
+    new.logging.log_file = "/tmp/lli.log"
+    new.logging.format = "%(message)s"
     new.storage.save_raw_chunks = True
     new.storage.db_path = "/tmp/other.db"
     new.session.idle_timeout_seconds = 60
@@ -29,7 +31,13 @@ def test_diff_configs_classifies_reloadable_and_restart_required() -> None:
     updated, restart_required = diff_configs(old, new)
 
     assert updated == ["filter", "masking", "logging", "storage", "session", "proxy"]
-    assert restart_required == ["storage.db_path", "session.mode", "proxy.port"]
+    assert restart_required == [
+        "proxy.port",
+        "storage.db_path",
+        "session.mode",
+        "logging.log_file",
+        "logging.format",
+    ]
 
 
 def test_config_reloader_applies_overrides_and_keeps_old_on_error(tmp_path: Path) -> None:
@@ -180,3 +188,199 @@ def test_watch_addon_and_auto_manager_update_runtime_config(tmp_path: Path) -> N
     assert manager.save_raw_chunks is True
     assert manager.capture_idle is True
     assert manager.session_config.idle_timeout_seconds == 120
+
+
+def test_failed_reload_does_not_hide_unapplied_settings(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("[session]\nidle_timeout_seconds = 300\n", encoding="utf-8")
+    initial = load_config(cfg_path)
+
+    reloads: list[list[str]] = []
+    errors: list[Exception] = []
+
+    reloader = ConfigReloader(
+        cfg_path,
+        initial,
+        lambda _cfg, upd, _rst: reloads.append(upd),
+        on_error=lambda _path, exc: errors.append(exc),
+    )
+
+    # Invalid regex + valid session timeout should fail without advancing snapshot
+    cfg_path.write_text(
+        """
+[filter]
+include_patterns = ["[unclosed"]
+
+[session]
+idle_timeout_seconds = 45
+""".strip(),
+        encoding="utf-8",
+    )
+    assert reloader.reload_now() is False
+    assert len(errors) == 1
+    assert reloads == []
+
+    # Fix only the regex; both filter and session must still be reported
+    cfg_path.write_text(
+        """
+[filter]
+include_patterns = [".*example\\\\.com.*"]
+
+[session]
+idle_timeout_seconds = 45
+""".strip(),
+        encoding="utf-8",
+    )
+    assert reloader.reload_now() is True
+    assert reloads == [["filter", "session"]]
+
+
+def test_reloader_callback_failure_keeps_previous_snapshot(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text('[logging]\nlevel = "INFO"\n', encoding="utf-8")
+    initial = load_config(cfg_path)
+
+    should_fail = True
+    reloads: list[list[str]] = []
+    errors: list[Exception] = []
+
+    def on_reload(_cfg: LLIConfig, upd: list[str], _rst: list[str]) -> None:
+        if should_fail:
+            raise RuntimeError("boom")
+        reloads.append(upd)
+
+    reloader = ConfigReloader(
+        cfg_path,
+        initial,
+        on_reload,
+        on_error=lambda _path, exc: errors.append(exc),
+    )
+
+    cfg_path.write_text('[logging]\nlevel = "DEBUG"\n', encoding="utf-8")
+    assert reloader.reload_now() is False
+    assert len(errors) == 1
+    assert reloads == []
+
+    should_fail = False
+    assert reloader.reload_now() is True
+    assert reloads == [["logging"]]
+
+
+def test_reloader_serializes_concurrent_reloads(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text('[logging]\nlevel = "INFO"\n', encoding="utf-8")
+    initial = load_config(cfg_path)
+
+    active = 0
+    max_active = 0
+    guard = threading.Lock()
+    entered_first = threading.Event()
+    release_first = threading.Event()
+
+    def on_reload(_cfg: LLIConfig, _upd: list[str], _rst: list[str]) -> None:
+        nonlocal active, max_active
+        with guard:
+            active += 1
+            max_active = max(max_active, active)
+        entered_first.set()
+        release_first.wait(timeout=2.0)
+        with guard:
+            active -= 1
+
+    reloader = ConfigReloader(cfg_path, initial, on_reload)
+    cfg_path.write_text('[logging]\nlevel = "DEBUG"\n', encoding="utf-8")
+
+    t1 = threading.Thread(target=reloader.reload_now)
+    t1.start()
+    assert entered_first.wait(timeout=2.0)
+
+    cfg_path.write_text('[logging]\nlevel = "WARNING"\n', encoding="utf-8")
+    t2 = threading.Thread(target=reloader.reload_now)
+    t2.start()
+    release_first.set()
+    t1.join(timeout=2.0)
+    t2.join(timeout=2.0)
+
+    assert max_active == 1
+
+
+def test_config_reloader_watches_symlink_target_directory(tmp_path: Path) -> None:
+    target_dir = tmp_path / "real"
+    link_dir = tmp_path / "link"
+    target_dir.mkdir()
+    link_dir.mkdir()
+
+    real_cfg = target_dir / "config.toml"
+    real_cfg.write_text('[logging]\nlevel = "INFO"\n', encoding="utf-8")
+    link_cfg = link_dir / "config.toml"
+    link_cfg.symlink_to(real_cfg)
+
+    event = threading.Event()
+    received: list[list[str]] = []
+
+    reloader = ConfigReloader(
+        link_cfg,
+        load_config(link_cfg),
+        lambda _cfg, upd, _rst: (received.append(upd), event.set()),
+        debounce_seconds=0.05,
+    )
+    assert reloader.start() is True
+    try:
+        tmp_file = target_dir / ".config.toml.tmp"
+        tmp_file.write_text('[logging]\nlevel = "DEBUG"\n', encoding="utf-8")
+        tmp_file.replace(real_cfg)
+
+        assert event.wait(timeout=3.0), "watchdog did not detect symlink target edit"
+        assert received == [["logging"]]
+    finally:
+        reloader.stop()
+
+
+def test_watch_addon_honors_in_flight_ticket_after_filter_reload() -> None:
+    from types import SimpleNamespace
+
+    from lli.capture_sink import CaptureTicket
+
+    recorded: list[str] = []
+
+    class _FakeSink:
+        def capture_request(self, *_args: object, **_kwargs: object) -> CaptureTicket:
+            return CaptureTicket(request_id="req-1", session_id="sess-1")
+
+        def capture_response(
+            self, ticket: CaptureTicket, *_args: object, **_kwargs: object
+        ) -> None:
+            recorded.append(ticket.request_id)
+
+        def capture_error(self, ticket: CaptureTicket) -> None:
+            recorded.append(f"error:{ticket.request_id}")
+
+    cfg = LLIConfig()
+    cfg.filter.include_globs = ["*initial.example.com*"]
+    addon = WatchAddon(cfg, _FakeSink(), URLFilter(cfg.filter))
+
+    req = SimpleNamespace(
+        pretty_url="https://initial.example.com/v1/chat",
+        method="POST",
+        headers={"content-type": "application/json"},
+        content=b'{"messages":[]}',
+    )
+    resp = SimpleNamespace(
+        status_code=200,
+        headers={"content-type": "application/json"},
+        content=b'{"ok":true}',
+    )
+    flow = SimpleNamespace(request=req, response=resp)
+
+    addon.request(flow)  # type: ignore[arg-type]
+    assert addon.in_flight_count() == 1
+
+    # Reload filter so the in-flight URL no longer matches
+    new_cfg = cfg.model_copy(deep=True)
+    new_cfg.filter.include_patterns = []
+    new_cfg.filter.include_globs = ["*other.example.com*"]
+    addon.update_config(new_cfg)
+
+    addon.response(flow)  # type: ignore[arg-type]
+    assert addon.in_flight_count() == 0
+    assert recorded == ["req-1"]

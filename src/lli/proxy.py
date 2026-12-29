@@ -148,14 +148,18 @@ class WatchAddon:
         method = flow.request.method
         status_code = flow.response.status_code
 
-        # Determine if we should capture this response
-        should_capture = self.url_filter.should_capture(url, log_url=masked_url)
-
         flow_id = id(flow)
         in_flight = self._in_flight.get(flow_id)
         request_id = in_flight.request_id if in_flight else str(uuid4())
         start_time = in_flight.started_at if in_flight else time.time()
         latency_ms = (time.time() - start_time) * 1000
+        has_active_ticket = in_flight is not None and in_flight.ticket is not None
+
+        # Honor the request's capture decision if a ticket is already open so
+        # mid-flight filter reloads never strand in-flight session counters.
+        should_capture = (
+            True if has_active_ticket else self.url_filter.should_capture(url, log_url=masked_url)
+        )
 
         # Log summary for all responses
         log_request_summary(
@@ -176,7 +180,6 @@ class WatchAddon:
             if in_flight is not None and in_flight.ticket is not None
             else CaptureTicket(request_id=request_id)
         )
-        has_active_ticket = in_flight is not None and in_flight.ticket is not None
         response_handed_off = False
 
         try:

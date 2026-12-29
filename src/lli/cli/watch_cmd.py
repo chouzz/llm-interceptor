@@ -315,13 +315,42 @@ def watch(
 
     stop_event = threading.Event()
     proxy_state_lock = threading.Lock()
-    proxy_state: dict[str, Any] = {"loop": None, "master": None, "addon": None}
+    proxy_state: dict[str, Any] = {
+        "loop": None,
+        "master": None,
+        "addon": None,
+        "latest_config": config.model_copy(deep=True),
+        "pending_proxy_update": False,
+    }
+
+    def _schedule_proxy_options(
+        loop: asyncio.AbstractEventLoop,
+        master: DumpMaster,
+        cfg: LLIConfig,
+    ) -> None:
+        from lli.proxy import apply_proxy_options
+
+        def _apply_proxy() -> None:
+            try:
+                apply_proxy_options(master, cfg)
+            except Exception as exc:
+                console.print(f"[yellow]⚠ Failed to update proxy options:[/] {exc}")
+
+        loop.call_soon_threadsafe(_apply_proxy)
 
     def on_proxy_ready(master: DumpMaster, addon: WatchAddon) -> None:
         with proxy_state_lock:
-            proxy_state["loop"] = asyncio.get_running_loop()
+            loop = asyncio.get_running_loop()
+            proxy_state["loop"] = loop
             proxy_state["master"] = master
             proxy_state["addon"] = addon
+            latest: LLIConfig = proxy_state["latest_config"]
+            pending_proxy: bool = proxy_state["pending_proxy_update"]
+            proxy_state["pending_proxy_update"] = False
+
+        addon.update_config(latest)
+        if pending_proxy:
+            _schedule_proxy_options(loop, master, latest)
 
     def run_proxy_in_thread() -> None:
         from lli.proxy import run_watch_proxy
@@ -347,8 +376,12 @@ def watch(
             loop: asyncio.AbstractEventLoop | None = proxy_state["loop"]
             master: DumpMaster | None = proxy_state["master"]
             addon: WatchAddon | None = proxy_state["addon"]
+            proxy_state["latest_config"] = new_config.model_copy(deep=True)
+            if "proxy" in updated_sections and (loop is None or master is None):
+                proxy_state["pending_proxy_update"] = True
 
         if updated_sections:
+            # Update addon first so any validation error leaves manager state untouched.
             if addon is not None and (
                 "filter" in updated_sections
                 or "masking" in updated_sections
@@ -378,15 +411,7 @@ def watch(
                 update_log_level(new_config.logging.level)
 
             if "proxy" in updated_sections and loop is not None and master is not None:
-                from lli.proxy import apply_proxy_options
-
-                def _apply_proxy() -> None:
-                    try:
-                        apply_proxy_options(master, new_config)
-                    except Exception as exc:
-                        console.print(f"[yellow]⚠ Failed to update proxy options:[/] {exc}")
-
-                loop.call_soon_threadsafe(_apply_proxy)
+                _schedule_proxy_options(loop, master, new_config)
 
             console.print(
                 f"[green]↻ Config reloaded[/] ({watched_config_path}): "
