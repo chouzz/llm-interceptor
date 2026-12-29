@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import click
 
@@ -16,11 +16,22 @@ from lli.cli.common import (
     console,
 )
 from lli.cli.watch_ui import _display_watch_banner
-from lli.config import get_default_trace_dir, load_config
+from lli.config import (
+    LLIConfig,
+    get_default_trace_dir,
+    load_config,
+    resolve_config_path,
+)
+from lli.config_reload import ConfigReloader
 from lli.db import resolve_db_path
-from lli.logger import setup_logger
+from lli.logger import setup_logger, update_log_level
 from lli.net import reachable_host_for_listen_host
 from lli.watch import AutoSessionManager, WatchManager
+
+if TYPE_CHECKING:
+    from mitmproxy.tools.dump import DumpMaster
+
+    from lli.proxy import WatchAddon
 
 
 @click.command()
@@ -185,37 +196,51 @@ def watch(
     if idle_timeout is not None and idle_timeout < 0:
         raise click.BadParameter("--idle-timeout must be >= 0", param_hint="'--idle-timeout'")
 
-    config = load_config(ctx.obj.get("config_path"))
-
-    if session_header:
-        cli_rules = [_parse_session_header_option(spec) for spec in session_header]
-        config.session.rules = [*cli_rules, *config.session.rules]
-    if fallback is not None:
-        config.session.fallback = fallback  # type: ignore[assignment]
-    if idle_timeout is not None:
-        config.session.idle_timeout_seconds = idle_timeout
-
-    if manual_mode:
-        effective_mode = "manual"
-    elif auto_mode:
-        effective_mode = "auto"
-    else:
-        effective_mode = config.session.mode
+    explicit_config_path = ctx.obj.get("config_path")
+    config = load_config(explicit_config_path)
+    watched_config_path = resolve_config_path(explicit_config_path) or (
+        Path(explicit_config_path).expanduser()
+        if explicit_config_path
+        else get_default_trace_dir() / "config.toml"
+    )
 
     port_source = ctx.get_parameter_source("port")
-    if port_source == click.core.ParameterSource.DEFAULT:
-        port = config.proxy.port
-    else:
-        config.proxy.port = port
-
-    config.proxy.host = "0.0.0.0" if lan else "127.0.0.1"
-    apply_capture_cli_overrides(
-        config,
-        include=include,
-        exclude=exclude,
-        upstream_ca_cert=upstream_ca_cert,
-        debug=debug,
+    cli_port_override = port if port_source != click.core.ParameterSource.DEFAULT else None
+    cli_session_rules = (
+        [_parse_session_header_option(spec) for spec in session_header] if session_header else []
     )
+    cli_mode_override: Literal["auto", "manual"] | None = (
+        "manual" if manual_mode else ("auto" if auto_mode else None)
+    )
+
+    def apply_cli_overrides(cfg: LLIConfig) -> LLIConfig:
+        if cli_session_rules:
+            cfg.session.rules = [*cli_session_rules, *cfg.session.rules]
+        if fallback is not None:
+            cfg.session.fallback = fallback  # type: ignore[assignment]
+        if idle_timeout is not None:
+            cfg.session.idle_timeout_seconds = idle_timeout
+        if cli_mode_override is not None:
+            cfg.session.mode = cli_mode_override
+        if cli_port_override is not None:
+            cfg.proxy.port = cli_port_override
+        cfg.proxy.host = "0.0.0.0" if lan else "127.0.0.1"
+        if db_path is not None:
+            cfg.storage.db_path = db_path
+        if save_raw_chunks:
+            cfg.storage.save_raw_chunks = True
+        apply_capture_cli_overrides(
+            cfg,
+            include=include,
+            exclude=exclude,
+            upstream_ca_cert=upstream_ca_cert,
+            debug=debug,
+        )
+        return cfg
+
+    config = apply_cli_overrides(config)
+    effective_mode = config.session.mode
+    port = config.proxy.port
 
     if output_dir is None:
         output_dir = str(get_default_trace_dir())
@@ -289,6 +314,14 @@ def watch(
     )
 
     stop_event = threading.Event()
+    proxy_state_lock = threading.Lock()
+    proxy_state: dict[str, Any] = {"loop": None, "master": None, "addon": None}
+
+    def on_proxy_ready(master: DumpMaster, addon: WatchAddon) -> None:
+        with proxy_state_lock:
+            proxy_state["loop"] = asyncio.get_running_loop()
+            proxy_state["master"] = master
+            proxy_state["addon"] = addon
 
     def run_proxy_in_thread() -> None:
         from lli.proxy import run_watch_proxy
@@ -296,15 +329,91 @@ def watch(
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
-            loop.run_until_complete(run_watch_proxy(config, watch_manager))
+            loop.run_until_complete(
+                run_watch_proxy(config, watch_manager, on_ready=on_proxy_ready)
+            )
         except Exception as e:
             if not stop_event.is_set():
                 console.print(f"[red]Proxy error:[/] {e}")
         finally:
             loop.close()
 
+    def on_config_reload(
+        new_config: LLIConfig,
+        updated_sections: list[str],
+        restart_required: list[str],
+    ) -> None:
+        with proxy_state_lock:
+            loop: asyncio.AbstractEventLoop | None = proxy_state["loop"]
+            master: DumpMaster | None = proxy_state["master"]
+            addon: WatchAddon | None = proxy_state["addon"]
+
+        if updated_sections:
+            if addon is not None and (
+                "filter" in updated_sections
+                or "masking" in updated_sections
+                or "proxy" in updated_sections
+            ):
+                addon.update_config(new_config)
+
+            if (
+                "session" in updated_sections
+                or "masking" in updated_sections
+                or "storage" in updated_sections
+            ):
+                if isinstance(watch_manager, AutoSessionManager):
+                    watch_manager.update_runtime_config(
+                        session_config=new_config.session,
+                        masking_config=new_config.masking,
+                        save_raw_chunks=new_config.storage.save_raw_chunks,
+                        capture_idle=new_config.storage.capture_idle,
+                    )
+                else:
+                    watch_manager.update_runtime_config(
+                        save_raw_chunks=new_config.storage.save_raw_chunks,
+                        capture_idle=new_config.storage.capture_idle,
+                    )
+
+            if "logging" in updated_sections:
+                update_log_level(new_config.logging.level)
+
+            if "proxy" in updated_sections and loop is not None and master is not None:
+                from lli.proxy import apply_proxy_options
+
+                def _apply_proxy() -> None:
+                    try:
+                        apply_proxy_options(master, new_config)
+                    except Exception as exc:
+                        console.print(f"[yellow]⚠ Failed to update proxy options:[/] {exc}")
+
+                loop.call_soon_threadsafe(_apply_proxy)
+
+            console.print(
+                f"[green]↻ Config reloaded[/] ({watched_config_path}): "
+                f"{', '.join(updated_sections)}"
+            )
+
+        if restart_required:
+            console.print(
+                f"[yellow]⚠ Config change requires restart:[/] {', '.join(restart_required)}"
+            )
+
+    def on_config_error(path: Path, exc: Exception) -> None:
+        console.print(
+            f"[yellow]⚠ Failed to reload {path}:[/] {exc} (keeping previous config)"
+        )
+
+    reloader = ConfigReloader(
+        watched_config_path,
+        config,
+        on_config_reload,
+        apply_overrides=apply_cli_overrides,
+        on_error=on_config_error,
+    )
+
     proxy_thread = threading.Thread(target=run_proxy_in_thread, daemon=True)
     proxy_thread.start()
+    reloader.start()
 
     try:
         if effective_mode == "auto":
@@ -316,6 +425,7 @@ def watch(
     except KeyboardInterrupt:
         console.print("\n[cyan]Watch mode stopped.[/]")
     finally:
+        reloader.stop()
         stop_event.set()
         sessions_count = 0
         try:

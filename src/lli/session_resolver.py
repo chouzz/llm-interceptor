@@ -325,6 +325,11 @@ class ConversationPrefixTracker:
                     self._entries.popitem(last=False)
             return resolved
 
+    def set_idle_seconds(self, idle_seconds: int) -> None:
+        """Update the idle expiration threshold without discarding tracked prefixes."""
+        with self._lock:
+            self._idle_seconds = idle_seconds
+
     def begin_request(self, canonical_key: str, *, at: datetime | None = None) -> None:
         """Mark an active request in flight and refresh activity for its prefix entry."""
         ts = at or self._clock()
@@ -537,18 +542,38 @@ class SessionResolver:
         *,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
+        self._config_lock = threading.Lock()
         self.config = config or SessionConfig()
         self.masking_config = masking_config
         self._clock = clock or (lambda: datetime.now(timezone.utc))
-        rules: list[SessionRuleConfig] = list(self.config.rules)
-        if self.config.enable_builtin_rules:
-            rules.extend(BUILTIN_SESSION_RULES)
-        self._compiled_rules = [_CompiledRule(rule) for rule in rules]
+        self._compiled_rules: tuple[_CompiledRule, ...] = self._compile_rules(self.config)
         self._response_chains = ResponseChainTracker()
         self._prefix_tracker = ConversationPrefixTracker(
             idle_seconds=self.config.fallback_idle_seconds,
             clock=self._clock,
         )
+
+    @staticmethod
+    def _compile_rules(config: SessionConfig) -> tuple[_CompiledRule, ...]:
+        rules: list[SessionRuleConfig] = list(config.rules)
+        if config.enable_builtin_rules:
+            rules.extend(BUILTIN_SESSION_RULES)
+        return tuple(_CompiledRule(rule) for rule in rules)
+
+    def update_config(
+        self,
+        config: SessionConfig,
+        *,
+        masking_config: MaskingConfig | None = None,
+    ) -> None:
+        """Atomically update session rules and parameters while preserving tracking state."""
+        compiled = self._compile_rules(config)
+        with self._config_lock:
+            self.config = config
+            self._compiled_rules = compiled
+            if masking_config is not None:
+                self.masking_config = masking_config
+        self._prefix_tracker.set_idle_seconds(config.fallback_idle_seconds)
 
     def begin_request(
         self, resolved: ResolvedSession | None, *, at: datetime | None = None
@@ -592,10 +617,14 @@ class SessionResolver:
         """Resolve a request into a ResolvedSession, or None if configured to ignore."""
         url_lower = url.lower()
         norm_headers = {str(k).lower(): str(v) for k, v in headers.items()}
-        effective_masking = masking_config if masking_config is not None else self.masking_config
+        with self._config_lock:
+            current_config = self.config
+            compiled_rules = self._compiled_rules
+            default_masking = self.masking_config
+        effective_masking = masking_config if masking_config is not None else default_masking
 
         # 1. Explicit rules (user rules first, then built-in rules)
-        for compiled in self._compiled_rules:
+        for compiled in compiled_rules:
             matched = compiled.match(url, url_lower, norm_headers, body)
             if matched is not None:
                 ext_id, match_source = matched
@@ -614,7 +643,7 @@ class SessionResolver:
                 )
 
         # 2. Conservative wildcard session header detection
-        if self.config.enable_wildcard_header:
+        if current_config.enable_wildcard_header:
             for h_name in sorted(norm_headers):
                 match = WILDCARD_SESSION_HEADER_RE.match(h_name)
                 if match is None:
@@ -644,7 +673,7 @@ class SessionResolver:
             return chained
 
         # 4. Fallback handling
-        fallback = self.config.fallback
+        fallback = current_config.fallback
         if fallback == "ignore":
             return None
         if fallback == "unassigned":
