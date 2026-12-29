@@ -1124,6 +1124,77 @@ class TestGreptileReviewRegressions:
         assert r3.exit_code == 0, r3.output
         assert not (cli_out / "run_meta.json").exists()
 
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "http_request.py",
+            "sample_response.txt",
+            "001_request_notes.txt",
+            "abc_request_2026.json",
+            "001_request.json",
+            "001_request_.json",
+            "001_other_2026.json",
+        ],
+    )
+    def test_parse_split_file_rejects_non_export_names(self, name: str) -> None:
+        from lli.export import parse_split_file
+
+        assert parse_split_file(Path(name)) is None
+
+    def test_parse_split_file_accepts_export_name(self) -> None:
+        from lli.export import parse_split_file
+
+        assert parse_split_file(Path("001_request_2026-12-25_08-00-00.json")) == (
+            "001",
+            "request",
+        )
+        assert parse_split_file(Path("002_response_2026-12-25_08-00-01.json")) == (
+            "002",
+            "response",
+        )
+
+    def test_export_overwrite_preserves_unrelated_files(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "lli.db"
+        store = TraceStore(db_path)
+        try:
+            store.create_session("sess-a", source="watch", started_at="2026-12-08T12:00:00Z")
+            store.record_request(
+                {
+                    "type": "request",
+                    "id": "a1",
+                    "timestamp": "2026-12-08T12:00:00Z",
+                    "url": "https://api.openai.com/v1/chat/completions",
+                    "body": {"model": "gpt-4o", "messages": []},
+                },
+                session_id="sess-a",
+                sequence_num=1,
+            )
+            store.finish_session("sess-a")
+
+            export_dir = tmp_path / "out"
+            export_dir.mkdir()
+            old_export = export_dir / "999_request_2026-01-01_00-00-00.json"
+            old_export.write_text("{}", encoding="utf-8")
+            unrelated_files = {
+                export_dir / "http_request.py": "# keep me\n",
+                export_dir / "sample_response.txt": "keep me\n",
+                export_dir / "001_request_notes.txt": "keep me\n",
+                export_dir / "abc_request_2026.json": "{}",
+                export_dir / "001_request.json": "{}",
+            }
+            for path, content in unrelated_files.items():
+                path.write_text(content, encoding="utf-8")
+
+            store.export_session_to_dir("sess-a", export_dir, overwrite=True)
+
+            assert not old_export.exists()
+            assert len(list(export_dir.glob("001_request_*.json"))) == 1
+            for path, content in unrelated_files.items():
+                assert path.is_file()
+                assert path.read_text(encoding="utf-8") == content
+        finally:
+            store.close()
+
 
 def test_normalize_usage_metrics_includes_anthropic_cache_tokens() -> None:
     from lli.metadata import normalize_usage_metrics
