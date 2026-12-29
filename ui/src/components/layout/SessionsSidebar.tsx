@@ -60,12 +60,12 @@ export const SessionsSidebar: React.FC<{
 }) => {
   const [editingSessionNote, setEditingSessionNote] = useState<string | null>(null);
   const [pendingDeleteSessionId, setPendingDeleteSessionId] = useState<string | null>(null);
-  const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
+  const [deletingSessionIds, setDeletingSessionIds] = useState<Set<string>>(() => new Set());
   const [copiedVersion, setCopiedVersion] = useState(false);
 
   // Auto-cancel inline delete confirmation after a short idle window
   useEffect(() => {
-    if (!pendingDeleteSessionId || deletingSessionId === pendingDeleteSessionId) {
+    if (!pendingDeleteSessionId) {
       return;
     }
 
@@ -86,7 +86,7 @@ export const SessionsSidebar: React.FC<{
       window.clearTimeout(timer);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [pendingDeleteSessionId, deletingSessionId]);
+  }, [pendingDeleteSessionId]);
 
   const handleRequestDeleteSession = useCallback((sessionId: string) => {
     setEditingSessionNote(null);
@@ -98,12 +98,22 @@ export const SessionsSidebar: React.FC<{
   }, []);
 
   const handleConfirmDeleteSession = useCallback(async (sessionId: string) => {
-    setDeletingSessionId(sessionId);
+    setPendingDeleteSessionId((current) => (current === sessionId ? null : current));
+    setDeletingSessionIds((prev) => {
+      if (prev.has(sessionId)) return prev;
+      const next = new Set(prev);
+      next.add(sessionId);
+      return next;
+    });
     try {
       await onDeleteSession(sessionId);
     } finally {
-      setDeletingSessionId((current) => (current === sessionId ? null : current));
-      setPendingDeleteSessionId((current) => (current === sessionId ? null : current));
+      setDeletingSessionIds((prev) => {
+        if (!prev.has(sessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(sessionId);
+        return next;
+      });
     }
   }, [onDeleteSession]);
 
@@ -138,7 +148,7 @@ export const SessionsSidebar: React.FC<{
       const isEditing = editingSessionNote === session.id;
       const isSelected = selectedSessionId === session.id;
       const isPendingDelete = pendingDeleteSessionId === session.id;
-      const isDeleting = deletingSessionId === session.id;
+      const isDeleting = deletingSessionIds.has(session.id);
 
       return (
         <SessionItem
@@ -167,7 +177,7 @@ export const SessionsSidebar: React.FC<{
     annotations,
     editingSessionNote,
     pendingDeleteSessionId,
-    deletingSessionId,
+    deletingSessionIds,
     selectedSessionId,
     isCollapsed,
     onSelectSession,
@@ -392,7 +402,7 @@ const SessionItem = React.memo<{
           <div
             onClick={handleSelectSession}
             className={`px-3 py-3 border-b border-gray-100 dark:border-slate-800/50 cursor-pointer transition-colors group relative rounded-lg mb-1 ${
-              isPendingDelete
+              isPendingDelete || isDeleting
                 ? 'bg-red-50/70 dark:bg-red-950/25 ring-1 ring-red-300/80 dark:ring-red-800/70 z-10'
                 : isSelected
                   ? 'bg-blue-50 dark:bg-slate-800/80 shadow-md z-10'
@@ -400,13 +410,13 @@ const SessionItem = React.memo<{
             }`}
             title={sessionTooltip}
           >
-            {/* Action Buttons (appear on hover, stay visible while confirming delete) */}
+            {/* Action Buttons (appear on hover, stay visible while confirming or deleting) */}
             <div
               className={`absolute right-2 top-2 flex items-center gap-1 transition-opacity z-20 ${
-                isPendingDelete ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                isPendingDelete || isDeleting ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
               }`}
             >
-              {isPendingDelete ? (
+              {isPendingDelete || isDeleting ? (
                 <>
                   <button
                     onClick={handleConfirmDelete}

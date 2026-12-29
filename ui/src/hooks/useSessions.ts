@@ -72,6 +72,7 @@ export function useSessions(options: { apiBase: string; pollMs?: number; isNewes
   const exchangeAbortRef = useRef<AbortController | null>(null);
   const selectedSessionIdRef = useRef<string | null>(selectedSessionId);
   const sessionListRef = useRef<SessionSummary[]>(sessionList);
+  const isNewestFirstRef = useRef<boolean>(isNewestFirst);
   const prevOrderedSessionIdsRef = useRef<string[]>([]);
   const selectedSummarySigRef = useRef<string | null>(null);
   const hasPendingExchangeRef = useRef(false);
@@ -83,6 +84,10 @@ export function useSessions(options: { apiBase: string; pollMs?: number; isNewes
   useEffect(() => {
     sessionListRef.current = sessionList;
   }, [sessionList]);
+
+  useEffect(() => {
+    isNewestFirstRef.current = isNewestFirst;
+  }, [isNewestFirst]);
 
   useEffect(() => {
     hasPendingExchangeRef.current =
@@ -282,7 +287,7 @@ export function useSessions(options: { apiBase: string; pollMs?: number; isNewes
 
       const currentOrderedIds = orderSessionIds(
         sessionListRef.current.map((session) => session.id),
-        isNewestFirst
+        isNewestFirstRef.current
       );
       const isDeletingSelectedSession = selectedSessionIdRef.current === sessionId;
       const nextSelectedSessionId = isDeletingSelectedSession
@@ -301,7 +306,7 @@ export function useSessions(options: { apiBase: string; pollMs?: number; isNewes
       console.error('Failed to delete session', error);
       return false;
     }
-  }, [apiBase, isNewestFirst]);
+  }, [apiBase]);
 
   // Poll for session list updates
   useEffect(() => {
