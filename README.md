@@ -5,6 +5,14 @@
 </p>
 
 <p align="center">
+  <a href="https://pypi.org/project/llm-interceptor/"><img src="https://img.shields.io/pypi/v/llm-interceptor?color=blue" alt="PyPI version"></a>
+  <a href="https://pypi.org/project/llm-interceptor/"><img src="https://img.shields.io/pypi/pyversions/llm-interceptor" alt="Python versions"></a>
+  <a href="https://github.com/chouzz/llm-interceptor/actions/workflows/ci.yml"><img src="https://github.com/chouzz/llm-interceptor/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://pypi.org/project/llm-interceptor/"><img src="https://img.shields.io/pypi/dm/llm-interceptor" alt="PyPI downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/chouzz/llm-interceptor" alt="License"></a>
+</p>
+
+<p align="center">
   A cross-platform CLI and Web UI that intercepts, groups, and analyzes traffic between AI coding agents (Claude Code, Codex CLI, Cursor, OpenCode, Gemini CLI) and their LLM APIs.
 </p>
 
@@ -53,28 +61,15 @@ Or with pip: `pip install -e .[dev] && lli-dev-setup`.
 
 </details>
 
-## 🚀 Quick Start (Automatic Capture by Default)
+## 🚀 Quick Start
 
-### 1. First-Time HTTPS Setup
-
-For HTTPS interception with `lli watch`, trust the mitmproxy CA certificate (`~/.mitmproxy/mitmproxy-ca-cert.pem`) once. Starting an LLI proxy (`lli watch` or `lli run`) generates the certificate on first run; print OS-specific installation instructions and check certificate status with:
-
-```bash
-lli config --cert-help
-```
-
-See [HTTPS & Certificates](docs/https-and-certificates.md) for macOS, Linux, Windows, Node.js, and corporate upstream CA instructions.
-
-### 2. Start `lli watch`
+Start the proxy and Web UI (`http://127.0.0.1:48080`):
 
 ```bash
 lli watch
 ```
 
-`lli watch` exposes two local endpoints:
-
-- **Web UI (`http://127.0.0.1:48080`)** — Open in your browser to browse and analyze sessions in real time (pass `--no-ui` to disable or `--ui-port` to change).
-- **LLM Proxy (`http://127.0.0.1:9090`)** — Run in another terminal before starting Claude Code / Codex / Agy or other coding agent:
+In another terminal, point your coding agent at the proxy (`http://127.0.0.1:9090`):
 
 ```bash
 export HTTP_PROXY=http://127.0.0.1:9090
@@ -84,34 +79,7 @@ export NODE_EXTRA_CA_CERTS=~/.mitmproxy/mitmproxy-ca-cert.pem  # required for No
 claude
 ```
 
-All matching requests are captured and split automatically into separate sessions (no `Enter` needed). Pass `--include "*api.example.com*"` for custom endpoints, or `--manual` for legacy Enter-to-start/stop capture.
-
-### 3. One-Shot Capture (`lli run`) & Standalone Viewer (`lli serve`)
-
-For scripted runs and CI, `lli run` launches a throwaway loopback proxy, injects proxy and CA environment variables into the child process (no system CA install required), and saves the run directly into `~/.lli/lli.db`:
-
-```bash
-lli run -- claude -p "fix the failing test"
-lli run --label codex -- codex exec "review src/"
-
-# Summarize captures from SQLite or export a single session to JSON files
-lli stats
-lli export <session_id> -o ./exported_session
-```
-
-To keep the Web UI running independently across `lli watch` and `lli run` captures:
-
-```bash
-lli serve   # http://127.0.0.1:48080
-```
-
-### 4. Upgrading from Legacy JSON Folders?
-
-Previous versions wrote per-session `session_*` folders on disk (typically in `./traces`). Import them into SQLite (`~/.lli/lli.db`) anytime:
-
-```bash
-lli import ./traces
-```
+> First time intercepting HTTPS? Trust `~/.mitmproxy/mitmproxy-ca-cert.pem` once (`lli config --cert-help`). See [HTTPS & Certificates](docs/https-and-certificates.md), [CLI Reference](docs/cli-reference.md) (`lli run`, `lli serve`, `lli stats`, `lli import`), and [Capture Modes & Storage](docs/capture-modes-and-storage.md) for more.
 
 ## 📚 Documentation
 
