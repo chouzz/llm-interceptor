@@ -23,6 +23,7 @@ import {
   Legend,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Scatter,
   Tooltip,
@@ -48,12 +49,23 @@ const TABS = [
 
 type TabId = (typeof TABS)[number]['id'];
 const DEFAULT_BRUSH_VISIBLE_POINTS = 50;
+const STATS_SYNC_ID = 'stats-requests';
 
 const formatSecondsFromMs = (ms: number, maximumFractionDigits = 3) =>
   (ms / 1000).toLocaleString(undefined, { maximumFractionDigits });
 const formatInteger = (value: number) => value.toLocaleString();
 const formatPercent = (value: number, maximumFractionDigits = 1) =>
   `${value.toLocaleString(undefined, { maximumFractionDigits })}%`;
+const formatRequestHeading = (requestIndex: number, sequenceId?: string) => {
+  if (sequenceId && sequenceId.trim().length > 0) {
+    const numericSeq = Number(sequenceId);
+    if (!Number.isNaN(numericSeq) && numericSeq === requestIndex) {
+      return `Request #${sequenceId}`;
+    }
+    return `Request #${sequenceId} (pos ${requestIndex})`;
+  }
+  return `Request #${requestIndex}`;
+};
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 const asToolName = (value: unknown) =>
@@ -75,7 +87,14 @@ export const ExchangeDetailsPane: React.FC<{
   sessionExchanges: NormalizedExchange[];
   isLoadingSession: boolean;
   isLoadingExchangeDetails: boolean;
-}> = ({ currentExchange, sessionExchanges, isLoadingSession, isLoadingExchangeDetails }) => {
+  onSelectExchange?: (exchangeId: string) => void;
+}> = ({
+  currentExchange,
+  sessionExchanges,
+  isLoadingSession,
+  isLoadingExchangeDetails,
+  onSelectExchange,
+}) => {
   const [activeTab, setActiveTab] = useState<TabId>('chat');
   const [chatScrollEdges, setChatScrollEdges] = useState({ atTop: true, atBottom: true });
   const [isJsonWrapped, setIsJsonWrapped] = useState(false);
@@ -157,11 +176,28 @@ export const ExchangeDetailsPane: React.FC<{
     };
   }, [sessionExchanges, shouldComputeStats]);
 
+  const handleOpenExchangeFromChart = useCallback(
+    (exchangeId: string | undefined) => {
+      if (!exchangeId || !onSelectExchange) return;
+      onSelectExchange(exchangeId);
+      setActiveTab('chat');
+      setStickyToolInfo({ name: null, toggleFn: null, scrollFn: null });
+    },
+    [onSelectExchange]
+  );
+
+  const selectedRequestIndex = useMemo(() => {
+    if (!shouldComputeStats || !currentExchange) return null;
+    const idx = sessionExchanges.findIndex((ex) => ex.id === currentExchange.id);
+    return idx >= 0 ? idx + 1 : null;
+  }, [currentExchange, sessionExchanges, shouldComputeStats]);
+
   const latencyChartData = useMemo(
     () =>
       shouldComputeStats
         ? sessionExchanges.map((exchange, index) => ({
             id: exchange.id,
+            sequenceId: exchange.sequenceId,
             requestIndex: index + 1,
             latencySec: exchange.latencyMs / 1000,
           }))
@@ -174,6 +210,7 @@ export const ExchangeDetailsPane: React.FC<{
       shouldComputeStats
         ? sessionExchanges.map((exchange, index) => ({
             id: exchange.id,
+            sequenceId: exchange.sequenceId,
             requestIndex: index + 1,
             totalTokens: exchange.usage?.total_tokens ?? 0,
             inputTokens: exchange.usage?.input_tokens ?? 0,
@@ -216,6 +253,7 @@ export const ExchangeDetailsPane: React.FC<{
             const breakdown = computeCacheBreakdown(exchange.usage, exchange.provider);
             return {
               id: exchange.id,
+              sequenceId: exchange.sequenceId,
               requestIndex: index + 1,
               hasCacheData: breakdown.hasCacheData,
               cacheReadTokens: breakdown.cacheReadTokens,
@@ -268,7 +306,14 @@ export const ExchangeDetailsPane: React.FC<{
       return [];
     }
 
-    const rows: Array<{ requestIndex: number; toolName: string; eventIndex: number; toolIndex: number }> = [];
+    const rows: Array<{
+      id: string;
+      sequenceId?: string;
+      requestIndex: number;
+      toolName: string;
+      eventIndex: number;
+      toolIndex: number;
+    }> = [];
     const firstSeenToolIndexes = new Map<string, number>();
 
     const getToolIndex = (toolName: string) => {
@@ -281,12 +326,19 @@ export const ExchangeDetailsPane: React.FC<{
       return next;
     };
 
-    const pushToolUseFromContent = (content: unknown, requestIndex: number) => {
+    const pushToolUseFromContent = (
+      content: unknown,
+      requestIndex: number,
+      id: string,
+      sequenceId?: string
+    ) => {
       if (!Array.isArray(content)) return;
       content.forEach((block) => {
         if (!isRecord(block) || block.type !== 'tool_use') return;
         const toolName = asToolName(block.name);
         rows.push({
+          id,
+          sequenceId,
           requestIndex,
           toolName,
           eventIndex: rows.length + 1,
@@ -297,8 +349,10 @@ export const ExchangeDetailsPane: React.FC<{
 
     sessionExchanges.forEach((exchange, idx) => {
       const requestIndex = idx + 1;
-      (exchange.messages || []).forEach((message) => pushToolUseFromContent(message.content, requestIndex));
-      pushToolUseFromContent(exchange.responseContent, requestIndex);
+      (exchange.messages || []).forEach((message) =>
+        pushToolUseFromContent(message.content, requestIndex, exchange.id, exchange.sequenceId)
+      );
+      pushToolUseFromContent(exchange.responseContent, requestIndex, exchange.id, exchange.sequenceId);
     });
 
     return rows;
@@ -369,6 +423,53 @@ export const ExchangeDetailsPane: React.FC<{
     const startIndex = Math.max(0, toolTimelineData.length - DEFAULT_BRUSH_VISIBLE_POINTS);
     setToolBrushRange({ startIndex, endIndex });
   }, [toolTimelineData]);
+
+  const handleRequestChartClick = useCallback(
+    (
+      rows: Array<{ id: string }>,
+      state: { activeTooltipIndex?: number | string | null } | null | undefined
+    ) => {
+      const rawIndex = state?.activeTooltipIndex;
+      const index =
+        typeof rawIndex === 'number'
+          ? rawIndex
+          : typeof rawIndex === 'string' && rawIndex.trim().length > 0
+            ? Number(rawIndex)
+            : -1;
+      if (Number.isInteger(index) && index >= 0 && index < rows.length) {
+        handleOpenExchangeFromChart(rows[index].id);
+      }
+    },
+    [handleOpenExchangeFromChart]
+  );
+
+  const handleLatencyChartClick = useCallback(
+    (state: { activeTooltipIndex?: number | string | null }) => {
+      handleRequestChartClick(latencyChartData, state);
+    },
+    [handleRequestChartClick, latencyChartData]
+  );
+
+  const handleTokenChartClick = useCallback(
+    (state: { activeTooltipIndex?: number | string | null }) => {
+      handleRequestChartClick(tokenChartData, state);
+    },
+    [handleRequestChartClick, tokenChartData]
+  );
+
+  const handleCacheChartClick = useCallback(
+    (state: { activeTooltipIndex?: number | string | null }) => {
+      handleRequestChartClick(cacheChartData, state);
+    },
+    [cacheChartData, handleRequestChartClick]
+  );
+
+  const handleToolChartClick = useCallback(
+    (state: { activeTooltipIndex?: number | string | null }) => {
+      handleRequestChartClick(toolTimelineData, state);
+    },
+    [handleRequestChartClick, toolTimelineData]
+  );
 
   const handleLatencyBrushChange = useCallback(
     (range: { startIndex?: number; endIndex?: number }) => {
@@ -654,7 +755,13 @@ export const ExchangeDetailsPane: React.FC<{
                   {latencyChartData.length > 0 ? (
                     <div className="rounded-lg border border-gray-100 dark:border-slate-800 bg-gray-50 dark:bg-slate-900/30 p-3 h-[420px]">
                       <ResponsiveContainer width="100%" height="100%">
-                        <LineChart data={latencyChartData} margin={{ top: 14, right: 22, left: 8, bottom: 12 }}>
+                        <LineChart
+                          data={latencyChartData}
+                          syncId={STATS_SYNC_ID}
+                          onClick={handleLatencyChartClick}
+                          style={{ cursor: 'pointer' }}
+                          margin={{ top: 14, right: 22, left: 8, bottom: 12 }}
+                        >
                           <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.3} />
                           <XAxis
                             dataKey="requestIndex"
@@ -679,12 +786,38 @@ export const ExchangeDetailsPane: React.FC<{
                             }}
                           />
                           <Tooltip
-                            formatter={(value) => [
-                              `${Number(value ?? 0).toLocaleString(undefined, { maximumFractionDigits: 3 })} s`,
-                              'Latency',
-                            ]}
-                            labelFormatter={(label) => `Request #${String(label ?? '-')}`}
+                            content={({ active, payload }) => {
+                              if (!active || !payload || payload.length === 0) {
+                                return null;
+                              }
+                              const row = payload[0]?.payload as (typeof latencyChartData)[number] | undefined;
+                              if (!row) return null;
+                              return (
+                                <div className="rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 shadow-lg text-xs font-mono">
+                                  <div className="font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+                                    {formatRequestHeading(row.requestIndex, row.sequenceId)}
+                                  </div>
+                                  <div className="flex items-center justify-between gap-4">
+                                    <span className="text-indigo-600 dark:text-indigo-400">Latency:</span>
+                                    <span className="font-bold text-slate-800 dark:text-slate-100">
+                                      {row.latencySec.toLocaleString(undefined, { maximumFractionDigits: 3 })} s
+                                    </span>
+                                  </div>
+                                  <div className="mt-1.5 pt-1 border-t border-gray-100 dark:border-slate-800 text-[10px] font-sans text-slate-400 dark:text-slate-500">
+                                    Click to open Chat
+                                  </div>
+                                </div>
+                              );
+                            }}
                           />
+                          {selectedRequestIndex !== null && (
+                            <ReferenceLine
+                              x={selectedRequestIndex}
+                              stroke="#3b82f6"
+                              strokeWidth={1.5}
+                              strokeDasharray="4 4"
+                            />
+                          )}
                           <Line
                             type="monotone"
                             dataKey="latencySec"
@@ -692,7 +825,7 @@ export const ExchangeDetailsPane: React.FC<{
                             stroke="#6366f1"
                             strokeWidth={2.5}
                             dot={false}
-                            activeDot={{ r: 4 }}
+                            activeDot={{ r: 4, cursor: 'pointer' }}
                             isAnimationActive={false}
                           />
                           {latencyBrushRange && (
@@ -744,6 +877,9 @@ export const ExchangeDetailsPane: React.FC<{
                         <ResponsiveContainer width="100%" height="100%">
                           <BarChart
                             data={tokenChartData}
+                            syncId={STATS_SYNC_ID}
+                            onClick={handleTokenChartClick}
+                            style={{ cursor: 'pointer' }}
                             margin={{ top: 14, right: 22, left: 8, bottom: 12 }}
                             barCategoryGap={0}
                             barGap={0}
@@ -772,13 +908,51 @@ export const ExchangeDetailsPane: React.FC<{
                               }}
                             />
                             <Tooltip
-                              formatter={(value) => [formatInteger(Number(value ?? 0)), 'Total Tokens']}
-                              labelFormatter={(label) => `Request #${String(label ?? '-')}`}
+                              content={({ active, payload }) => {
+                                if (!active || !payload || payload.length === 0) {
+                                  return null;
+                                }
+                                const row = payload[0]?.payload as (typeof tokenChartData)[number] | undefined;
+                                if (!row) return null;
+                                return (
+                                  <div className="rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 shadow-lg text-xs font-mono">
+                                    <div className="font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+                                      {formatRequestHeading(row.requestIndex, row.sequenceId)}
+                                    </div>
+                                    <div className="flex flex-col gap-1">
+                                      <div className="flex items-center justify-between gap-4">
+                                        <span className="text-violet-600 dark:text-violet-400">Total Tokens:</span>
+                                        <span className="font-bold text-slate-800 dark:text-slate-100">
+                                          {formatInteger(row.totalTokens)}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center justify-between gap-4">
+                                        <span className="text-slate-500 dark:text-slate-400">Input / Output:</span>
+                                        <span className="text-slate-800 dark:text-slate-100">
+                                          {formatInteger(row.inputTokens)} / {formatInteger(row.outputTokens)}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    <div className="mt-1.5 pt-1 border-t border-gray-100 dark:border-slate-800 text-[10px] font-sans text-slate-400 dark:text-slate-500">
+                                      Click to open Chat
+                                    </div>
+                                  </div>
+                                );
+                              }}
                             />
+                            {selectedRequestIndex !== null && (
+                              <ReferenceLine
+                                x={selectedRequestIndex}
+                                stroke="#3b82f6"
+                                strokeWidth={1.5}
+                                strokeDasharray="4 4"
+                              />
+                            )}
                             <Bar
                               dataKey="totalTokens"
                               name="Total Tokens"
                               fill="#8b5cf6"
+                              cursor="pointer"
                               isAnimationActive={false}
                             />
                             {tokenBrushRange && (
@@ -845,6 +1019,9 @@ export const ExchangeDetailsPane: React.FC<{
                         <ResponsiveContainer width="100%" height="100%">
                           <ComposedChart
                             data={cacheChartData}
+                            syncId={STATS_SYNC_ID}
+                            onClick={handleCacheChartClick}
+                            style={{ cursor: 'pointer' }}
                             margin={{ top: 14, right: 16, left: 8, bottom: 12 }}
                             barCategoryGap={0}
                             barGap={0}
@@ -892,7 +1069,7 @@ export const ExchangeDetailsPane: React.FC<{
                               }}
                             />
                             <Tooltip
-                              content={({ active, payload, label }) => {
+                              content={({ active, payload }) => {
                                 if (!active || !payload || payload.length === 0) {
                                   return null;
                                 }
@@ -901,7 +1078,7 @@ export const ExchangeDetailsPane: React.FC<{
                                 return (
                                   <div className="rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 shadow-lg text-xs font-mono">
                                     <div className="font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
-                                      Request #{String(label ?? '-')}
+                                      {formatRequestHeading(row.requestIndex, row.sequenceId)}
                                     </div>
                                     <div className="flex flex-col gap-1">
                                       <div className="flex items-center justify-between gap-4">
@@ -935,10 +1112,22 @@ export const ExchangeDetailsPane: React.FC<{
                                         </span>
                                       </div>
                                     </div>
+                                    <div className="mt-1.5 pt-1 border-t border-gray-100 dark:border-slate-800 text-[10px] font-sans text-slate-400 dark:text-slate-500">
+                                      Click to open Chat
+                                    </div>
                                   </div>
                                 );
                               }}
                             />
+                            {selectedRequestIndex !== null && (
+                              <ReferenceLine
+                                yAxisId="tokens"
+                                x={selectedRequestIndex}
+                                stroke="#3b82f6"
+                                strokeWidth={1.5}
+                                strokeDasharray="4 4"
+                              />
+                            )}
                             <Legend wrapperStyle={{ fontSize: 11 }} />
                             <Bar
                               yAxisId="tokens"
@@ -946,6 +1135,7 @@ export const ExchangeDetailsPane: React.FC<{
                               name="Cache Read"
                               stackId="prompt"
                               fill="#10b981"
+                              cursor="pointer"
                               isAnimationActive={false}
                             />
                             <Bar
@@ -954,6 +1144,7 @@ export const ExchangeDetailsPane: React.FC<{
                               name="Cache Write"
                               stackId="prompt"
                               fill="#f59e0b"
+                              cursor="pointer"
                               isAnimationActive={false}
                             />
                             <Bar
@@ -962,6 +1153,7 @@ export const ExchangeDetailsPane: React.FC<{
                               name="Uncached Input"
                               stackId="prompt"
                               fill="#94a3b8"
+                              cursor="pointer"
                               isAnimationActive={false}
                             />
                             <Line
@@ -971,8 +1163,8 @@ export const ExchangeDetailsPane: React.FC<{
                               name="Hit Rate (%)"
                               stroke="#06b6d4"
                               strokeWidth={2}
-                              dot={{ r: 2.5, strokeWidth: 1, fill: '#06b6d4' }}
-                              activeDot={{ r: 4 }}
+                              dot={{ r: 2.5, strokeWidth: 1, fill: '#06b6d4', cursor: 'pointer' }}
+                              activeDot={{ r: 4, cursor: 'pointer' }}
                               isAnimationActive={false}
                             />
                             {cacheBrushRange && (
@@ -1041,6 +1233,8 @@ export const ExchangeDetailsPane: React.FC<{
                         <ResponsiveContainer width="100%" height="100%">
                           <ComposedChart
                             data={toolTimelineData}
+                            onClick={handleToolChartClick}
+                            style={{ cursor: 'pointer' }}
                             margin={{ top: 14, right: 22, left: 8, bottom: 12 }}
                           >
                             <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.3} />
@@ -1072,19 +1266,38 @@ export const ExchangeDetailsPane: React.FC<{
                               }}
                             />
                             <Tooltip
-                              formatter={(_, __, payload) => {
-                                if (!payload?.payload || !isRecord(payload.payload)) {
-                                  return ['-', 'Tool'];
+                              content={({ active, payload }) => {
+                                if (!active || !payload || payload.length === 0) {
+                                  return null;
                                 }
-                                return [String(payload.payload.toolName ?? '-'), 'Tool'];
-                              }}
-                              labelFormatter={(_, payload) => {
-                                if (!payload || payload.length === 0 || !isRecord(payload[0].payload)) {
-                                  return 'Request #-';
-                                }
-                                return `Request #${String(payload[0].payload.requestIndex ?? '-')}`;
+                                const row = payload[0]?.payload as (typeof toolTimelineData)[number] | undefined;
+                                if (!row) return null;
+                                return (
+                                  <div className="rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 shadow-lg text-xs font-mono">
+                                    <div className="font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+                                      {formatRequestHeading(row.requestIndex, row.sequenceId)}
+                                    </div>
+                                    <div className="flex items-center justify-between gap-4">
+                                      <span className="text-orange-600 dark:text-orange-400">Tool:</span>
+                                      <span className="font-bold text-slate-800 dark:text-slate-100">
+                                        {row.toolName}
+                                      </span>
+                                    </div>
+                                    <div className="mt-1.5 pt-1 border-t border-gray-100 dark:border-slate-800 text-[10px] font-sans text-slate-400 dark:text-slate-500">
+                                      Click to open Chat
+                                    </div>
+                                  </div>
+                                );
                               }}
                             />
+                            {selectedRequestIndex !== null && (
+                              <ReferenceLine
+                                x={selectedRequestIndex}
+                                stroke="#3b82f6"
+                                strokeWidth={1.5}
+                                strokeDasharray="4 4"
+                              />
+                            )}
                             <Line
                               type="monotone"
                               dataKey="toolIndex"
@@ -1098,6 +1311,14 @@ export const ExchangeDetailsPane: React.FC<{
                             <Scatter
                               dataKey="toolIndex"
                               fill="#ea580c"
+                              cursor="pointer"
+                              onClick={(point: unknown) => {
+                                if (!isRecord(point)) return;
+                                const payload = isRecord(point.payload) ? point.payload : point;
+                                if (typeof payload.id === 'string') {
+                                  handleOpenExchangeFromChart(payload.id);
+                                }
+                              }}
                               isAnimationActive={false}
                               legendType="none"
                               shape="circle"
