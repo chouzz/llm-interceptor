@@ -61,6 +61,8 @@ export const RequestsPane: React.FC<{
   const [highlightedExchangeId, setHighlightedExchangeId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const prevSelectedExchangeIdRef = useRef<string | null>(null);
+  const pendingScrollExchangeIdRef = useRef<string | null>(null);
+  const scrollAdjustAttemptsRef = useRef(0);
   const itemHeightsRef = useRef<{
     collapsed: Record<string, number>;
     expanded: Record<string, number>;
@@ -224,17 +226,30 @@ export const RequestsPane: React.FC<{
     };
   }, []);
 
-  // Scroll selected request into view when selection changes and target is offscreen
+  // Cancel pending programmatic scroll as soon as the user interacts with scrolling
+  const cancelPendingScroll = useCallback(() => {
+    pendingScrollExchangeIdRef.current = null;
+  }, []);
+
+  // Scroll selected request into view and keep adjusting until measured row heights settle
   useEffect(() => {
     if (!selectedExchangeId) {
       prevSelectedExchangeIdRef.current = null;
+      pendingScrollExchangeIdRef.current = null;
+      scrollAdjustAttemptsRef.current = 0;
       return;
     }
 
-    if (prevSelectedExchangeIdRef.current === selectedExchangeId) {
+    const isNewSelection = prevSelectedExchangeIdRef.current !== selectedExchangeId;
+    if (isNewSelection) {
+      prevSelectedExchangeIdRef.current = selectedExchangeId;
+      scrollAdjustAttemptsRef.current = 0;
+      pendingScrollExchangeIdRef.current = selectedExchangeId;
+    }
+
+    if (pendingScrollExchangeIdRef.current !== selectedExchangeId) {
       return;
     }
-    prevSelectedExchangeIdRef.current = selectedExchangeId;
 
     const container = scrollContainerRef.current;
     if (!container) return;
@@ -244,18 +259,34 @@ export const RequestsPane: React.FC<{
 
     const viewTop = container.scrollTop;
     const viewHeight = container.clientHeight;
+    if (viewHeight <= 0) return;
+
     const viewBottom = viewTop + viewHeight;
+    const isTargetMeasured = itemHeightsRef.current[heightMode][selectedExchangeId] !== undefined;
     const isFullyVisible = metric.top >= viewTop && metric.bottom <= viewBottom;
 
-    if (!isFullyVisible) {
-      const maxScrollTop = Math.max(0, totalHeight - viewHeight);
-      const targetTop = Math.min(
-        maxScrollTop,
-        Math.max(0, metric.top - (viewHeight - metric.height) / 2)
-      );
-      container.scrollTo({ top: targetTop, behavior: 'smooth' });
-      setScrollTop(targetTop);
+    if (isFullyVisible && isTargetMeasured) {
+      pendingScrollExchangeIdRef.current = null;
+      return;
+    }
 
+    if (scrollAdjustAttemptsRef.current >= 5) {
+      pendingScrollExchangeIdRef.current = null;
+      return;
+    }
+
+    const maxScrollTop = Math.max(0, totalHeight - viewHeight);
+    const targetTop = Math.min(
+      maxScrollTop,
+      Math.max(0, metric.top - (viewHeight - metric.height) / 2)
+    );
+    const isFirstAttempt = scrollAdjustAttemptsRef.current === 0;
+    scrollAdjustAttemptsRef.current += 1;
+
+    container.scrollTo({ top: targetTop, behavior: isFirstAttempt ? 'smooth' : 'auto' });
+    setScrollTop(targetTop);
+
+    if (isFirstAttempt) {
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current);
       }
@@ -265,7 +296,7 @@ export const RequestsPane: React.FC<{
         highlightTimerRef.current = null;
       }, 1400);
     }
-  }, [itemMetrics, selectedExchangeId, totalHeight]);
+  }, [heightMode, heightVersion, itemMetrics, selectedExchangeId, totalHeight]);
 
   const renderedRequests = useMemo(() => {
     if (endIndex < startIndex) {
@@ -393,6 +424,9 @@ export const RequestsPane: React.FC<{
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
+        onWheel={cancelPendingScroll}
+        onTouchMove={cancelPendingScroll}
+        onPointerDown={cancelPendingScroll}
         className="overflow-y-auto flex-1 custom-scrollbar bg-white dark:bg-[#0f172a]"
       >
         {isLoadingSession && filteredExchanges.length === 0 ? (
