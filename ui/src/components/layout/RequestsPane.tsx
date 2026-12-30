@@ -873,7 +873,7 @@ const ToolCallsInline: React.FC<{
     const rect = e.currentTarget.getBoundingClientRect();
     const margin = 8;
     const gap = 6;
-    const chromeHeight = 84; // header + padding + optional footer hint
+    const chromeHeight = 58; // header + padding
     const width = Math.min(384, Math.max(200, window.innerWidth - margin * 2));
     const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
     const spaceBelow = window.innerHeight - rect.bottom - margin - gap;
@@ -899,29 +899,31 @@ const ToolCallsInline: React.FC<{
 
   const firstCall = toolCalls[0];
   const extraCount = toolCalls.length - 1;
-  const hasTruncated = toolCalls.some((tc) => tc.args_truncated);
+  const argsClampClass = toolCalls.length > 1 ? 'line-clamp-2' : 'line-clamp-3';
 
   return (
-    <div
-      className="mt-1.5 pl-2 flex items-center gap-1.5 min-w-0"
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
-    >
-      <span
-        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono min-w-0 max-w-full border ${
-          isSelected
-            ? 'bg-indigo-100/80 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-700/60'
-            : 'bg-indigo-50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 border-indigo-200/70 dark:border-indigo-900/50'
-        }`}
+    <div className="mt-1.5 pl-2 flex min-w-0">
+      <div
+        className="inline-flex items-center gap-1.5 min-w-0 max-w-full"
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={handleMouseLeave}
       >
-        <Wrench size={9} className="flex-shrink-0" />
-        <span className="truncate">{firstCall.name}</span>
-      </span>
-      {extraCount > 0 && (
-        <span className="flex-shrink-0 whitespace-nowrap text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-          +{extraCount}
+        <span
+          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono min-w-0 max-w-full border ${
+            isSelected
+              ? 'bg-indigo-100/80 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-700/60'
+              : 'bg-indigo-50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 border-indigo-200/70 dark:border-indigo-900/50'
+          }`}
+        >
+          <Wrench size={9} className="flex-shrink-0" />
+          <span className="truncate">{firstCall.name}</span>
         </span>
-      )}
+        {extraCount > 0 && (
+          <span className="flex-shrink-0 whitespace-nowrap text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+            +{extraCount}
+          </span>
+        )}
+      </div>
       {showTooltip &&
         createPortal(
           <div
@@ -947,7 +949,10 @@ const ToolCallsInline: React.FC<{
               style={{ maxHeight: tooltipPos.maxListHeight }}
             >
               {toolCalls.map((tc, idx) => (
-                <div key={`${tc.id || tc.name}-${idx}`} className="flex flex-col gap-0.5">
+                <div
+                  key={`${tc.id || tc.name}-${idx}`}
+                  className="flex flex-col gap-1 shrink-0 pt-2 first:pt-0 border-t first:border-t-0 border-slate-700/60"
+                >
                   <div className="flex items-center justify-between gap-2 min-w-0">
                     <span className="font-mono font-semibold text-amber-300 truncate min-w-0">
                       {toolCalls.length > 1 ? `${idx + 1}. ` : ''}
@@ -960,18 +965,17 @@ const ToolCallsInline: React.FC<{
                     )}
                   </div>
                   {tc.args_preview && (
-                    <pre className="font-mono text-[10px] leading-snug text-slate-300 bg-slate-950/60 px-1.5 py-1 rounded whitespace-pre-wrap break-all line-clamp-2">
-                      {tc.args_preview}
-                    </pre>
+                    <div className="bg-slate-950/60 px-2 py-1 rounded">
+                      <div
+                        className={`font-mono text-[10px] leading-[1.45] text-slate-300 whitespace-pre-wrap break-all overflow-hidden ${argsClampClass}`}
+                      >
+                        {tc.args_preview}
+                      </div>
+                    </div>
                   )}
                 </div>
               ))}
             </div>
-            {hasTruncated && (
-              <div className="mt-2 pt-1.5 border-t border-slate-700 text-[10px] text-slate-400">
-                Click request to view full arguments
-              </div>
-            )}
           </div>,
           document.body
         )}
