@@ -50,6 +50,13 @@ const TABS = [
 type TabId = (typeof TABS)[number]['id'];
 const DEFAULT_BRUSH_VISIBLE_POINTS = 50;
 const STATS_SYNC_ID = 'stats-requests';
+const MAX_BAR_SIZE = 28;
+const COMPACT_BAR_THRESHOLD = 40;
+const LOW_REQUEST_PADDING_THRESHOLD = 10;
+const getBarCategoryGap = (count: number) =>
+  count > COMPACT_BAR_THRESHOLD ? 1 : '20%';
+const getLowCountXAxisPadding = (count: number) =>
+  count <= LOW_REQUEST_PADDING_THRESHOLD ? { left: 16, right: 16 } : undefined;
 
 const formatSecondsFromMs = (ms: number, maximumFractionDigits = 3) =>
   (ms / 1000).toLocaleString(undefined, { maximumFractionDigits });
@@ -802,8 +809,7 @@ export const ExchangeDetailsPane: React.FC<{
                             onClick={handleTokenChartClick}
                             style={{ cursor: 'pointer' }}
                             margin={{ top: 14, right: 22, left: 8, bottom: 12 }}
-                            barCategoryGap={0}
-                            barGap={0}
+                            barCategoryGap={getBarCategoryGap(tokenChartData.length)}
                           >
                             <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.3} />
                             <XAxis
@@ -812,6 +818,7 @@ export const ExchangeDetailsPane: React.FC<{
                               tickLine={false}
                               axisLine={{ stroke: '#94a3b8', strokeOpacity: 0.3 }}
                               minTickGap={20}
+                              padding={getLowCountXAxisPadding(tokenChartData.length)}
                             />
                             <YAxis
                               tick={{ fontSize: 11, fill: '#64748b' }}
@@ -873,6 +880,8 @@ export const ExchangeDetailsPane: React.FC<{
                               dataKey="totalTokens"
                               name="Total Tokens"
                               fill="#8b5cf6"
+                              maxBarSize={MAX_BAR_SIZE}
+                              radius={[3, 3, 0, 0]}
                               cursor="pointer"
                               isAnimationActive={false}
                             />
@@ -944,7 +953,7 @@ export const ExchangeDetailsPane: React.FC<{
                             onClick={handleCacheChartClick}
                             style={{ cursor: 'pointer' }}
                             margin={{ top: 14, right: 16, left: 8, bottom: 12 }}
-                            barCategoryGap={0}
+                            barCategoryGap={getBarCategoryGap(cacheChartData.length)}
                             barGap={0}
                           >
                             <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.3} />
@@ -954,6 +963,7 @@ export const ExchangeDetailsPane: React.FC<{
                               tickLine={false}
                               axisLine={{ stroke: '#94a3b8', strokeOpacity: 0.3 }}
                               minTickGap={20}
+                              padding={getLowCountXAxisPadding(cacheChartData.length)}
                             />
                             <YAxis
                               yAxisId="tokens"
@@ -1056,6 +1066,7 @@ export const ExchangeDetailsPane: React.FC<{
                               name="Cache Read"
                               stackId="prompt"
                               fill="#10b981"
+                              maxBarSize={MAX_BAR_SIZE}
                               cursor="pointer"
                               isAnimationActive={false}
                             />
@@ -1065,6 +1076,7 @@ export const ExchangeDetailsPane: React.FC<{
                               name="Cache Write"
                               stackId="prompt"
                               fill="#f59e0b"
+                              maxBarSize={MAX_BAR_SIZE}
                               cursor="pointer"
                               isAnimationActive={false}
                             />
@@ -1074,6 +1086,7 @@ export const ExchangeDetailsPane: React.FC<{
                               name="Uncached Input"
                               stackId="prompt"
                               fill="#94a3b8"
+                              maxBarSize={MAX_BAR_SIZE}
                               cursor="pointer"
                               isAnimationActive={false}
                             />
@@ -1175,7 +1188,7 @@ export const ExchangeDetailsPane: React.FC<{
                             onClick={handleToolChartClick}
                             style={{ cursor: 'pointer' }}
                             margin={{ top: 14, right: 16, left: 8, bottom: 12 }}
-                            barCategoryGap={0}
+                            barCategoryGap={getBarCategoryGap(toolStats.chartData.length)}
                             barGap={0}
                           >
                             <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.3} />
@@ -1185,6 +1198,7 @@ export const ExchangeDetailsPane: React.FC<{
                               tickLine={false}
                               axisLine={{ stroke: '#94a3b8', strokeOpacity: 0.3 }}
                               minTickGap={20}
+                              padding={getLowCountXAxisPadding(toolStats.chartData.length)}
                             />
                             <YAxis
                               allowDecimals={false}
@@ -1280,6 +1294,8 @@ export const ExchangeDetailsPane: React.FC<{
                                 }
                                 name={activeToolFilter}
                                 fill={activeToolFilterColor ?? '#f97316'}
+                                maxBarSize={MAX_BAR_SIZE}
+                                radius={[3, 3, 0, 0]}
                                 cursor="pointer"
                                 isAnimationActive={false}
                               />
@@ -1293,6 +1309,7 @@ export const ExchangeDetailsPane: React.FC<{
                                   name={seriesItem.label}
                                   stackId="tools"
                                   fill={seriesItem.color}
+                                  maxBarSize={MAX_BAR_SIZE}
                                   cursor="pointer"
                                   isAnimationActive={false}
                                 />
