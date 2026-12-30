@@ -125,7 +125,7 @@ describe('computeToolCallStats', () => {
     assert.equal(stats.series.length, 2);
     assert.equal(stats.series[0].label, 'Other');
     assert.equal(stats.series[0].isOther, false);
-    assert.equal(stats.series[1].label, OTHER_TOOL_LABEL);
+    assert.equal(stats.series[1].label, `${OTHER_TOOL_LABEL} tools`);
     assert.equal(stats.series[1].isOther, true);
     assert.equal(stats.series[1].color, OTHER_TOOL_COLOR);
 

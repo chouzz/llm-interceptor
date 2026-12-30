@@ -167,7 +167,9 @@ export function computeToolCallStats(
   if (hasOther) {
     series.push({
       key: otherKey,
-      label: OTHER_TOOL_LABEL,
+      label: topTools.some(([toolName]) => toolName === OTHER_TOOL_LABEL)
+        ? `${OTHER_TOOL_LABEL} tools`
+        : OTHER_TOOL_LABEL,
       color: OTHER_TOOL_COLOR,
       isOther: true,
     });

@@ -1391,15 +1391,19 @@ export const ExchangeDetailsPane: React.FC<{
                               return (
                                 <tr
                                   key={row.toolName}
-                                  onClick={() => handleToggleToolFilter(row.toolName)}
-                                  className={`border-b border-gray-100 dark:border-slate-800 last:border-b-0 cursor-pointer transition-colors ${
+                                  className={`border-b border-gray-100 dark:border-slate-800 last:border-b-0 transition-colors ${
                                     isActive
                                       ? 'bg-orange-50/80 dark:bg-orange-950/40'
                                       : 'hover:bg-gray-50 dark:hover:bg-slate-800/50'
                                   } ${isDimmed ? 'opacity-60' : ''}`}
                                 >
                                   <td className="px-4 py-2 font-mono text-slate-700 dark:text-slate-200">
-                                    <div className="flex items-center gap-2 min-w-0">
+                                    <button
+                                      type="button"
+                                      aria-pressed={isActive}
+                                      onClick={() => handleToggleToolFilter(row.toolName)}
+                                      className="flex w-full items-center gap-2 min-w-0 text-left rounded cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/70"
+                                    >
                                       <span
                                         className="w-2.5 h-2.5 rounded-sm shrink-0"
                                         style={{ backgroundColor: row.color }}
@@ -1410,7 +1414,7 @@ export const ExchangeDetailsPane: React.FC<{
                                           Other
                                         </span>
                                       )}
-                                    </div>
+                                    </button>
                                   </td>
                                   <td className="px-4 py-2 text-right font-mono text-slate-700 dark:text-slate-200">
                                     {formatInteger(row.count)}
