@@ -274,3 +274,94 @@ export function computeToolCallStats(
     },
   };
 }
+
+export interface ToolBrushRange {
+  startIndex: number;
+  endIndex: number;
+}
+
+export function getVisibleToolDomain(
+  chartData: ToolCallChartRow[],
+  brushRange: ToolBrushRange | null
+): [number, number] {
+  const total = chartData.length;
+  if (total === 0) {
+    return [1, 1];
+  }
+  const startIdx = brushRange ? Math.max(0, Math.min(total - 1, brushRange.startIndex)) : 0;
+  const endIdx = brushRange ? Math.max(startIdx, Math.min(total - 1, brushRange.endIndex)) : total - 1;
+  const startReq = chartData[startIdx]?.requestIndex ?? 1;
+  const endReq = chartData[endIdx]?.requestIndex ?? total;
+  return [startReq, endReq];
+}
+
+export function filterVisibleToolPoints(
+  points: ToolCallPoint[],
+  domain: [number, number],
+  activeToolFilter: string | null
+): ToolCallPoint[] {
+  const [startReq, endReq] = domain;
+  return points.filter((point) => {
+    if (point.requestIndex < startReq || point.requestIndex > endReq) {
+      return false;
+    }
+    if (activeToolFilter && point.toolName !== activeToolFilter) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function buildToolLineChartData(
+  chartData: ToolCallChartRow[],
+  toolNames: string[],
+  activeToolFilter: string | null
+): ToolCallChartRow[] {
+  if (!activeToolFilter) {
+    return chartData;
+  }
+  const filteredIndex = toolNames.indexOf(activeToolFilter);
+  return chartData.map((row) => ({
+    ...row,
+    primaryToolIndex:
+      filteredIndex >= 0 && (row.countsByTool[activeToolFilter] ?? 0) > 0
+        ? filteredIndex
+        : null,
+  }));
+}
+
+export function resolveToolChartClickExchangeId(
+  chartData: ToolCallChartRow[],
+  state: { activeTooltipIndex?: number | string | null; activeLabel?: number | string | null } | null | undefined
+): string | null {
+  const activeLabel = state?.activeLabel;
+  if (typeof activeLabel === 'number' && Number.isInteger(activeLabel)) {
+    const match = chartData.find((row) => row.requestIndex === activeLabel);
+    if (match) {
+      return match.id;
+    }
+  }
+  const rawIndex = state?.activeTooltipIndex;
+  const index =
+    typeof rawIndex === 'number'
+      ? rawIndex
+      : typeof rawIndex === 'string' && rawIndex.trim().length > 0
+        ? Number(rawIndex)
+        : -1;
+  if (Number.isInteger(index) && index >= 0 && index < chartData.length) {
+    return chartData[index].id;
+  }
+  return null;
+}
+
+export function resolveToolDotClickExchangeId(point: unknown): string | null {
+  if (typeof point !== 'object' || point === null) {
+    return null;
+  }
+  const record = point as Record<string, unknown>;
+  const payload =
+    typeof record.payload === 'object' && record.payload !== null
+      ? (record.payload as Record<string, unknown>)
+      : record;
+  return typeof payload.id === 'string' ? payload.id : null;
+}

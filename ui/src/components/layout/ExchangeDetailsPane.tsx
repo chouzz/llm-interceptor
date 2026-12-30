@@ -32,7 +32,14 @@ import {
 } from 'recharts';
 import type { NormalizedExchange } from '../../types';
 import { computeCacheBreakdown } from '../../utils/cache';
-import { computeToolCallStats } from '../../utils/toolCalls';
+import {
+  buildToolLineChartData,
+  computeToolCallStats,
+  filterVisibleToolPoints,
+  getVisibleToolDomain,
+  resolveToolChartClickExchangeId,
+  resolveToolDotClickExchangeId,
+} from '../../utils/toolCalls';
 import { extractTextContent, safeJSONStringify } from '../../utils/ui';
 import { ChatBubble } from '../chat/ChatBubble';
 import { CopyButton } from '../common/CopyButton';
@@ -340,44 +347,20 @@ export const ExchangeDetailsPane: React.FC<{
     [toolStats.counts]
   );
 
-  const visibleToolDomain = useMemo(() => {
-    const total = toolStats.chartData.length;
-    if (total === 0) {
-      return [1, 1] as [number, number];
-    }
-    const startIdx = toolBrushRange ? Math.max(0, toolBrushRange.startIndex) : 0;
-    const endIdx = toolBrushRange ? Math.min(total - 1, toolBrushRange.endIndex) : total - 1;
-    const startReq = toolStats.chartData[startIdx]?.requestIndex ?? 1;
-    const endReq = toolStats.chartData[endIdx]?.requestIndex ?? total;
-    return [startReq, endReq] as [number, number];
-  }, [toolBrushRange, toolStats.chartData]);
+  const visibleToolDomain = useMemo(
+    () => getVisibleToolDomain(toolStats.chartData, toolBrushRange),
+    [toolBrushRange, toolStats.chartData]
+  );
 
-  const visibleToolPoints = useMemo(() => {
-    const [startReq, endReq] = visibleToolDomain;
-    return toolStats.points.filter((point) => {
-      if (point.requestIndex < startReq || point.requestIndex > endReq) {
-        return false;
-      }
-      if (activeToolFilter && point.toolName !== activeToolFilter) {
-        return false;
-      }
-      return true;
-    });
-  }, [activeToolFilter, toolStats.points, visibleToolDomain]);
+  const visibleToolPoints = useMemo(
+    () => filterVisibleToolPoints(toolStats.points, visibleToolDomain, activeToolFilter),
+    [activeToolFilter, toolStats.points, visibleToolDomain]
+  );
 
-  const toolLineChartData = useMemo(() => {
-    if (!activeToolFilter) {
-      return toolStats.chartData;
-    }
-    const filteredIndex = toolStats.toolNames.indexOf(activeToolFilter);
-    return toolStats.chartData.map((row) => ({
-      ...row,
-      primaryToolIndex:
-        filteredIndex >= 0 && (row.countsByTool[activeToolFilter] ?? 0) > 0
-          ? filteredIndex
-          : null,
-    }));
-  }, [activeToolFilter, toolStats.chartData, toolStats.toolNames]);
+  const toolLineChartData = useMemo(
+    () => buildToolLineChartData(toolStats.chartData, toolStats.toolNames, activeToolFilter),
+    [activeToolFilter, toolStats.chartData, toolStats.toolNames]
+  );
 
   const toolYAxisWidth = useMemo(() => {
     const maxLen = toolStats.toolNames.reduce((max, name) => Math.max(max, name.length), 8);
@@ -443,17 +426,12 @@ export const ExchangeDetailsPane: React.FC<{
 
   const handleToolChartClick = useCallback(
     (state: { activeTooltipIndex?: number | string | null; activeLabel?: number | string | null }) => {
-      const activeLabel = state?.activeLabel;
-      if (typeof activeLabel === 'number' && Number.isInteger(activeLabel)) {
-        const match = toolStats.chartData.find((row) => row.requestIndex === activeLabel);
-        if (match) {
-          handleOpenExchangeFromChart(match.id);
-          return;
-        }
+      const exchangeId = resolveToolChartClickExchangeId(toolStats.chartData, state);
+      if (exchangeId) {
+        handleOpenExchangeFromChart(exchangeId);
       }
-      handleRequestChartClick(toolStats.chartData, state);
     },
-    [handleOpenExchangeFromChart, handleRequestChartClick, toolStats.chartData]
+    [handleOpenExchangeFromChart, toolStats.chartData]
   );
 
   const handleLatencyBrushChange = useCallback(
@@ -1367,14 +1345,9 @@ export const ExchangeDetailsPane: React.FC<{
                               cursor="pointer"
                               isAnimationActive={false}
                               onClick={(point: unknown) => {
-                                if (typeof point !== 'object' || point === null) return;
-                                const record = point as Record<string, unknown>;
-                                const payload =
-                                  typeof record.payload === 'object' && record.payload !== null
-                                    ? (record.payload as Record<string, unknown>)
-                                    : record;
-                                if (typeof payload.id === 'string') {
-                                  handleOpenExchangeFromChart(payload.id);
+                                const exchangeId = resolveToolDotClickExchangeId(point);
+                                if (exchangeId) {
+                                  handleOpenExchangeFromChart(exchangeId);
                                 }
                               }}
                             />

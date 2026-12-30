@@ -3,8 +3,13 @@ import { describe, it } from 'node:test';
 import {
   OTHER_TOOL_COLOR,
   OTHER_TOOL_LABEL,
+  buildToolLineChartData,
   computeToolCallStats,
   extractExchangeToolNames,
+  filterVisibleToolPoints,
+  getVisibleToolDomain,
+  resolveToolChartClickExchangeId,
+  resolveToolDotClickExchangeId,
 } from '../src/utils/toolCalls.ts';
 
 describe('extractExchangeToolNames', () => {
@@ -155,5 +160,93 @@ describe('computeToolCallStats', () => {
     assert.equal(stats.counts[1].isOther, true);
     assert.equal(stats.counts[2].toolName, 'Bash');
     assert.equal(stats.counts[2].isOther, true);
+  });
+});
+
+describe('tool call line chart helpers', () => {
+  it('scopes domain and visible dots (including secondary tools) to the brush window for >50 requests', () => {
+    const exchanges = Array.from({ length: 60 }, (_, idx) => {
+      const requestNumber = idx + 1;
+      if (requestNumber === 5) {
+        return {
+          id: `ex-${requestNumber}`,
+          sequenceId: String(requestNumber).padStart(3, '0'),
+          responseToolCalls: [{ name: 'Read' }, { name: 'Bash' }],
+          responseContent: [],
+        };
+      }
+      if (requestNumber === 55) {
+        return {
+          id: `ex-${requestNumber}`,
+          sequenceId: String(requestNumber).padStart(3, '0'),
+          responseToolCalls: [{ name: 'Read' }, { name: 'Edit' }, { name: 'Grep' }],
+          responseContent: [],
+        };
+      }
+      return {
+        id: `ex-${requestNumber}`,
+        sequenceId: String(requestNumber).padStart(3, '0'),
+        responseToolCalls: [],
+        responseContent: [],
+      };
+    });
+
+    const stats = computeToolCallStats(exchanges);
+    const domain = getVisibleToolDomain(stats.chartData, { startIndex: 10, endIndex: 59 });
+    assert.deepEqual(domain, [11, 60]);
+
+    const visiblePoints = filterVisibleToolPoints(stats.points, domain, null);
+    assert.deepEqual(
+      visiblePoints.map((point) => ({ requestIndex: point.requestIndex, toolName: point.toolName })),
+      [
+        { requestIndex: 55, toolName: 'Read' },
+        { requestIndex: 55, toolName: 'Edit' },
+        { requestIndex: 55, toolName: 'Grep' },
+      ]
+    );
+
+    const filteredPoints = filterVisibleToolPoints(stats.points, domain, 'Grep');
+    assert.deepEqual(
+      filteredPoints.map((point) => ({ requestIndex: point.requestIndex, toolName: point.toolName })),
+      [{ requestIndex: 55, toolName: 'Grep' }]
+    );
+
+    const grepIndex = stats.toolNames.indexOf('Grep');
+    const filteredLine = buildToolLineChartData(stats.chartData, stats.toolNames, 'Grep');
+    assert.equal(filteredLine[54].primaryToolIndex, grepIndex);
+    assert.equal(filteredLine[4].primaryToolIndex, null);
+  });
+
+  it('resolves clicks from both dots and zero-call requests', () => {
+    const stats = computeToolCallStats([
+      {
+        id: 'ex-1',
+        sequenceId: '001',
+        responseToolCalls: [{ name: 'Read' }, { name: 'Bash' }],
+        responseContent: [],
+      },
+      {
+        id: 'ex-2',
+        sequenceId: '002',
+        responseToolCalls: [],
+        responseContent: [{ type: 'text', text: 'no tool calls' }],
+      },
+      {
+        id: 'ex-3',
+        sequenceId: '003',
+        responseToolCalls: [{ name: 'Edit' }],
+        responseContent: [],
+      },
+    ]);
+
+    assert.equal(resolveToolDotClickExchangeId({ payload: stats.points[1] }), 'ex-1');
+    assert.equal(resolveToolDotClickExchangeId(stats.points[2]), 'ex-3');
+    assert.equal(resolveToolChartClickExchangeId(stats.chartData, { activeLabel: 2 }), 'ex-2');
+    assert.equal(
+      resolveToolChartClickExchangeId(stats.chartData, { activeTooltipIndex: 1 }),
+      'ex-2'
+    );
+    assert.equal(resolveToolChartClickExchangeId(stats.chartData, { activeLabel: 99 }), null);
+    assert.equal(resolveToolDotClickExchangeId(null), null);
   });
 });
