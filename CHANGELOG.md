@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-30
+
+### Added
+
+- **Config hot-reloading in watch mode** - Added live reloading of `config.toml` changes while running in watch mode (#161)
+- **Statistical chart-to-Chat linking** - Linked Statistical tab charts to the corresponding request and Chat view with a synchronized active request indicator (#163)
+- **Tool Calls per Request stacked bar chart** - Replaced the Tool Call Timeline line/scatter chart with a per-request stacked bar chart backed by `exchange.responseToolCalls` (avoiding `messages` history duplication), added a Peak Calls / Request KPI card, and enhanced Tool Call Counts with color swatches, share bars, and keyboard-accessible tool filtering (#166)
+
+### Changed
+
+- **Statistical bar chart proportions** - Capped bar widths (`maxBarSize={28}`), adapted category gaps by request density, added subtle top rounding on single bars, and added horizontal `XAxis` padding for sessions with few requests across Request Token Usage, Request Cache Token Usage, and Tool Calls per Request (#167)
+- **README quick start** - Simplified the README quick start guide and added project badges (#165)
+
+### Fixed
+
+- **Tool call hover target and tooltip layout** - Tightened the inline tool call hover target and prevented tooltip text overlap in the Requests pane (#168)
+- **Session deletion UX** - Selected the neighboring session automatically after deletion and replaced modal confirmation with inline confirmation (#162)
+- **Export split-file cleanup** - Tightened `parse_split_file` matching to avoid deleting unrelated files on overwrite (#164)
+
 ## [3.4.0] - 2026-12-28
 
 ### Added
