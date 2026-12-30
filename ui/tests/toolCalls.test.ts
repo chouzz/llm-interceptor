@@ -36,6 +36,8 @@ describe('computeToolCallStats', () => {
   it('returns empty stats for an empty session', () => {
     const stats = computeToolCallStats([]);
     assert.deepEqual(stats.chartData, []);
+    assert.deepEqual(stats.toolNames, []);
+    assert.deepEqual(stats.points, []);
     assert.deepEqual(stats.series, []);
     assert.deepEqual(stats.counts, []);
     assert.deepEqual(stats.summary, {
@@ -75,11 +77,27 @@ describe('computeToolCallStats', () => {
       stats.chartData.map((row) => ({
         requestIndex: row.requestIndex,
         totalCalls: row.totalCalls,
+        primaryToolName: row.primaryToolName,
+        primaryToolIndex: row.primaryToolIndex,
       })),
       [
-        { requestIndex: 1, totalCalls: 3 },
-        { requestIndex: 2, totalCalls: 0 },
-        { requestIndex: 3, totalCalls: 1 },
+        { requestIndex: 1, totalCalls: 3, primaryToolName: 'Read', primaryToolIndex: 0 },
+        { requestIndex: 2, totalCalls: 0, primaryToolName: null, primaryToolIndex: null },
+        { requestIndex: 3, totalCalls: 1, primaryToolName: 'Edit', primaryToolIndex: 1 },
+      ]
+    );
+    assert.deepEqual(stats.toolNames, ['Read', 'Edit', 'Grep']);
+    assert.deepEqual(
+      stats.points.map((p) => ({
+        requestIndex: p.requestIndex,
+        toolName: p.toolName,
+        toolIndex: p.toolIndex,
+        count: p.count,
+      })),
+      [
+        { requestIndex: 1, toolName: 'Read', toolIndex: 0, count: 2 },
+        { requestIndex: 1, toolName: 'Grep', toolIndex: 2, count: 1 },
+        { requestIndex: 3, toolName: 'Edit', toolIndex: 1, count: 1 },
       ]
     );
 

@@ -33,8 +33,19 @@ export interface ToolCallChartRow {
   sequenceId?: string;
   requestIndex: number;
   totalCalls: number;
+  primaryToolIndex: number | null;
+  primaryToolName: string | null;
   countsByTool: Record<string, number>;
   seriesCounts: Record<string, number>;
+}
+
+export interface ToolCallPoint {
+  id: string;
+  sequenceId?: string;
+  requestIndex: number;
+  toolName: string;
+  toolIndex: number;
+  count: number;
 }
 
 export interface ToolCallSummary {
@@ -48,6 +59,8 @@ export interface ToolCallSummary {
 
 export interface ToolCallStats {
   chartData: ToolCallChartRow[];
+  toolNames: string[];
+  points: ToolCallPoint[];
   series: ToolCallSeries[];
   counts: ToolCallCountRow[];
   summary: ToolCallSummary;
@@ -141,6 +154,10 @@ export function computeToolCallStats(
   const sortedTools = Array.from(totalCounts.entries()).sort(
     (a, b) => b[1] - a[1] || a[0].localeCompare(b[0])
   );
+  const toolNames = sortedTools.map(([toolName]) => toolName);
+  const toolToIndex = new Map<string, number>(
+    toolNames.map((toolName, idx) => [toolName, idx])
+  );
 
   const topTools = sortedTools.slice(0, safeMaxTop);
   const hasOther = sortedTools.length > safeMaxTop;
@@ -180,6 +197,7 @@ export function computeToolCallStats(
     }
   }
 
+  const points: ToolCallPoint[] = [];
   const chartData: ToolCallChartRow[] = perRequestMaps.map(
     ({ exchange, requestIndex, totalCalls, map }) => {
       const countsByTool: Record<string, number> = Object.create(null);
@@ -189,19 +207,42 @@ export function computeToolCallStats(
         seriesCounts[item.key] = 0;
       }
 
+      let primaryToolName: string | null = null;
+      let primaryToolCount = -1;
+
       for (const [toolName, count] of map.entries()) {
         countsByTool[toolName] = count;
         const seriesKey = toolToSeriesKey.get(toolName);
         if (seriesKey) {
           seriesCounts[seriesKey] = (seriesCounts[seriesKey] ?? 0) + count;
         }
+        const toolIndex = toolToIndex.get(toolName);
+        if (typeof toolIndex === 'number') {
+          points.push({
+            id: exchange.id,
+            sequenceId: exchange.sequenceId,
+            requestIndex,
+            toolName,
+            toolIndex,
+            count,
+          });
+        }
+        if (count > primaryToolCount) {
+          primaryToolCount = count;
+          primaryToolName = toolName;
+        }
       }
+
+      const primaryToolIndex =
+        primaryToolName !== null ? (toolToIndex.get(primaryToolName) ?? null) : null;
 
       return {
         id: exchange.id,
         sequenceId: exchange.sequenceId,
         requestIndex,
         totalCalls,
+        primaryToolIndex,
+        primaryToolName,
         countsByTool,
         seriesCounts,
       };
@@ -218,6 +259,8 @@ export function computeToolCallStats(
 
   return {
     chartData,
+    toolNames,
+    points,
     series,
     counts,
     summary: {

@@ -25,6 +25,7 @@ import {
   LineChart,
   ReferenceLine,
   ResponsiveContainer,
+  Scatter,
   Tooltip,
   XAxis,
   YAxis,
@@ -334,6 +335,55 @@ export const ExchangeDetailsPane: React.FC<{
     setSelectedToolFilter((prev) => (prev === toolName ? null : toolName));
   }, []);
 
+  const toolColorMap = useMemo(
+    () => new Map(toolStats.counts.map((item) => [item.toolName, item.color])),
+    [toolStats.counts]
+  );
+
+  const visibleToolDomain = useMemo(() => {
+    const total = toolStats.chartData.length;
+    if (total === 0) {
+      return [1, 1] as [number, number];
+    }
+    const startIdx = toolBrushRange ? Math.max(0, toolBrushRange.startIndex) : 0;
+    const endIdx = toolBrushRange ? Math.min(total - 1, toolBrushRange.endIndex) : total - 1;
+    const startReq = toolStats.chartData[startIdx]?.requestIndex ?? 1;
+    const endReq = toolStats.chartData[endIdx]?.requestIndex ?? total;
+    return [startReq, endReq] as [number, number];
+  }, [toolBrushRange, toolStats.chartData]);
+
+  const visibleToolPoints = useMemo(() => {
+    const [startReq, endReq] = visibleToolDomain;
+    return toolStats.points.filter((point) => {
+      if (point.requestIndex < startReq || point.requestIndex > endReq) {
+        return false;
+      }
+      if (activeToolFilter && point.toolName !== activeToolFilter) {
+        return false;
+      }
+      return true;
+    });
+  }, [activeToolFilter, toolStats.points, visibleToolDomain]);
+
+  const toolLineChartData = useMemo(() => {
+    if (!activeToolFilter) {
+      return toolStats.chartData;
+    }
+    const filteredIndex = toolStats.toolNames.indexOf(activeToolFilter);
+    return toolStats.chartData.map((row) => ({
+      ...row,
+      primaryToolIndex:
+        filteredIndex >= 0 && (row.countsByTool[activeToolFilter] ?? 0) > 0
+          ? filteredIndex
+          : null,
+    }));
+  }, [activeToolFilter, toolStats.chartData, toolStats.toolNames]);
+
+  const toolYAxisWidth = useMemo(() => {
+    const maxLen = toolStats.toolNames.reduce((max, name) => Math.max(max, name.length), 8);
+    return Math.min(180, Math.max(100, Math.min(maxLen, 22) * 7 + 16));
+  }, [toolStats.toolNames]);
+
   useEffect(() => {
     if (sessionExchanges.length === 0) {
       setLatencyBrushRange(null);
@@ -392,10 +442,18 @@ export const ExchangeDetailsPane: React.FC<{
   );
 
   const handleToolChartClick = useCallback(
-    (state: { activeTooltipIndex?: number | string | null }) => {
+    (state: { activeTooltipIndex?: number | string | null; activeLabel?: number | string | null }) => {
+      const activeLabel = state?.activeLabel;
+      if (typeof activeLabel === 'number' && Number.isInteger(activeLabel)) {
+        const match = toolStats.chartData.find((row) => row.requestIndex === activeLabel);
+        if (match) {
+          handleOpenExchangeFromChart(match.id);
+          return;
+        }
+      }
       handleRequestChartClick(toolStats.chartData, state);
     },
-    [handleRequestChartClick, toolStats.chartData]
+    [handleOpenExchangeFromChart, handleRequestChartClick, toolStats.chartData]
   );
 
   const handleLatencyBrushChange = useCallback(
@@ -1171,24 +1229,26 @@ export const ExchangeDetailsPane: React.FC<{
                         )}
                       </div>
                       <span className="text-xs text-slate-500 dark:text-slate-400 shrink-0">
-                        Y: Tool Calls · X: Request #
+                        Y: Tool Name · X: Request #
                       </span>
                     </div>
 
                     {toolStats.summary.totalToolCalls > 0 ? (
-                      <div className="rounded-lg border border-gray-100 dark:border-slate-800 bg-gray-50 dark:bg-slate-900/30 p-3 h-[340px]">
+                      <div className="rounded-lg border border-gray-100 dark:border-slate-800 bg-gray-50 dark:bg-slate-900/30 p-3 h-[360px]">
                         <ResponsiveContainer width="100%" height="100%">
-                          <BarChart
-                            data={toolStats.chartData}
+                          <ComposedChart
+                            data={toolLineChartData}
                             onClick={handleToolChartClick}
                             style={{ cursor: 'pointer' }}
-                            margin={{ top: 14, right: 16, left: 8, bottom: 12 }}
-                            barCategoryGap={getBarCategoryGap(toolStats.chartData.length)}
-                            barGap={0}
+                            margin={{ top: 14, right: 20, left: 8, bottom: 12 }}
                           >
                             <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.3} />
                             <XAxis
                               dataKey="requestIndex"
+                              type="number"
+                              domain={visibleToolDomain}
+                              allowDataOverflow
+                              allowDecimals={false}
                               tick={{ fontSize: 11, fill: '#64748b' }}
                               tickLine={false}
                               axisLine={{ stroke: '#94a3b8', strokeOpacity: 0.3 }}
@@ -1196,33 +1256,40 @@ export const ExchangeDetailsPane: React.FC<{
                               padding={getLowCountXAxisPadding(toolStats.chartData.length)}
                             />
                             <YAxis
+                              dataKey="primaryToolIndex"
+                              type="number"
+                              domain={[0, Math.max(toolStats.toolNames.length - 1, 0)]}
+                              ticks={toolStats.toolNames.map((_, idx) => idx)}
                               allowDecimals={false}
                               tick={{ fontSize: 11, fill: '#64748b' }}
                               tickLine={false}
                               axisLine={{ stroke: '#94a3b8', strokeOpacity: 0.3 }}
-                              tickFormatter={(value: number) => formatInteger(value)}
-                              width={56}
-                              label={{
-                                value: 'Tool Calls',
-                                angle: -90,
-                                position: 'insideLeft',
-                                offset: -4,
-                                fill: '#64748b',
-                                fontSize: 12,
+                              tickFormatter={(value: number) => {
+                                const name = toolStats.toolNames[value] ?? `tool-${value}`;
+                                return name.length > 22 ? `${name.slice(0, 21)}…` : name;
                               }}
+                              width={toolYAxisWidth}
+                              padding={{ top: 12, bottom: 12 }}
                             />
                             <Tooltip
                               content={({ active, payload }) => {
                                 if (!active || !payload || payload.length === 0) {
                                   return null;
                                 }
-                                const row = payload[0]?.payload as (typeof toolStats.chartData)[number] | undefined;
+                                const rawPayload = payload[0]?.payload as {
+                                  id?: string;
+                                  requestIndex?: number;
+                                  sequenceId?: string;
+                                };
+                                if (!rawPayload || typeof rawPayload.requestIndex !== 'number') {
+                                  return null;
+                                }
+                                const row = toolStats.chartData.find(
+                                  (item) => item.requestIndex === rawPayload.requestIndex
+                                );
                                 if (!row) return null;
                                 const toolEntries = Object.entries(row.countsByTool).sort(
                                   (a, b) => b[1] - a[1] || a[0].localeCompare(b[0])
-                                );
-                                const colorMap = new Map(
-                                  toolStats.counts.map((item) => [item.toolName, item.color])
                                 );
                                 return (
                                   <div className="rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 shadow-lg text-xs font-mono">
@@ -1242,9 +1309,9 @@ export const ExchangeDetailsPane: React.FC<{
                                           >
                                             <span className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
                                               <span
-                                                className="w-2 h-2 rounded-sm shrink-0"
+                                                className="w-2 h-2 rounded-full shrink-0"
                                                 style={{
-                                                  backgroundColor: colorMap.get(name) ?? '#94a3b8',
+                                                  backgroundColor: toolColorMap.get(name) ?? '#94a3b8',
                                                 }}
                                               />
                                               {name}
@@ -1281,35 +1348,36 @@ export const ExchangeDetailsPane: React.FC<{
                                 strokeDasharray="4 4"
                               />
                             )}
-                            <Legend wrapperStyle={{ fontSize: 11 }} />
-                            {activeToolFilter ? (
-                              <Bar
-                                dataKey={(row: (typeof toolStats.chartData)[number]) =>
-                                  row.countsByTool[activeToolFilter] ?? 0
+                            <Line
+                              type="linear"
+                              dataKey="primaryToolIndex"
+                              name="Tool Sequence"
+                              stroke={activeToolFilterColor ?? '#f97316'}
+                              strokeWidth={1.75}
+                              dot={false}
+                              activeDot={false}
+                              connectNulls={false}
+                              isAnimationActive={false}
+                            />
+                            <Scatter
+                              data={visibleToolPoints}
+                              dataKey="toolIndex"
+                              name="Tool Calls"
+                              fill={activeToolFilterColor ?? '#ea580c'}
+                              cursor="pointer"
+                              isAnimationActive={false}
+                              onClick={(point: unknown) => {
+                                if (typeof point !== 'object' || point === null) return;
+                                const record = point as Record<string, unknown>;
+                                const payload =
+                                  typeof record.payload === 'object' && record.payload !== null
+                                    ? (record.payload as Record<string, unknown>)
+                                    : record;
+                                if (typeof payload.id === 'string') {
+                                  handleOpenExchangeFromChart(payload.id);
                                 }
-                                name={activeToolFilter}
-                                fill={activeToolFilterColor ?? '#f97316'}
-                                maxBarSize={MAX_BAR_SIZE}
-                                radius={[3, 3, 0, 0]}
-                                cursor="pointer"
-                                isAnimationActive={false}
-                              />
-                            ) : (
-                              toolStats.series.map((seriesItem) => (
-                                <Bar
-                                  key={seriesItem.key}
-                                  dataKey={(row: (typeof toolStats.chartData)[number]) =>
-                                    row.seriesCounts[seriesItem.key] ?? 0
-                                  }
-                                  name={seriesItem.label}
-                                  stackId="tools"
-                                  fill={seriesItem.color}
-                                  maxBarSize={MAX_BAR_SIZE}
-                                  cursor="pointer"
-                                  isAnimationActive={false}
-                                />
-                              ))
-                            )}
+                              }}
+                            />
                             {toolBrushRange && (
                               <Brush
                                 dataKey="requestIndex"
@@ -1321,7 +1389,7 @@ export const ExchangeDetailsPane: React.FC<{
                                 onChange={handleToolBrushChange}
                               />
                             )}
-                          </BarChart>
+                          </ComposedChart>
                         </ResponsiveContainer>
                       </div>
                     ) : (
