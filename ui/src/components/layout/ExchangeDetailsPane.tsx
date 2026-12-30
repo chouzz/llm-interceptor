@@ -49,7 +49,6 @@ const TABS = [
 
 type TabId = (typeof TABS)[number]['id'];
 const DEFAULT_BRUSH_VISIBLE_POINTS = 50;
-const STATS_SYNC_ID = 'stats-requests';
 const MAX_BAR_SIZE = 28;
 const COMPACT_BAR_THRESHOLD = 40;
 const LOW_REQUEST_PADDING_THRESHOLD = 10;
@@ -685,7 +684,6 @@ export const ExchangeDetailsPane: React.FC<{
                       <ResponsiveContainer width="100%" height="100%">
                         <LineChart
                           data={latencyChartData}
-                          syncId={STATS_SYNC_ID}
                           onClick={handleLatencyChartClick}
                           style={{ cursor: 'pointer' }}
                           margin={{ top: 14, right: 22, left: 8, bottom: 12 }}
@@ -805,7 +803,6 @@ export const ExchangeDetailsPane: React.FC<{
                         <ResponsiveContainer width="100%" height="100%">
                           <BarChart
                             data={tokenChartData}
-                            syncId={STATS_SYNC_ID}
                             onClick={handleTokenChartClick}
                             style={{ cursor: 'pointer' }}
                             margin={{ top: 14, right: 22, left: 8, bottom: 12 }}
@@ -949,7 +946,6 @@ export const ExchangeDetailsPane: React.FC<{
                         <ResponsiveContainer width="100%" height="100%">
                           <ComposedChart
                             data={cacheChartData}
-                            syncId={STATS_SYNC_ID}
                             onClick={handleCacheChartClick}
                             style={{ cursor: 'pointer' }}
                             margin={{ top: 14, right: 16, left: 8, bottom: 12 }}
@@ -1184,7 +1180,6 @@ export const ExchangeDetailsPane: React.FC<{
                         <ResponsiveContainer width="100%" height="100%">
                           <BarChart
                             data={toolStats.chartData}
-                            syncId={STATS_SYNC_ID}
                             onClick={handleToolChartClick}
                             style={{ cursor: 'pointer' }}
                             margin={{ top: 14, right: 16, left: 8, bottom: 12 }}
