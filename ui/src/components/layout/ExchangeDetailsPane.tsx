@@ -25,13 +25,13 @@ import {
   LineChart,
   ReferenceLine,
   ResponsiveContainer,
-  Scatter,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
 import type { NormalizedExchange } from '../../types';
 import { computeCacheBreakdown } from '../../utils/cache';
+import { computeToolCallStats } from '../../utils/toolCalls';
 import { extractTextContent, safeJSONStringify } from '../../utils/ui';
 import { ChatBubble } from '../chat/ChatBubble';
 import { CopyButton } from '../common/CopyButton';
@@ -66,10 +66,6 @@ const formatRequestHeading = (requestIndex: number, sequenceId?: string) => {
   }
   return `Request #${requestIndex}`;
 };
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null;
-const asToolName = (value: unknown) =>
-  typeof value === 'string' && value.trim().length > 0 ? value : 'unknown';
 
 const DetailsLoadingState: React.FC<{ label: string }> = ({ label }) => (
   <div className="max-w-4xl mx-auto py-16">
@@ -116,6 +112,7 @@ export const ExchangeDetailsPane: React.FC<{
     startIndex: number;
     endIndex: number;
   } | null>(null);
+  const [selectedToolFilter, setSelectedToolFilter] = useState<string | null>(null);
 
   // Sticky tool header state
   const [stickyToolInfo, setStickyToolInfo] = useState<{
@@ -301,101 +298,35 @@ export const ExchangeDetailsPane: React.FC<{
     };
   }, [cacheChartData, shouldComputeStats]);
 
-  const toolTimelineData = useMemo(() => {
+  const toolStats = useMemo(() => {
     if (!shouldComputeStats) {
-      return [];
+      return computeToolCallStats([]);
     }
-
-    const rows: Array<{
-      id: string;
-      sequenceId?: string;
-      requestIndex: number;
-      toolName: string;
-      eventIndex: number;
-      toolIndex: number;
-    }> = [];
-    const firstSeenToolIndexes = new Map<string, number>();
-
-    const getToolIndex = (toolName: string) => {
-      const existing = firstSeenToolIndexes.get(toolName);
-      if (typeof existing === 'number') {
-        return existing;
-      }
-      const next = firstSeenToolIndexes.size;
-      firstSeenToolIndexes.set(toolName, next);
-      return next;
-    };
-
-    const pushToolUseFromContent = (
-      content: unknown,
-      requestIndex: number,
-      id: string,
-      sequenceId?: string
-    ) => {
-      if (!Array.isArray(content)) return;
-      content.forEach((block) => {
-        if (!isRecord(block) || block.type !== 'tool_use') return;
-        const toolName = asToolName(block.name);
-        rows.push({
-          id,
-          sequenceId,
-          requestIndex,
-          toolName,
-          eventIndex: rows.length + 1,
-          toolIndex: getToolIndex(toolName),
-        });
-      });
-    };
-
-    sessionExchanges.forEach((exchange, idx) => {
-      const requestIndex = idx + 1;
-      (exchange.messages || []).forEach((message) =>
-        pushToolUseFromContent(message.content, requestIndex, exchange.id, exchange.sequenceId)
-      );
-      pushToolUseFromContent(exchange.responseContent, requestIndex, exchange.id, exchange.sequenceId);
-    });
-
-    return rows;
+    return computeToolCallStats(sessionExchanges);
   }, [sessionExchanges, shouldComputeStats]);
 
-  const toolNamesInOrder = useMemo(
-    () =>
-      Array.from(
-        toolTimelineData.reduce((map, row) => {
-          if (!map.has(row.toolIndex)) {
-            map.set(row.toolIndex, row.toolName);
-          }
-          return map;
-        }, new Map<number, string>())
-      )
-        .sort((a, b) => a[0] - b[0])
-        .map((entry) => entry[1]),
-    [toolTimelineData]
-  );
+  const activeToolFilter = useMemo(() => {
+    if (!selectedToolFilter) {
+      return null;
+    }
+    return toolStats.counts.some((row) => row.toolName === selectedToolFilter)
+      ? selectedToolFilter
+      : null;
+  }, [selectedToolFilter, toolStats.counts]);
 
-  const toolCallCounts = useMemo(
-    () =>
-      Array.from(
-        toolTimelineData.reduce((acc, row) => {
-          acc.set(row.toolName, (acc.get(row.toolName) ?? 0) + 1);
-          return acc;
-        }, new Map<string, number>())
-      )
-        .map(([toolName, count]) => ({ toolName, count }))
-        .sort((a, b) => b.count - a.count || a.toolName.localeCompare(b.toolName)),
-    [toolTimelineData]
-  );
+  const activeToolFilterColor = useMemo(() => {
+    if (!activeToolFilter) {
+      return null;
+    }
+    return (
+      toolStats.counts.find((row) => row.toolName === activeToolFilter)?.color ??
+      '#f97316'
+    );
+  }, [activeToolFilter, toolStats.counts]);
 
-  const toolSummary = useMemo(() => {
-    const totalToolCalls = toolTimelineData.length;
-    const uniqueTools = toolCallCounts.length;
-    return {
-      totalToolCalls,
-      uniqueTools,
-      averageToolCallsPerRequest:
-        sessionExchanges.length > 0 ? totalToolCalls / sessionExchanges.length : 0,
-    };
-  }, [toolCallCounts.length, toolTimelineData.length, sessionExchanges.length]);
+  const handleToggleToolFilter = useCallback((toolName: string) => {
+    setSelectedToolFilter((prev) => (prev === toolName ? null : toolName));
+  }, []);
 
   useEffect(() => {
     if (sessionExchanges.length === 0) {
@@ -411,18 +342,8 @@ export const ExchangeDetailsPane: React.FC<{
     setLatencyBrushRange({ startIndex, endIndex });
     setTokenBrushRange({ startIndex, endIndex });
     setCacheBrushRange({ startIndex, endIndex });
-  }, [sessionExchanges]);
-
-  useEffect(() => {
-    if (toolTimelineData.length === 0) {
-      setToolBrushRange(null);
-      return;
-    }
-
-    const endIndex = toolTimelineData.length - 1;
-    const startIndex = Math.max(0, toolTimelineData.length - DEFAULT_BRUSH_VISIBLE_POINTS);
     setToolBrushRange({ startIndex, endIndex });
-  }, [toolTimelineData]);
+  }, [sessionExchanges]);
 
   const handleRequestChartClick = useCallback(
     (
@@ -466,9 +387,9 @@ export const ExchangeDetailsPane: React.FC<{
 
   const handleToolChartClick = useCallback(
     (state: { activeTooltipIndex?: number | string | null }) => {
-      handleRequestChartClick(toolTimelineData, state);
+      handleRequestChartClick(toolStats.chartData, state);
     },
-    [handleRequestChartClick, toolTimelineData]
+    [handleRequestChartClick, toolStats.chartData]
   );
 
   const handleLatencyBrushChange = useCallback(
@@ -1218,24 +1139,44 @@ export const ExchangeDetailsPane: React.FC<{
                   )}
 
                   <div className="mt-6">
-                    <div className="flex items-center justify-between mb-4">
-                      <h3 className="text-sm font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2">
-                        <Wrench size={16} className="text-orange-500" />
-                        Tool Call Timeline
-                      </h3>
-                      <span className="text-xs text-slate-500 dark:text-slate-400">
-                        Y: Tool Name · X: Request #
+                    <div className="flex items-center justify-between mb-4 gap-3">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <h3 className="text-sm font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2 shrink-0">
+                          <Wrench size={16} className="text-orange-500" />
+                          Tool Calls per Request
+                        </h3>
+                        {activeToolFilter && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedToolFilter(null)}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-orange-200 dark:border-orange-800/70 bg-orange-50 dark:bg-orange-950/50 px-2 py-0.5 text-[11px] font-mono text-orange-700 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-900/60 transition truncate"
+                            title="Clear tool filter"
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: activeToolFilterColor ?? '#f97316' }}
+                            />
+                            <span className="truncate">{activeToolFilter}</span>
+                            <span className="font-sans text-orange-500 dark:text-orange-400">×</span>
+                          </button>
+                        )}
+                      </div>
+                      <span className="text-xs text-slate-500 dark:text-slate-400 shrink-0">
+                        Y: Tool Calls · X: Request #
                       </span>
                     </div>
 
-                    {toolTimelineData.length > 0 ? (
-                      <div className="rounded-lg border border-gray-100 dark:border-slate-800 bg-gray-50 dark:bg-slate-900/30 p-3 h-[360px]">
+                    {toolStats.summary.totalToolCalls > 0 ? (
+                      <div className="rounded-lg border border-gray-100 dark:border-slate-800 bg-gray-50 dark:bg-slate-900/30 p-3 h-[340px]">
                         <ResponsiveContainer width="100%" height="100%">
-                          <ComposedChart
-                            data={toolTimelineData}
+                          <BarChart
+                            data={toolStats.chartData}
+                            syncId={STATS_SYNC_ID}
                             onClick={handleToolChartClick}
                             style={{ cursor: 'pointer' }}
-                            margin={{ top: 14, right: 22, left: 8, bottom: 12 }}
+                            margin={{ top: 14, right: 16, left: 8, bottom: 12 }}
+                            barCategoryGap={0}
+                            barGap={0}
                           >
                             <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.3} />
                             <XAxis
@@ -1246,18 +1187,14 @@ export const ExchangeDetailsPane: React.FC<{
                               minTickGap={20}
                             />
                             <YAxis
-                              dataKey="toolIndex"
-                              type="number"
-                              domain={[0, Math.max(toolNamesInOrder.length - 1, 0)]}
-                              ticks={toolNamesInOrder.map((_, idx) => idx)}
                               allowDecimals={false}
                               tick={{ fontSize: 11, fill: '#64748b' }}
                               tickLine={false}
                               axisLine={{ stroke: '#94a3b8', strokeOpacity: 0.3 }}
-                              tickFormatter={(value: number) => toolNamesInOrder[value] ?? `tool-${value}`}
-                              width={140}
+                              tickFormatter={(value: number) => formatInteger(value)}
+                              width={56}
                               label={{
-                                value: 'Tool Name',
+                                value: 'Tool Calls',
                                 angle: -90,
                                 position: 'insideLeft',
                                 offset: -4,
@@ -1270,19 +1207,56 @@ export const ExchangeDetailsPane: React.FC<{
                                 if (!active || !payload || payload.length === 0) {
                                   return null;
                                 }
-                                const row = payload[0]?.payload as (typeof toolTimelineData)[number] | undefined;
+                                const row = payload[0]?.payload as (typeof toolStats.chartData)[number] | undefined;
                                 if (!row) return null;
+                                const toolEntries = Object.entries(row.countsByTool).sort(
+                                  (a, b) => b[1] - a[1] || a[0].localeCompare(b[0])
+                                );
+                                const colorMap = new Map(
+                                  toolStats.counts.map((item) => [item.toolName, item.color])
+                                );
                                 return (
                                   <div className="rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 shadow-lg text-xs font-mono">
                                     <div className="font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
                                       {formatRequestHeading(row.requestIndex, row.sequenceId)}
                                     </div>
-                                    <div className="flex items-center justify-between gap-4">
-                                      <span className="text-orange-600 dark:text-orange-400">Tool:</span>
-                                      <span className="font-bold text-slate-800 dark:text-slate-100">
-                                        {row.toolName}
-                                      </span>
-                                    </div>
+                                    {toolEntries.length > 0 ? (
+                                      <div className="flex flex-col gap-1">
+                                        {toolEntries.map(([name, count]) => (
+                                          <div
+                                            key={name}
+                                            className={`flex items-center justify-between gap-4 ${
+                                              activeToolFilter && activeToolFilter !== name
+                                                ? 'opacity-45'
+                                                : ''
+                                            }`}
+                                          >
+                                            <span className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                                              <span
+                                                className="w-2 h-2 rounded-sm shrink-0"
+                                                style={{
+                                                  backgroundColor: colorMap.get(name) ?? '#94a3b8',
+                                                }}
+                                              />
+                                              {name}
+                                            </span>
+                                            <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                              {formatInteger(count)}
+                                            </span>
+                                          </div>
+                                        ))}
+                                        <div className="flex items-center justify-between gap-4 border-t border-gray-200 dark:border-slate-700 pt-1 mt-0.5">
+                                          <span className="text-slate-600 dark:text-slate-300">Total:</span>
+                                          <span className="font-bold text-slate-800 dark:text-slate-100">
+                                            {formatInteger(row.totalCalls)}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <div className="text-slate-400 dark:text-slate-500 font-sans italic">
+                                        No tool calls
+                                      </div>
+                                    )}
                                     <div className="mt-1.5 pt-1 border-t border-gray-100 dark:border-slate-800 text-[10px] font-sans text-slate-400 dark:text-slate-500">
                                       Click to open Chat
                                     </div>
@@ -1298,34 +1272,35 @@ export const ExchangeDetailsPane: React.FC<{
                                 strokeDasharray="4 4"
                               />
                             )}
-                            <Line
-                              type="monotone"
-                              dataKey="toolIndex"
-                              stroke="#f97316"
-                              strokeWidth={1.25}
-                              dot={false}
-                              activeDot={false}
-                              isAnimationActive={false}
-                              connectNulls={false}
-                            />
-                            <Scatter
-                              dataKey="toolIndex"
-                              fill="#ea580c"
-                              cursor="pointer"
-                              onClick={(point: unknown) => {
-                                if (!isRecord(point)) return;
-                                const payload = isRecord(point.payload) ? point.payload : point;
-                                if (typeof payload.id === 'string') {
-                                  handleOpenExchangeFromChart(payload.id);
+                            <Legend wrapperStyle={{ fontSize: 11 }} />
+                            {activeToolFilter ? (
+                              <Bar
+                                dataKey={(row: (typeof toolStats.chartData)[number]) =>
+                                  row.countsByTool[activeToolFilter] ?? 0
                                 }
-                              }}
-                              isAnimationActive={false}
-                              legendType="none"
-                              shape="circle"
-                            />
+                                name={activeToolFilter}
+                                fill={activeToolFilterColor ?? '#f97316'}
+                                cursor="pointer"
+                                isAnimationActive={false}
+                              />
+                            ) : (
+                              toolStats.series.map((seriesItem) => (
+                                <Bar
+                                  key={seriesItem.key}
+                                  dataKey={(row: (typeof toolStats.chartData)[number]) =>
+                                    row.seriesCounts[seriesItem.key] ?? 0
+                                  }
+                                  name={seriesItem.label}
+                                  stackId="tools"
+                                  fill={seriesItem.color}
+                                  cursor="pointer"
+                                  isAnimationActive={false}
+                                />
+                              ))
+                            )}
                             {toolBrushRange && (
                               <Brush
-                                dataKey="eventIndex"
+                                dataKey="requestIndex"
                                 height={30}
                                 travellerWidth={10}
                                 stroke="#f97316"
@@ -1334,73 +1309,135 @@ export const ExchangeDetailsPane: React.FC<{
                                 onChange={handleToolBrushChange}
                               />
                             )}
-                          </ComposedChart>
+                          </BarChart>
                         </ResponsiveContainer>
                       </div>
                     ) : (
-                      <div className="text-sm text-slate-500 italic text-center py-8">
+                      <div className="rounded-lg border border-dashed border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-900/20 text-sm text-slate-500 italic text-center py-8">
                         No tool call data available for statistics.
                       </div>
                     )}
                   </div>
 
-                  <div className="grid grid-cols-3 gap-3 mt-5">
+                  <div className="grid grid-cols-4 gap-3 mt-5">
                     <div className="rounded-lg border border-gray-200 dark:border-slate-700 p-3 bg-white dark:bg-slate-900/40">
                       <p className="text-xs text-slate-500 dark:text-slate-400">Total Tool Calls</p>
                       <p className="text-lg font-semibold text-slate-800 dark:text-slate-100">
-                        {formatInteger(toolSummary.totalToolCalls)}
+                        {formatInteger(toolStats.summary.totalToolCalls)}
                       </p>
                     </div>
                     <div className="rounded-lg border border-gray-200 dark:border-slate-700 p-3 bg-white dark:bg-slate-900/40">
                       <p className="text-xs text-slate-500 dark:text-slate-400">Unique Tools</p>
                       <p className="text-lg font-semibold text-slate-800 dark:text-slate-100">
-                        {formatInteger(toolSummary.uniqueTools)}
+                        {formatInteger(toolStats.summary.uniqueTools)}
                       </p>
                     </div>
                     <div className="rounded-lg border border-gray-200 dark:border-slate-700 p-3 bg-white dark:bg-slate-900/40">
                       <p className="text-xs text-slate-500 dark:text-slate-400">Avg Calls / Request</p>
                       <p className="text-lg font-semibold text-slate-800 dark:text-slate-100">
-                        {toolSummary.averageToolCallsPerRequest.toLocaleString(undefined, {
+                        {toolStats.summary.averageToolCallsPerRequest.toLocaleString(undefined, {
                           minimumFractionDigits: 2,
                           maximumFractionDigits: 2,
                         })}
                       </p>
                     </div>
+                    <div className="rounded-lg border border-gray-200 dark:border-slate-700 p-3 bg-white dark:bg-slate-900/40">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Peak Calls / Request</p>
+                      <p className="text-lg font-semibold text-slate-800 dark:text-slate-100">
+                        {formatInteger(toolStats.summary.maxToolCallsInRequest)}
+                      </p>
+                    </div>
                   </div>
 
                   <div className="mt-5 rounded-lg border border-gray-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-900/40">
-                    <div className="px-4 py-3 border-b border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-900/70">
+                    <div className="px-4 py-3 border-b border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-900/70 flex items-center justify-between gap-2">
                       <h4 className="text-sm font-semibold text-slate-700 dark:text-slate-200">
                         Tool Call Counts
                       </h4>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {activeToolFilter ? (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedToolFilter(null)}
+                            className="text-orange-600 dark:text-orange-400 hover:underline font-medium"
+                          >
+                            Clear filter
+                          </button>
+                        ) : toolStats.counts.length > 0 ? (
+                          'Click a row to filter chart'
+                        ) : null}
+                      </span>
                     </div>
-                    {toolCallCounts.length > 0 ? (
-                      <div className="max-h-[260px] overflow-auto custom-scrollbar">
+                    {toolStats.counts.length > 0 ? (
+                      <div className="max-h-[280px] overflow-auto custom-scrollbar">
                         <table className="w-full text-sm">
                           <thead className="sticky top-0 bg-white dark:bg-slate-900/95">
                             <tr className="text-left border-b border-gray-200 dark:border-slate-700">
                               <th className="px-4 py-2 font-semibold text-slate-600 dark:text-slate-300">
                                 Tool Name
                               </th>
-                              <th className="px-4 py-2 font-semibold text-slate-600 dark:text-slate-300 text-right">
+                              <th className="px-4 py-2 font-semibold text-slate-600 dark:text-slate-300 text-right w-24">
                                 Calls
+                              </th>
+                              <th className="px-4 py-2 font-semibold text-slate-600 dark:text-slate-300 text-right w-48">
+                                Share
                               </th>
                             </tr>
                           </thead>
                           <tbody>
-                            {toolCallCounts.map((row) => (
-                              <tr
-                                key={row.toolName}
-                                className="border-b border-gray-100 dark:border-slate-800 last:border-b-0"
-                              >
-                                <td className="px-4 py-2 font-mono text-slate-700 dark:text-slate-200">
-                                  {row.toolName}
-                                </td>
-                                <td className="px-4 py-2 text-right text-slate-700 dark:text-slate-200">
-                                  {formatInteger(row.count)}
-                                </td>
-                              </tr>
-                            ))}
+                            {toolStats.counts.map((row) => {
+                              const isActive = activeToolFilter === row.toolName;
+                              const isDimmed = Boolean(activeToolFilter && !isActive);
+                              return (
+                                <tr
+                                  key={row.toolName}
+                                  className={`border-b border-gray-100 dark:border-slate-800 last:border-b-0 transition-colors ${
+                                    isActive
+                                      ? 'bg-orange-50/80 dark:bg-orange-950/40'
+                                      : 'hover:bg-gray-50 dark:hover:bg-slate-800/50'
+                                  } ${isDimmed ? 'opacity-60' : ''}`}
+                                >
+                                  <td className="px-4 py-2 font-mono text-slate-700 dark:text-slate-200">
+                                    <button
+                                      type="button"
+                                      aria-pressed={isActive}
+                                      onClick={() => handleToggleToolFilter(row.toolName)}
+                                      className="flex w-full items-center gap-2 min-w-0 text-left rounded cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/70"
+                                    >
+                                      <span
+                                        className="w-2.5 h-2.5 rounded-sm shrink-0"
+                                        style={{ backgroundColor: row.color }}
+                                      />
+                                      <span className="truncate">{row.toolName}</span>
+                                      {row.isOther && (
+                                        <span className="text-[10px] font-sans px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 shrink-0">
+                                          Other
+                                        </span>
+                                      )}
+                                    </button>
+                                  </td>
+                                  <td className="px-4 py-2 text-right font-mono text-slate-700 dark:text-slate-200">
+                                    {formatInteger(row.count)}
+                                  </td>
+                                  <td className="px-4 py-2">
+                                    <div className="flex items-center justify-end gap-2">
+                                      <div className="w-24 h-2 rounded-full bg-gray-100 dark:bg-slate-800 overflow-hidden">
+                                        <div
+                                          className="h-full rounded-full transition-all"
+                                          style={{
+                                            width: `${Math.min(100, Math.max(0, row.sharePercent))}%`,
+                                            backgroundColor: row.color,
+                                          }}
+                                        />
+                                      </div>
+                                      <span className="text-xs font-mono text-slate-600 dark:text-slate-300 w-12 text-right">
+                                        {formatPercent(row.sharePercent, 1)}
+                                      </span>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>

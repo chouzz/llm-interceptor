@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  OTHER_TOOL_COLOR,
+  OTHER_TOOL_LABEL,
+  computeToolCallStats,
+  extractExchangeToolNames,
+} from '../src/utils/toolCalls.ts';
+
+describe('extractExchangeToolNames', () => {
+  it('prefers responseToolCalls and ignores responseContent when metadata is present', () => {
+    const names = extractExchangeToolNames({
+      responseToolCalls: [{ name: 'Read' }, { name: 'Bash' }],
+      responseContent: [{ type: 'tool_use', name: 'OldTool' }],
+    });
+
+    assert.deepEqual(names, ['Read', 'Bash']);
+  });
+
+  it('falls back to responseContent tool_use blocks when responseToolCalls is empty', () => {
+    const names = extractExchangeToolNames({
+      responseToolCalls: [],
+      responseContent: [
+        { type: 'text', text: 'thinking' },
+        { type: 'tool_use', name: 'Edit' },
+        { type: 'tool_result', content: 'ignored' },
+        { type: 'tool_use', name: '  ' },
+      ],
+    });
+
+    assert.deepEqual(names, ['Edit', 'unknown']);
+  });
+});
+
+describe('computeToolCallStats', () => {
+  it('returns empty stats for an empty session', () => {
+    const stats = computeToolCallStats([]);
+    assert.deepEqual(stats.chartData, []);
+    assert.deepEqual(stats.series, []);
+    assert.deepEqual(stats.counts, []);
+    assert.deepEqual(stats.summary, {
+      totalToolCalls: 0,
+      uniqueTools: 0,
+      averageToolCallsPerRequest: 0,
+      maxToolCallsInRequest: 0,
+      requestsWithToolCalls: 0,
+      totalRequests: 0,
+    });
+  });
+
+  it('keeps zero-call requests on the X axis and computes accurate summary metrics', () => {
+    const stats = computeToolCallStats([
+      {
+        id: 'ex-1',
+        sequenceId: '001',
+        responseToolCalls: [{ name: 'Read' }, { name: 'Read' }, { name: 'Grep' }],
+        responseContent: [],
+      },
+      {
+        id: 'ex-2',
+        sequenceId: '002',
+        responseToolCalls: [],
+        responseContent: [{ type: 'text', text: 'final answer' }],
+      },
+      {
+        id: 'ex-3',
+        sequenceId: '003',
+        responseToolCalls: [{ name: 'Edit' }],
+        responseContent: [],
+      },
+    ]);
+
+    assert.equal(stats.chartData.length, 3);
+    assert.deepEqual(
+      stats.chartData.map((row) => ({
+        requestIndex: row.requestIndex,
+        totalCalls: row.totalCalls,
+      })),
+      [
+        { requestIndex: 1, totalCalls: 3 },
+        { requestIndex: 2, totalCalls: 0 },
+        { requestIndex: 3, totalCalls: 1 },
+      ]
+    );
+
+    assert.deepEqual(stats.summary, {
+      totalToolCalls: 4,
+      uniqueTools: 3,
+      averageToolCallsPerRequest: 4 / 3,
+      maxToolCallsInRequest: 3,
+      requestsWithToolCalls: 2,
+      totalRequests: 3,
+    });
+
+    assert.deepEqual(
+      stats.counts.map((c) => ({ toolName: c.toolName, count: c.count, sharePercent: c.sharePercent })),
+      [
+        { toolName: 'Read', count: 2, sharePercent: 50 },
+        { toolName: 'Edit', count: 1, sharePercent: 25 },
+        { toolName: 'Grep', count: 1, sharePercent: 25 },
+      ]
+    );
+  });
+
+  it('groups tools beyond maxTopTools into Other without colliding with a tool named Other', () => {
+    const stats = computeToolCallStats(
+      [
+        {
+          id: 'ex-1',
+          sequenceId: '001',
+          responseToolCalls: [
+            { name: 'Other' },
+            { name: 'Other' },
+            { name: 'Other' },
+            { name: 'Read' },
+            { name: 'Read' },
+            { name: 'Bash' },
+          ],
+          responseContent: [],
+        },
+      ],
+      1
+    );
+
+    assert.equal(stats.series.length, 2);
+    assert.equal(stats.series[0].label, 'Other');
+    assert.equal(stats.series[0].isOther, false);
+    assert.equal(stats.series[1].label, `${OTHER_TOOL_LABEL} tools`);
+    assert.equal(stats.series[1].isOther, true);
+    assert.equal(stats.series[1].color, OTHER_TOOL_COLOR);
+
+    assert.equal(stats.chartData[0].seriesCounts[stats.series[0].key], 3);
+    assert.equal(stats.chartData[0].seriesCounts[stats.series[1].key], 3);
+    assert.equal(stats.counts[0].toolName, 'Other');
+    assert.equal(stats.counts[0].isOther, false);
+    assert.equal(stats.counts[1].toolName, 'Read');
+    assert.equal(stats.counts[1].isOther, true);
+    assert.equal(stats.counts[2].toolName, 'Bash');
+    assert.equal(stats.counts[2].isOther, true);
+  });
+});
