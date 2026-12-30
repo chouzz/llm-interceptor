@@ -33,8 +33,19 @@ export interface ToolCallChartRow {
   sequenceId?: string;
   requestIndex: number;
   totalCalls: number;
+  primaryToolIndex: number | null;
+  primaryToolName: string | null;
   countsByTool: Record<string, number>;
   seriesCounts: Record<string, number>;
+}
+
+export interface ToolCallPoint {
+  id: string;
+  sequenceId?: string;
+  requestIndex: number;
+  toolName: string;
+  toolIndex: number;
+  count: number;
 }
 
 export interface ToolCallSummary {
@@ -48,6 +59,8 @@ export interface ToolCallSummary {
 
 export interface ToolCallStats {
   chartData: ToolCallChartRow[];
+  toolNames: string[];
+  points: ToolCallPoint[];
   series: ToolCallSeries[];
   counts: ToolCallCountRow[];
   summary: ToolCallSummary;
@@ -141,6 +154,10 @@ export function computeToolCallStats(
   const sortedTools = Array.from(totalCounts.entries()).sort(
     (a, b) => b[1] - a[1] || a[0].localeCompare(b[0])
   );
+  const toolNames = sortedTools.map(([toolName]) => toolName);
+  const toolToIndex = new Map<string, number>(
+    toolNames.map((toolName, idx) => [toolName, idx])
+  );
 
   const topTools = sortedTools.slice(0, safeMaxTop);
   const hasOther = sortedTools.length > safeMaxTop;
@@ -180,6 +197,7 @@ export function computeToolCallStats(
     }
   }
 
+  const points: ToolCallPoint[] = [];
   const chartData: ToolCallChartRow[] = perRequestMaps.map(
     ({ exchange, requestIndex, totalCalls, map }) => {
       const countsByTool: Record<string, number> = Object.create(null);
@@ -189,19 +207,42 @@ export function computeToolCallStats(
         seriesCounts[item.key] = 0;
       }
 
+      let primaryToolName: string | null = null;
+      let primaryToolCount = -1;
+
       for (const [toolName, count] of map.entries()) {
         countsByTool[toolName] = count;
         const seriesKey = toolToSeriesKey.get(toolName);
         if (seriesKey) {
           seriesCounts[seriesKey] = (seriesCounts[seriesKey] ?? 0) + count;
         }
+        const toolIndex = toolToIndex.get(toolName);
+        if (typeof toolIndex === 'number') {
+          points.push({
+            id: exchange.id,
+            sequenceId: exchange.sequenceId,
+            requestIndex,
+            toolName,
+            toolIndex,
+            count,
+          });
+        }
+        if (count > primaryToolCount) {
+          primaryToolCount = count;
+          primaryToolName = toolName;
+        }
       }
+
+      const primaryToolIndex =
+        primaryToolName !== null ? (toolToIndex.get(primaryToolName) ?? null) : null;
 
       return {
         id: exchange.id,
         sequenceId: exchange.sequenceId,
         requestIndex,
         totalCalls,
+        primaryToolIndex,
+        primaryToolName,
         countsByTool,
         seriesCounts,
       };
@@ -218,6 +259,8 @@ export function computeToolCallStats(
 
   return {
     chartData,
+    toolNames,
+    points,
     series,
     counts,
     summary: {
@@ -230,4 +273,95 @@ export function computeToolCallStats(
       totalRequests: exchanges.length,
     },
   };
+}
+
+export interface ToolBrushRange {
+  startIndex: number;
+  endIndex: number;
+}
+
+export function getVisibleToolDomain(
+  chartData: ToolCallChartRow[],
+  brushRange: ToolBrushRange | null
+): [number, number] {
+  const total = chartData.length;
+  if (total === 0) {
+    return [1, 1];
+  }
+  const startIdx = brushRange ? Math.max(0, Math.min(total - 1, brushRange.startIndex)) : 0;
+  const endIdx = brushRange ? Math.max(startIdx, Math.min(total - 1, brushRange.endIndex)) : total - 1;
+  const startReq = chartData[startIdx]?.requestIndex ?? 1;
+  const endReq = chartData[endIdx]?.requestIndex ?? total;
+  return [startReq, endReq];
+}
+
+export function filterVisibleToolPoints(
+  points: ToolCallPoint[],
+  domain: [number, number],
+  activeToolFilter: string | null
+): ToolCallPoint[] {
+  const [startReq, endReq] = domain;
+  return points.filter((point) => {
+    if (point.requestIndex < startReq || point.requestIndex > endReq) {
+      return false;
+    }
+    if (activeToolFilter && point.toolName !== activeToolFilter) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function buildToolLineChartData(
+  chartData: ToolCallChartRow[],
+  toolNames: string[],
+  activeToolFilter: string | null
+): ToolCallChartRow[] {
+  if (!activeToolFilter) {
+    return chartData;
+  }
+  const filteredIndex = toolNames.indexOf(activeToolFilter);
+  return chartData.map((row) => ({
+    ...row,
+    primaryToolIndex:
+      filteredIndex >= 0 && (row.countsByTool[activeToolFilter] ?? 0) > 0
+        ? filteredIndex
+        : null,
+  }));
+}
+
+export function resolveToolChartClickExchangeId(
+  chartData: ToolCallChartRow[],
+  state: { activeTooltipIndex?: number | string | null; activeLabel?: number | string | null } | null | undefined
+): string | null {
+  const activeLabel = state?.activeLabel;
+  if (typeof activeLabel === 'number' && Number.isInteger(activeLabel)) {
+    const match = chartData.find((row) => row.requestIndex === activeLabel);
+    if (match) {
+      return match.id;
+    }
+  }
+  const rawIndex = state?.activeTooltipIndex;
+  const index =
+    typeof rawIndex === 'number'
+      ? rawIndex
+      : typeof rawIndex === 'string' && rawIndex.trim().length > 0
+        ? Number(rawIndex)
+        : -1;
+  if (Number.isInteger(index) && index >= 0 && index < chartData.length) {
+    return chartData[index].id;
+  }
+  return null;
+}
+
+export function resolveToolDotClickExchangeId(point: unknown): string | null {
+  if (typeof point !== 'object' || point === null) {
+    return null;
+  }
+  const record = point as Record<string, unknown>;
+  const payload =
+    typeof record.payload === 'object' && record.payload !== null
+      ? (record.payload as Record<string, unknown>)
+      : record;
+  return typeof payload.id === 'string' ? payload.id : null;
 }
